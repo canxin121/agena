@@ -1,5 +1,6 @@
 static UPLOAD_BUFFERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
+/// HTTP handler listing registered workspaces.
 pub async fn list_workspaces(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<WorkspaceListQuery>,
@@ -22,6 +23,7 @@ pub async fn list_workspaces(
 }
 
 #[derive(serde::Deserialize)]
+/// Query parameters controlling workspace statistics inclusion.
 pub struct WorkspaceStatsQuery {
     ids: String,
 }
@@ -68,6 +70,7 @@ pub async fn workspace_session_stats(
     }).collect::<Vec<_>>()})))
 }
 
+/// HTTP handler fetching a single workspace resource by id.
 pub async fn get_workspace(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -78,6 +81,7 @@ pub async fn get_workspace(
     .await
 }
 
+/// HTTP handler registering a new workspace.
 pub async fn create_workspace(
     State(state): State<AppState>,
     Json(request): Json<WorkspacePathRequest>,
@@ -85,6 +89,7 @@ pub async fn create_workspace(
     json_http(state.service().create_workspace(request)).await
 }
 
+/// HTTP handler resolving an existing workspace by path or creating one if absent.
 pub async fn resolve_workspace(
     State(state): State<AppState>,
     Json(request): Json<WorkspaceResolveRequest>,
@@ -92,6 +97,7 @@ pub async fn resolve_workspace(
     json_http(state.service().resolve_workspace(request)).await
 }
 
+/// HTTP handler updating mutable metadata for a workspace.
 pub async fn replace_workspace(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -100,6 +106,7 @@ pub async fn replace_workspace(
     json_http(state.service().replace_workspace(workspace_id, request)).await
 }
 
+/// HTTP handler deleting a workspace registration.
 pub async fn delete_workspace(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -107,6 +114,7 @@ pub async fn delete_workspace(
     json_http(state.service().delete_workspace(workspace_id)).await
 }
 
+/// HTTP handler listing the directory tree inside a workspace.
 pub async fn list_workspace_files(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -116,11 +124,13 @@ pub async fn list_workspace_files(
 }
 
 #[derive(Default, serde::Deserialize)]
+/// Query parameters carrying filename and content-type metadata for binary uploads.
 pub struct BinaryUploadQuery {
     filename: Option<String>,
     mime: Option<String>,
 }
 
+/// HTTP handler uploading a file attachment into a workspace.
 pub async fn upload_workspace_file(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -166,6 +176,7 @@ pub async fn upload_workspace_file(
     }
 }
 
+/// HTTP handler uploading a file attachment into a session.
 pub async fn upload_session_file(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -210,6 +221,7 @@ pub async fn upload_session_file(
     }
 }
 
+/// HTTP handler downloading a file from a workspace.
 pub async fn download_workspace_file(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -228,12 +240,14 @@ pub async fn download_workspace_file(
 }
 
 #[derive(serde::Deserialize)]
+/// Query parameters identifying a session media attachment to download.
 pub struct SessionMediaQuery {
     path: String,
     #[serde(default)]
     download: bool,
 }
 
+/// HTTP handler downloading a session-scoped media attachment.
 pub async fn download_session_media_file(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,

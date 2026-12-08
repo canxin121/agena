@@ -333,10 +333,12 @@ pub fn composer_corner_placement_right(outer: Rect, text: &str) -> Option<Compos
     })
 }
 
+/// Returns the standard bordered pane header height (at most 3 rows).
 pub fn pane_header_height(total_height: u16) -> u16 {
     min(3, total_height)
 }
 
+/// Computes a `HeaderBodyFooterLayout` splitting `area` into header, body, and footer bands.
 pub fn layout_header_body_footer_surface(
     area: Rect,
     header_height: u16,
@@ -386,6 +388,7 @@ pub fn layout_composer_surface(area: Rect) -> ComposerSurfaceLayout {
     }
 }
 
+/// Renders a header-body-footer text surface using `layout`.
 pub fn render_header_body_footer_text_surface(
     frame: &mut Frame,
     layout: HeaderBodyFooterLayout,
@@ -452,6 +455,7 @@ pub fn render_header_body_footer_text_surface(
     }
 }
 
+/// Renders the composer editor surface and places the terminal cursor.
 pub fn render_composer_editor_surface(
     frame: &mut Frame,
     layout: ComposerSurfaceLayout,

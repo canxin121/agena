@@ -1,7 +1,10 @@
+//! JSON-RPC 2.0 wire types, envelopes, and method parameter/result payloads.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// JSON-RPC protocol version string (`"2.0"`).
 pub const JSONRPC_VERSION: &str = "2.0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,6 +69,7 @@ pub enum InboundMessage {
 }
 
 impl InboundMessage {
+    /// Classifies a parsed JSON value into a JSON-RPC request, notification, or response.
     pub fn from_value(value: Value) -> Result<Self, serde_json::Error> {
         let has_method = value.get("method").is_some();
         let has_id = value.get("id").is_some();
@@ -79,14 +83,23 @@ impl InboundMessage {
     }
 }
 
+/// Canonical JSON-RPC method name constants supported by `AppServer`.
 pub mod method {
+    /// Method name for creating a new session.
     pub const SESSION_CREATE: &str = "session/create";
+    /// Method name for submitting a prompt run to a session.
     pub const MESSAGE_SUBMIT: &str = "message/submit";
+    /// Method name for answering a pending permission prompt.
     pub const PERMISSION_REPLY: &str = "permission/reply";
+    /// Method name for listing sessions.
     pub const SESSIONS_LIST: &str = "sessions/list";
+    /// Method name for reading ordered session parts.
     pub const PARTS_READ: &str = "parts/read";
+    /// Method name for reading structured content pages.
     pub const CONTENT_READ: &str = "content/read";
+    /// Method name for reading plain-text content pages.
     pub const CONTENT_TEXT_READ: &str = "content/text/read";
+    /// Method name for cancelling an active run.
     pub const RUN_CANCEL: &str = "run/cancel";
 }
 

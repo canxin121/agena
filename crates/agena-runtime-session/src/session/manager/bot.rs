@@ -360,6 +360,7 @@ impl SessionManager {
         Ok(target)
     }
 
+    /// Executes a bot-management operation (status, control, or discovery) against the session manager.
     pub fn bot_operation(
         &self,
         source: i64,

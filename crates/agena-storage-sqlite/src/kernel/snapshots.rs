@@ -54,6 +54,7 @@ impl Pins {
             },
         );
     }
+    /// Retains a reference on an active, unrevoked history snapshot `lease`.
     pub fn retain(&self, lease: HistorySnapshotLease) -> Result<()> {
         let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
         let root = roots
@@ -64,6 +65,7 @@ impl Pins {
         root.retained += 1;
         Ok(())
     }
+    /// Releases one reference on `lease` and marks the snapshot registry dirty for collection.
     pub fn release(&self, lease: HistorySnapshotLease) {
         if let Some(root) = self
             .roots
@@ -76,6 +78,7 @@ impl Pins {
             self.dirty.store(true, Ordering::Release);
         }
     }
+    /// Returns `true` if any snapshot root is dirty or eligible for garbage collection.
     pub fn needs_collection(&self) -> bool {
         self.dirty.load(Ordering::Acquire)
             || self
@@ -87,6 +90,7 @@ impl Pins {
                     root.retained == 0 && (root.claimed || root.created.elapsed() >= ORPHAN_GRACE)
                 })
     }
+    /// Marks the snapshot registry dirty so the next collection pass runs.
     pub fn schedule_collection(&self) {
         self.dirty.store(true, Ordering::Release);
     }

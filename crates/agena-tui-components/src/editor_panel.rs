@@ -22,6 +22,7 @@ pub struct EditorPanelRenderResult {
     pub cursor: (u16, u16),
 }
 
+/// Renders a bordered editor panel and positions the terminal cursor if focused.
 pub fn render_editor_panel(
     frame: &mut Frame,
     area: Rect,

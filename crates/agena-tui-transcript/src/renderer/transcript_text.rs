@@ -208,6 +208,7 @@ pub(crate) fn is_markdown_thematic_break(line: &str) -> bool {
     count >= 3
 }
 
+/// Renders a `MarkdownBlock` into `RenderedLine` rows with wrapping and styling.
 pub fn render_markdown_block(
     out: &mut Vec<RenderedLine>,
     prefix: &str,

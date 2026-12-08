@@ -9,10 +9,12 @@ use crate::{PendingInteractiveRequestKind, PermissionRequest, UserInputRequest};
 #[serde(tag = "kind", rename_all = "snake_case")]
 /// A request awaiting user interaction (permission or user input).
 pub enum PendingInteractiveRequest {
+    /// Permission approval request awaiting an allow/deny decision.
     Permission {
         #[serde(flatten)]
         request: PermissionRequest,
     },
+    /// Interactive user-input prompt awaiting answers or cancellation.
     UserInput {
         #[serde(flatten)]
         request: UserInputRequest,
@@ -30,6 +32,7 @@ pub struct PendingInteractiveRequestContext {
 }
 
 impl PendingInteractiveRequest {
+    /// Returns the discriminator kind (`Permission` or `UserInput`).
     pub const fn kind(&self) -> PendingInteractiveRequestKind {
         match self {
             Self::Permission { .. } => PendingInteractiveRequestKind::Permission,
@@ -37,6 +40,7 @@ impl PendingInteractiveRequest {
         }
     }
 
+    /// Returns the stable identifier of the underlying request.
     pub fn request_id(&self) -> &str {
         match self {
             Self::Permission { request } => request.request_id.as_str(),
@@ -44,6 +48,7 @@ impl PendingInteractiveRequest {
         }
     }
 
+    /// Returns the session ID associated with the request, if any.
     pub const fn session_id(&self) -> Option<i64> {
         match self {
             Self::Permission { request } => request.session_id,
@@ -51,6 +56,7 @@ impl PendingInteractiveRequest {
         }
     }
 
+    /// Returns the UTC creation timestamp of the underlying request.
     pub fn created_at(&self) -> DateTime<Utc> {
         match self {
             Self::Permission { request } => request.created_at,
@@ -58,6 +64,7 @@ impl PendingInteractiveRequest {
         }
     }
 
+    /// Borrows the inner `PermissionRequest` if this is a permission prompt.
     pub fn as_permission(&self) -> Option<&PermissionRequest> {
         match self {
             Self::Permission { request } => Some(request),
@@ -65,6 +72,7 @@ impl PendingInteractiveRequest {
         }
     }
 
+    /// Borrows the inner `UserInputRequest` if this is a user-input prompt.
     pub fn as_user_input(&self) -> Option<&UserInputRequest> {
         match self {
             Self::Permission { .. } => None,

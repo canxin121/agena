@@ -41,6 +41,7 @@ pub struct TerminalOwner {
 }
 
 #[derive(Debug, Clone)]
+/// Parameters for opening a new PTY-backed interactive terminal session.
 pub struct TerminalStartParams {
     pub output: Option<crate::tool::ToolOutputStreams>,
     pub process_id: Option<String>,
@@ -56,6 +57,7 @@ pub struct TerminalStartParams {
 }
 
 #[derive(Debug, Clone)]
+/// Snapshot and incremental event slice returned by reading an interactive terminal.
 pub struct TerminalRead {
     pub summary: ProcessSummary,
     pub events: Vec<ProcessEvent>,
@@ -69,6 +71,7 @@ pub struct TerminalRead {
 }
 
 #[derive(Debug, Clone)]
+/// Terminal read paired with the `ShellWakeReason` that concluded a wait operation.
 pub struct TerminalWaitSnapshot {
     pub read: TerminalRead,
     pub wake_reason: crate::ShellWakeReason,
@@ -81,6 +84,7 @@ pub struct TerminalWaitSnapshot {
     pub recovery_event_offset: u32,
 }
 
+/// Asynchronous handle for awaiting terminal exit and collecting a final wait snapshot.
 pub struct TerminalWaitHandle {
     state: Arc<State>,
     finished_rx: tokio::sync::watch::Receiver<bool>,
@@ -95,10 +99,12 @@ impl std::fmt::Debug for TerminalWaitHandle {
 }
 
 impl TerminalWaitHandle {
+    /// Waits until the underlying terminal process has exited.
     pub async fn wait_exited(&mut self) {
         let _ = self.finished_rx.wait_for(|done| *done).await;
     }
 
+    /// Collects a terminal snapshot annotated with `requested_wake` (or `Exited` if already done).
     pub fn collect_snapshot(
         &self,
         requested_wake: crate::ShellWakeReason,
@@ -123,6 +129,7 @@ pub fn display_terminal_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
     parser.screen().contents()
 }
 
+/// Thread-safe registry of live PTY-backed interactive terminal sessions.
 pub struct TerminalRegistry {
     sessions: Mutex<HashMap<String, Arc<State>>>,
     listener: Option<Arc<dyn MonitorListener>>,
@@ -183,6 +190,7 @@ impl TerminalRegistry {
         self.listener = Some(listener);
     }
 
+    /// Spawns a new interactive PTY terminal session and registers it under `params.owner`.
     pub fn start(
         &self,
         params: TerminalStartParams,
@@ -337,20 +345,24 @@ impl TerminalRegistry {
         )
     }
 
+    /// Returns `true` if a terminal with `id` exists in this registry.
     pub fn contains(&self, id: &str) -> bool {
         lock(&self.sessions).contains_key(id)
     }
 
+    /// Returns `true` if terminal `id` exists and belongs to `owner`.
     pub fn is_owned(&self, id: &str, owner: &TerminalOwner) -> bool {
         lock(&self.sessions)
             .get(id)
             .is_some_and(|s| &s.owner == owner)
     }
 
+    /// Verifies that `owner` is authorized to access terminal `id`.
     pub fn authorize(&self, id: &str, owner: &TerminalOwner) -> Result<(), MonitorError> {
         self.lookup(id, Some(owner)).map(|_| ())
     }
 
+    /// Returns `ProcessSummary` records for all terminals tracked by this registry.
     pub fn list(&self) -> Vec<ProcessSummary> {
         lock(&self.sessions).values().map(|s| s.summary()).collect()
     }
@@ -367,6 +379,7 @@ impl TerminalRegistry {
         self.lookup(id, None).ok().map(|session| session.summary())
     }
 
+    /// Reads the current virtual screen snapshot and retained events for terminal `id`.
     pub fn read(
         &self,
         id: &str,
@@ -401,6 +414,7 @@ impl TerminalRegistry {
         self.lookup(id, None)?.read(Some(since_seq), wait_ms, limit)
     }
 
+    /// Writes raw input bytes to terminal `id` and optionally reads the updated screen state.
     pub fn write(
         &self,
         id: &str,
@@ -503,6 +517,7 @@ impl TerminalRegistry {
         state.read_after_write(options, include_screen, cancel, selection)
     }
 
+    /// Returns a `TerminalWaitHandle` for awaiting exit or wake snapshots on terminal `id`.
     pub fn wait_handle(
         &self,
         id: &str,
@@ -513,6 +528,7 @@ impl TerminalRegistry {
         Ok(TerminalWaitHandle { state, finished_rx })
     }
 
+    /// Resizes the PTY and virtual terminal screen for terminal `id`.
     pub fn resize(
         &self,
         id: &str,
@@ -546,6 +562,7 @@ impl TerminalRegistry {
         )
     }
 
+    /// Sends a signal or stop request to the child process of terminal `id`.
     pub fn signal(
         &self,
         id: &str,

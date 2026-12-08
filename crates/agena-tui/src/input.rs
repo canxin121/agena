@@ -10,10 +10,12 @@ pub struct KeyChord {
 }
 
 impl KeyChord {
+    /// Creates a `KeyChord` from a `KeyCode` and `KeyModifiers`.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Self { code, modifiers }
     }
 
+    /// Returns `true` if `event` has the same key code and modifiers as this chord.
     pub fn matches(&self, event: &KeyEvent) -> bool {
         event.code == self.code && event.modifiers == self.modifiers
     }
@@ -61,6 +63,7 @@ impl Default for ComposerKeyBindings {
 }
 
 impl ComposerKeyBindings {
+    /// Maps a terminal `KeyEvent` to a `ComposerAction` if any binding matches.
     pub fn match_action(&self, event: &KeyEvent) -> Option<ComposerAction> {
         if self.submit.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::Submit);

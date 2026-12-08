@@ -10,6 +10,7 @@ use ratatui::{Frame, layout::Rect, text::Span, widgets::Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Semantic action triggered by a mouse click or scroll on a registered UI target.
 pub enum PointerAction {
     Key(KeyEvent),
     List {
@@ -34,12 +35,14 @@ struct Target {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Recorded hit-test targets captured during the latest frame render.
 pub struct PointerMap {
     targets: Vec<Target>,
     lists: usize,
 }
 
 impl PointerMap {
+    /// Resolves a terminal `MouseEvent` against registered targets, returning the top-most action.
     pub fn action(&self, event: MouseEvent) -> Option<PointerAction> {
         self.targets.iter().rev().find_map(|target| {
             if !target.area.contains((event.column, event.row).into()) {
@@ -74,6 +77,7 @@ pub fn capture(draw: impl FnOnce()) -> PointerMap {
     CAPTURE.with(|slot| slot.borrow_mut().take().unwrap_or_default())
 }
 
+/// Clears previously registered targets when beginning a new top-level modal surface.
 pub fn begin_surface() {
     CAPTURE.with(|slot| {
         if let Some(map) = slot.borrow_mut().as_mut() {
@@ -82,10 +86,12 @@ pub fn begin_surface() {
     });
 }
 
+/// Constructs a `PointerAction::Key` for an unmodified `KeyCode`.
 pub fn key(code: KeyCode) -> PointerAction {
     PointerAction::Key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
+/// Registers a clickable or scrollable hit-test `Rect` in the active frame's `PointerMap`.
 pub fn register(
     area: Rect,
     click: Option<PointerAction>,
@@ -101,6 +107,7 @@ pub fn register(
     });
 }
 
+/// Allocates the next sequential list identifier within the active frame's `PointerMap`.
 pub fn next_list() -> usize {
     CAPTURE.with(|slot| {
         let mut slot = slot.borrow_mut();

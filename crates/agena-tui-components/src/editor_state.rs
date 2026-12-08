@@ -16,6 +16,7 @@ pub struct EditorDialogState<TAction> {
 }
 
 impl<TAction> EditorDialogState<TAction> {
+    /// Creates a new `EditorDialogState` with title, prompt, editor buffer, and submit action.
     pub fn new(
         title: String,
         prompt: String,
@@ -43,6 +44,7 @@ pub enum EditorDialogKeyResult<TAction> {
     Submit(TAction, String),
 }
 
+/// Handles a `KeyEvent` for an `EditorDialogState` and returns the resulting dialog outcome.
 pub fn drive_editor_dialog_key<TAction: Clone>(
     editor: &mut EditorDialogState<TAction>,
     key: KeyEvent,

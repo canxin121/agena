@@ -40,6 +40,7 @@ impl InlineDocument {
         self.to_markdown_with_states(&Default::default())
     }
 
+    /// Renders the document as lossless Markdown using the supplied per-panel `UiState` map.
     pub fn to_markdown_with_states(
         &self,
         states: &std::collections::BTreeMap<String, super::UiState>,

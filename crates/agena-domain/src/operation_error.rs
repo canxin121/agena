@@ -7,10 +7,12 @@ pub struct OperationError {
 }
 
 impl OperationError {
+    /// Returns the fallback human-readable error message.
     pub fn user_message(&self) -> &str {
         self.failure.user.fallback.as_str()
     }
 
+    /// Returns the model-facing feedback message, if one is attached.
     pub fn model_message(&self) -> Option<String> {
         self.failure
             .model

@@ -43,14 +43,17 @@ impl ServerControlSlot {
 }
 
 impl Application {
+    /// Installs the host-provided `ServerControlPort` implementation.
     pub fn install_server_control(&self, port: Arc<dyn ServerControlPort>) {
         self.server_control.install(port);
     }
 
+    /// Reads the current MCP server-control status through the installed port.
     pub async fn mcp_server_control(&self) -> Result<McpServerControlResponse, ApplicationError> {
         self.server_control.get()?.mcp_status().await
     }
 
+    /// Applies an MCP server-control update through the installed port.
     pub async fn update_mcp_server_control(
         &self,
         request: UpdateMcpServerControlRequest,

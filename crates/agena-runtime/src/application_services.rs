@@ -52,6 +52,7 @@ pub struct RuntimeApplicationServices {
     pub acp_sessions: Option<RuntimeAcpSessionServices>,
 }
 
+/// Subset of runtime application services wired into ACP external-agent session handling.
 #[derive(Clone)]
 pub struct RuntimeAcpSessionServices {
     pub kernel: agena_storage::kernel::SessionKernel,

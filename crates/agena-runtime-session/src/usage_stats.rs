@@ -452,6 +452,7 @@ impl UsageStatsAccumulator {
     }
 }
 
+/// Aggregates raw `UsageStatRecord` entries into a `UsageStatsSummary` matching `query`.
 pub fn summarize_usage_records(
     records: &[UsageStatRecord],
     query: &UsageStatsQuery,

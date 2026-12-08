@@ -9,6 +9,7 @@ pub struct PluginInvocation {
 }
 
 impl PluginInvocation {
+    /// Projects a canonical `ToolInvocation` into a `PluginInvocation`.
     pub fn from_tool_invocation(invocation: &ToolInvocation) -> Self {
         Self {
             tool_name: invocation.name.clone(),

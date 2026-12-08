@@ -72,6 +72,7 @@ pub enum UsageScope<'a> {
     Session(SessionId),
 }
 
+/// Single raw usage observation visited during usage aggregation.
 #[derive(Debug)]
 pub struct StoredUsageObservation {
     pub session_id: SessionId,
@@ -81,6 +82,7 @@ pub struct StoredUsageObservation {
     pub source: StoredUsageSource,
 }
 
+/// Origin of a `StoredUsageObservation`, distinguishing model rounds from provider-hosted tools.
 #[derive(Debug)]
 pub enum StoredUsageSource {
     /// Provider-state version, model reference and normalized usage as JSON.
@@ -89,6 +91,7 @@ pub enum StoredUsageSource {
     Tool(String),
 }
 
+/// Error returned by session-kernel command, execution, and read ports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KernelError {
     #[error("invalid command: {0}")]
@@ -137,6 +140,7 @@ impl From<TransitionError> for KernelError {
     }
 }
 
+/// Result alias for session-kernel operations.
 pub type Result<T> = std::result::Result<T, KernelError>;
 
 /// How much of a conversation a `Clear` command hides.
@@ -158,6 +162,7 @@ pub enum ClearMode {
 /// payload with the same identity conflicts, rather than replaying by accident.
 pub type RequestId = agena_domain::CommandId;
 
+/// Core session identity, flags, model selection, and concurrency versions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMetadata {
     pub id: SessionId,
@@ -213,6 +218,7 @@ pub struct SessionSummaryCursor {
     pub id: SessionId,
 }
 
+/// Paginated response of session summary records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummaryPage {
     pub total: Option<u64>,
@@ -222,6 +228,7 @@ pub struct SessionSummaryPage {
     pub has_more: bool,
 }
 
+/// Partial metadata update applied atomically to a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MetadataChange {
     /// Optional compare-and-set, enforced in the metadata transaction.
@@ -283,6 +290,7 @@ pub enum ExecutionPurpose {
     Compaction,
 }
 
+/// Purpose of a session-owned control execution (no user message synthesized).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlExecutionPurpose {
@@ -299,6 +307,7 @@ impl From<ControlExecutionPurpose> for ExecutionPurpose {
     }
 }
 
+/// Summary of a session execution and its current attempt generation and phase.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionView {
     pub id: ExecutionId,
@@ -324,6 +333,7 @@ pub struct ExecutionAttemptView {
     pub owner_epoch: Option<KernelEpoch>,
 }
 
+/// Typed payload stored for a single durable transcript entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -370,10 +380,14 @@ pub enum EntryPayload {
     },
 }
 
+/// Maximum total UTF-8 bytes permitted across `model_context` blocks on a user message.
 pub const MAX_USER_CONTEXT_BYTES: usize = 200_000;
+/// Maximum UTF-8 bytes permitted in a single `model_context` block.
 pub const MAX_USER_CONTEXT_BLOCK_BYTES: usize = 100_000;
+/// Maximum number of `model_context` blocks attached to a single user message.
 pub const MAX_USER_CONTEXT_BLOCKS: usize = 128;
 
+/// Structured user input submitted when sending or editing a queued message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserMessageInput {
     pub document: ComposerDocument,
@@ -382,6 +396,7 @@ pub struct UserMessageInput {
     pub model_context: Vec<String>,
 }
 
+/// One visible transcript entry projected with execution and content-stream state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntryView {
     pub id: EntryId,
@@ -415,6 +430,7 @@ pub struct EntryView {
     pub payload: EntryPayload,
 }
 
+/// Keyset cursor for paginating backwards through a session's visible history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HistoryCursor {
     pub session: SessionId,
@@ -427,6 +443,7 @@ pub struct HistoryCursor {
     pub anchor: Option<EntryId>,
 }
 
+/// Bounded page of visible transcript entries paired with session metadata.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryPage {
     pub metadata: SessionMetadata,
@@ -435,6 +452,7 @@ pub struct HistoryPage {
     pub has_more: bool,
 }
 
+/// Keyset cursor for paginating a session's active (queued or running) executions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ActiveExecutionCursor {
     pub session: SessionId,
@@ -450,12 +468,14 @@ pub struct ActiveExecutionPage {
     pub has_more: bool,
 }
 
+/// Keyset cursor for paginating pending user/permission interactions in a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PendingInteractionCursor {
     pub session: SessionId,
     pub after: InteractionId,
 }
 
+/// Bounded page of pending interactions owned by a session.
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingInteractionPage {
     pub interactions: Vec<InteractionView>,
@@ -522,6 +542,7 @@ pub struct CommitReceipt<T> {
     pub value: T,
 }
 
+/// Resumable position in a session or global `KernelWatch` change stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchCursor {
     pub session: SessionId,
@@ -529,6 +550,7 @@ pub struct WatchCursor {
     pub position: CommitPosition,
 }
 
+/// Blocking request emitted by a tool awaiting permission approval or user input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InteractionRequest {
     Permission {
@@ -540,12 +562,14 @@ pub enum InteractionRequest {
     },
 }
 
+/// Optional permission rule persistence directive accompanying an interaction reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RememberPermission {
     pub mode: PermissionMode,
     pub scope: agena_domain::PermissionScope,
 }
 
+/// Tool invocation metadata recorded when a provider round begins a tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolStart {
     pub call_id: String,
@@ -553,12 +577,14 @@ pub struct ToolStart {
     pub input: serde_json::Value,
 }
 
+/// Terminal phase and JSON result payload recorded when completing a tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     pub phase: ToolPhase,
     pub value: serde_json::Value,
 }
 
+/// Projected view of a tool call, its result, outputs, background activities, and blobs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolView {
     pub created_at_ms: i64,
@@ -592,6 +618,7 @@ pub struct InteractionView {
     pub revision: EntryRevision,
 }
 
+/// Projected view of a single model provider round and its opaque provider state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderRoundView {
     pub execution_id: ExecutionId,
@@ -617,21 +644,25 @@ pub struct SessionCommands(pub(crate) Arc<KernelInner>);
 #[derive(Clone)]
 pub struct ExecutorCommands(pub(crate) Arc<KernelInner>);
 
+/// Read-only query and subscription port for session state, transcripts, and content streams.
 #[derive(Clone)]
 pub struct KernelReader(pub(crate) Arc<KernelInner>);
 
+/// Execution-scoped write capability bound to a claimed attempt generation and kernel epoch.
 #[derive(Clone)]
 pub struct AttemptHandle {
     pub(crate) inner: Arc<KernelInner>,
     pub(crate) scope: Scope,
 }
 
+/// Provider-round write capability for opening text streams, recording tools, and committing rounds.
 #[derive(Clone)]
 pub struct RoundHandle {
     pub(crate) attempt: AttemptHandle,
     pub(crate) id: RoundId,
 }
 
+/// Round handle and continuity metadata returned when starting an external-agent round.
 pub struct ExternalAgentRoundStart {
     pub round: RoundHandle,
     pub previous: Option<ExternalAgentResume>,
@@ -642,6 +673,7 @@ pub struct ExternalAgentRoundStart {
     pub continuity: Option<ExternalAgentRoundContinuity>,
 }
 
+/// Tool-scoped write capability for requesting interactions, opening outputs, and recording results.
 #[derive(Clone)]
 pub struct ToolHandle {
     pub(crate) round: RoundHandle,
@@ -654,9 +686,11 @@ pub struct ToolHandle {
 pub struct ToolDraftHandle(ToolHandle);
 
 impl ToolDraftHandle {
+    /// Returns the stable `ToolId` assigned when this draft was created.
     pub fn id(&self) -> ToolId {
         self.0.id
     }
+    /// Finalizes the streamed tool arguments and promotes the draft to an executable `ToolHandle`.
     pub async fn finalize(
         &self,
         request: RequestId,
@@ -701,6 +735,7 @@ fn unexpected() -> KernelError {
 }
 
 impl SessionCommands {
+    /// Creates a new project session in `workspace_id` with the given `title`.
     pub async fn create(
         &self,
         request: RequestId,
@@ -725,6 +760,7 @@ impl SessionCommands {
             _ => Err(unexpected()),
         }
     }
+    /// Applies a partial metadata update (title, flags, prompts, profile) to `session`.
     pub async fn update_metadata(
         &self,
         request: RequestId,
@@ -787,6 +823,7 @@ impl SessionCommands {
         )
     }
 
+    /// Applies a single field-level execution selection change to `session`.
     pub async fn update_selection(
         &self,
         request: RequestId,
@@ -805,6 +842,7 @@ impl SessionCommands {
             _ => Err(unexpected()),
         }
     }
+    /// Submits an anonymous user message document and enqueues a new execution.
     pub async fn send(
         &self,
         request: RequestId,
@@ -839,6 +877,7 @@ impl SessionCommands {
             .await?;
         execution_receipt(result)
     }
+    /// Cancels `execution` in `session` regardless of its current generation.
     pub async fn cancel(
         &self,
         request: RequestId,
@@ -941,6 +980,7 @@ impl SessionCommands {
             _ => Err(unexpected()),
         }
     }
+    /// Enqueues a new retry generation for a previously failed or cancelled `execution`.
     pub async fn retry(
         &self,
         request: RequestId,
@@ -953,6 +993,7 @@ impl SessionCommands {
                 .await?,
         )
     }
+    /// Records a user decision for a pending permission or input `interaction`.
     pub async fn reply(
         &self,
         request: RequestId,
@@ -994,6 +1035,7 @@ fn execution_receipt(result: CommitReceipt<Mutation>) -> Result<CommitReceipt<Ex
 }
 
 impl ExecutorCommands {
+    /// Claims `execution` for the current kernel epoch and returns a scoped `AttemptHandle`.
     pub async fn claim(
         &self,
         request: RequestId,
@@ -1067,12 +1109,15 @@ impl ExecutorCommands {
 }
 
 impl AttemptHandle {
+    /// Returns the execution ID bound to this attempt handle.
     pub fn execution_id(&self) -> ExecutionId {
         self.scope.execution
     }
+    /// Returns the attempt generation fenced by this handle.
     pub fn generation(&self) -> AttemptGeneration {
         self.scope.generation
     }
+    /// Begins a new provider round with an explicit list of input entry IDs.
     pub async fn begin_round(
         &self,
         request: RequestId,
@@ -1219,6 +1264,7 @@ impl AttemptHandle {
             _ => Err(unexpected()),
         }
     }
+    /// Commits the terminal `phase` of this attempt.
     pub async fn finish(
         &self,
         request: RequestId,
@@ -1227,6 +1273,7 @@ impl AttemptHandle {
         self.finish_with_resume(request, phase, None).await
     }
 
+    /// Commits a succeeded attempt together with its external-agent continuation handle.
     pub async fn finish_external_agent(
         &self,
         request: RequestId,
@@ -1408,15 +1455,19 @@ impl RoundHandle {
         Ok(())
     }
 
+    /// Returns the `RoundId` bound to this handle.
     pub fn id(&self) -> RoundId {
         self.id
     }
+    /// Returns the owning `SessionId`.
     pub fn session_id(&self) -> SessionId {
         self.attempt.scope.session
     }
+    /// Returns the owning `ExecutionId`.
     pub fn execution_id(&self) -> ExecutionId {
         self.attempt.execution_id()
     }
+    /// Returns the owning attempt generation.
     pub fn generation(&self) -> AttemptGeneration {
         self.attempt.generation()
     }
@@ -1452,6 +1503,7 @@ impl RoundHandle {
             _ => Err(unexpected()),
         }
     }
+    /// Records a new runtime-executed tool call in this round and returns its `ToolHandle`.
     pub async fn begin_tool(
         &self,
         request: RequestId,
@@ -1502,6 +1554,7 @@ impl RoundHandle {
             _ => Err(unexpected()),
         }
     }
+    /// Creates a placeholder tool entry while the provider is still streaming its arguments.
     pub async fn begin_tool_draft(
         &self,
         request: RequestId,
@@ -1525,6 +1578,7 @@ impl RoundHandle {
             value: ToolDraftHandle(result.value),
         })
     }
+    /// Commits the terminal state and optional opaque `provider_state` of this round.
     pub async fn finish(
         &self,
         request: RequestId,
@@ -1555,6 +1609,7 @@ impl RoundHandle {
 }
 
 impl ToolHandle {
+    /// Returns the `ToolId` bound to this handle.
     pub fn id(&self) -> ToolId {
         self.id
     }
@@ -1563,6 +1618,7 @@ impl ToolHandle {
     pub fn round_id(&self) -> RoundId {
         self.round.id
     }
+    /// Returns the owning `SessionId`.
     pub fn session_id(&self) -> SessionId {
         self.round.session_id()
     }
@@ -1589,6 +1645,7 @@ impl ToolHandle {
         }
     }
 
+    /// Emits a blocking permission or user-input request attached to this tool call.
     pub async fn request_interaction(
         &self,
         request: RequestId,
@@ -1615,6 +1672,7 @@ impl ToolHandle {
             _ => Err(unexpected()),
         }
     }
+    /// Commits the terminal `ToolResult` for this tool call without blob attachments.
     pub async fn complete(
         &self,
         request: RequestId,

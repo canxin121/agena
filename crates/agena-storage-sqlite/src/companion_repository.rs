@@ -65,15 +65,19 @@ const DUE_REMINDER_FALLBACK_SQL: &str = "
     CROSS JOIN agena_assistant_reminders r ON r.rowid=due.rowid
     ORDER BY due.next_due_ms,due.id";
 
+/// SQLite-backed implementation of `CompanionRepository` for assistant
+/// profiles, proactive reminders, and contact-budget tracking.
 pub struct SqliteCompanionRepository {
     database: Arc<DatabaseConnection>,
     reader: Arc<DatabaseConnection>,
 }
 impl SqliteCompanionRepository {
+    /// Creates a repository using the same connection pool for reads and writes.
     pub fn new(database: Arc<DatabaseConnection>) -> Self {
         Self::with_reader(database.clone(), database)
     }
 
+    /// Creates a repository with separate writer and `query_only` reader pools.
     pub fn with_reader(database: Arc<DatabaseConnection>, reader: Arc<DatabaseConnection>) -> Self {
         Self { database, reader }
     }

@@ -29,6 +29,7 @@ const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
 const MAX_DEVICE_POLL_INTERVAL_SECS: u64 = 60;
 
+/// Result of starting an interactive browser OAuth 2.1 authorization flow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpOAuthStart {
     pub flow_id: String,
@@ -36,6 +37,7 @@ pub struct McpOAuthStart {
     pub expires_at: String,
 }
 
+/// Outcome of a single OAuth 2.0 device-code polling attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpOAuthDevicePollOutcome {
     pub status: McpOAuthDevicePollStatus,
@@ -161,6 +163,7 @@ struct PendingDeviceAuthorization {
     _permit: OwnedSemaphorePermit,
 }
 
+/// Orchestrates interactive PKCE and device-code OAuth login flows for MCP servers.
 pub struct McpOAuthSessionManager {
     pending: Mutex<BTreeMap<String, PendingAuthorization>>,
     pending_device: Mutex<BTreeMap<String, PendingDeviceAuthorization>>,
@@ -184,6 +187,7 @@ impl Default for McpOAuthSessionManager {
 }
 
 impl McpOAuthSessionManager {
+    /// Creates an OAuth session manager backed by a custom `SecretStore`.
     pub fn with_secret_store(store: Arc<dyn agena_secret_store::SecretStore>) -> Self {
         Self {
             secret_store: Some(store),
@@ -204,6 +208,7 @@ impl McpOAuthSessionManager {
         .map_err(|_| McpError::Auth("Could not open the MCP OAuth credential store.".into()))
     }
 
+    /// Begins a browser PKCE OAuth flow using dynamic client registration.
     pub async fn begin(
         &self,
         server: &str,
@@ -223,6 +228,7 @@ impl McpOAuthSessionManager {
         .await
     }
 
+    /// Begins a browser PKCE OAuth flow with an explicit client registration mode.
     pub async fn begin_with_registration(
         &self,
         server: &str,
@@ -244,6 +250,7 @@ impl McpOAuthSessionManager {
         .await
     }
 
+    /// Begins a browser PKCE OAuth flow guarded by a per-request network authorizer.
     pub async fn begin_authorized(
         &self,
         server: &str,
@@ -381,6 +388,7 @@ impl McpOAuthSessionManager {
         })
     }
 
+    /// Completes a pending browser PKCE OAuth flow with the returned authorization code and state.
     pub async fn complete(
         &self,
         flow_id: &str,
@@ -391,6 +399,7 @@ impl McpOAuthSessionManager {
             .await
     }
 
+    /// Completes a pending browser PKCE OAuth flow under an explicit network authorizer.
     pub async fn complete_authorized(
         &self,
         flow_id: &str,
@@ -465,6 +474,7 @@ impl McpOAuthSessionManager {
         }
     }
 
+    /// Begins an OAuth 2.0 device authorization grant flow for `server`.
     pub async fn begin_device(
         &self,
         server: &str,
@@ -484,6 +494,7 @@ impl McpOAuthSessionManager {
         .await
     }
 
+    /// Begins an OAuth 2.0 device authorization grant flow under an explicit network authorizer.
     pub async fn begin_device_authorized(
         &self,
         server: &str,
@@ -697,6 +708,7 @@ impl McpOAuthSessionManager {
         })
     }
 
+    /// Polls the token endpoint once for a pending device-code OAuth flow.
     pub async fn poll_device(
         &self,
         flow_id: &str,
@@ -706,6 +718,7 @@ impl McpOAuthSessionManager {
             .await
     }
 
+    /// Polls the token endpoint once for a pending device-code flow under a network authorizer.
     pub async fn poll_device_authorized(
         &self,
         flow_id: &str,
@@ -904,6 +917,7 @@ impl McpOAuthSessionManager {
         }
     }
 
+    /// Cancels and removes a pending PKCE or device-code flow by `flow_id`.
     pub async fn cancel(&self, flow_id: &str) -> bool {
         let removed_pkce = self.pending.lock().await.remove(flow_id).is_some();
         let removed_device = self.pending_device.lock().await.remove(flow_id).is_some();
@@ -937,6 +951,7 @@ impl McpOAuthSessionManager {
         Ok(pending_device.remove(flow_id).is_some())
     }
 
+    /// Clears persisted OAuth credentials and cancels pending flows for `server`.
     pub async fn logout(&self, server: &str, endpoint: &Url) -> McpResult<()> {
         let operation = self.operation(server).await;
         let _operation_guard = operation.lock().await;
@@ -956,6 +971,7 @@ impl McpOAuthSessionManager {
             .map_err(|_| McpError::Auth("Could not remove the MCP OAuth credential.".into()))
     }
 
+    /// Cancels all in-flight OAuth flows and signals shutdown.
     pub async fn shutdown(&self) {
         self.shutdown.cancel();
         self.pending.lock().await.clear();

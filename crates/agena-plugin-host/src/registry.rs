@@ -20,6 +20,8 @@ pub(crate) fn compact_tool_call_name(key: &ToolKey) -> String {
     }
 }
 
+/// Validate a [`ToolDefinition`] for `plugin` (including its name and JSON Schemas)
+/// and return its canonical [`ToolKey`].
 pub fn validate_tool_definition(
     plugin: &PluginKey,
     definition: &ToolDefinition,
@@ -230,7 +232,9 @@ impl Clone for PluginToolRegistry {
 #[derive(Debug, Clone)]
 /// Snapshot of the plugin tool registry.
 pub struct ToolRegistrySnapshot {
+    /// Monotonic registry generation at the time this snapshot was taken.
     pub generation: u64,
+    /// Cloned list of all registered tools in deterministic key order.
     pub tools: Vec<RegisteredTool>,
 }
 
@@ -280,10 +284,13 @@ impl<'de> Deserialize<'de> for RegisteredTool {
 }
 
 impl RegisteredTool {
+    /// Validate and compile a [`ToolDefinition`] for `plugin` with default `Hidden` MCP exposure.
     pub fn new(plugin: PluginKey, definition: ToolDefinition) -> Result<Self, String> {
         Self::new_with_plugin_mcp_exposure(plugin, definition, crate::sdk::McpExposure::Hidden)
     }
 
+    /// Validate and compile a [`ToolDefinition`] for `plugin`, resolving its
+    /// effective MCP exposure against `plugin_mcp_exposure`.
     pub fn new_with_plugin_mcp_exposure(
         plugin: PluginKey,
         definition: ToolDefinition,
@@ -329,14 +336,17 @@ impl RegisteredTool {
         Self::new_with_plugin_mcp_exposure(self.plugin_key().clone(), definition, self.mcp_exposure)
     }
 
+    /// Return a reference to the underlying [`ToolDefinition`].
     pub fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
 
+    /// Consume this handle and return the owned [`ToolDefinition`].
     pub fn into_definition(self) -> ToolDefinition {
         Arc::unwrap_or_clone(self.definition)
     }
 
+    /// Validate a JSON tool invocation payload against the compiled input schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
         self.input_validator.validate(input)
     }
@@ -349,26 +359,32 @@ impl RegisteredTool {
         })
     }
 
+    /// Return the owning plugin's [`PluginKey`].
     pub fn plugin_key(&self) -> &PluginKey {
         self.key.plugin()
     }
 
+    /// Return the full [`ToolKey`] (`plugin:tool_name`).
     pub fn tool_key(&self) -> &ToolKey {
         &self.key
     }
 
+    /// Return the owning plugin's namespace segment.
     pub fn namespace(&self) -> &str {
         self.key.plugin().namespace()
     }
 
+    /// Return the owning plugin's name segment.
     pub fn plugin_name(&self) -> &str {
         self.key.plugin().name()
     }
 
+    /// Return the tool's local name within its plugin.
     pub fn tool_name(&self) -> &str {
         self.key.name()
     }
 
+    /// Return the owning plugin's canonical `namespace.name` string.
     pub fn plugin_full_name(&self) -> String {
         self.key.plugin().to_string()
     }
@@ -378,30 +394,38 @@ impl RegisteredTool {
         self.key.to_string()
     }
 
+    /// Return the tool's short summary documentation, if present.
     pub fn summary_text(&self) -> Option<&str> {
         self.definition.summary_text()
     }
 
+    /// Return the tool's extended help text, if present.
     pub fn help_text(&self) -> Option<&str> {
         self.definition.help_text()
     }
 
+    /// Return documentation displayed before the tool's parameter schema, if present.
     pub fn before_help_text(&self) -> Option<&str> {
         self.definition.before_help_text()
     }
 
+    /// Return documentation displayed after the tool's parameter schema, if present.
     pub fn after_help_text(&self) -> Option<&str> {
         self.definition.after_help_text()
     }
 
+    /// Return the tool's JSON Schema for input parameters.
     pub fn input_schema(&self) -> serde_json::Value {
         self.definition.input_schema()
     }
 
+    /// Return the tool's JSON Schema for output payloads.
     pub fn output_schema(&self) -> serde_json::Value {
         self.definition.output_schema()
     }
 
+    /// Compute a stable BLAKE3 fingerprint covering the tool's identity, docs,
+    /// schemas, streaming flag, and effective tags.
     pub fn definition_identity(&self) -> String {
         let value = serde_json::json!({
             "plugin": self.plugin_key(),
@@ -432,10 +456,12 @@ impl RegisteredTool {
         blake3::hash(bytes.as_slice()).to_hex().to_string()
     }
 
+    /// Return the effective [`ToolTag`] set declared on this tool.
     pub fn effective_tags(&self) -> Vec<ToolTag> {
         self.definition.effective_tags()
     }
 
+    /// Return `true` when this tool carries `tag`.
     pub fn has_tag(&self, tag: ToolTag) -> bool {
         self.definition.has_tag(tag)
     }
@@ -448,6 +474,7 @@ impl RegisteredTool {
 }
 
 impl PluginToolRegistry {
+    /// Create an empty tool registry at generation `0`.
     pub fn new() -> Self {
         Self {
             by_key: BTreeMap::new(),
@@ -458,6 +485,8 @@ impl PluginToolRegistry {
         }
     }
 
+    /// Validate and register a batch of tool definitions for `plugin_key` with
+    /// default `Hidden` MCP exposure. Rejects the entire batch if any schema is invalid.
     pub fn extend_from_plugin(
         &mut self,
         plugin_key: &PluginKey,
@@ -470,6 +499,8 @@ impl PluginToolRegistry {
         )
     }
 
+    /// Validate and register a batch of tool definitions for `plugin_key` using
+    /// `plugin_mcp_exposure` as the manifest-level default.
     pub fn extend_from_plugin_with_mcp_exposure(
         &mut self,
         plugin_key: &PluginKey,
@@ -494,6 +525,7 @@ impl PluginToolRegistry {
         Ok(())
     }
 
+    /// Validate and insert or replace a single tool definition for `plugin_key`.
     pub fn upsert_from_plugin(
         &mut self,
         plugin_key: &PluginKey,
@@ -553,6 +585,7 @@ impl PluginToolRegistry {
         }
     }
 
+    /// Remove one registered tool by plugin key and local tool name.
     pub fn remove_from_plugin(
         &mut self,
         plugin_key: &PluginKey,
@@ -578,6 +611,7 @@ impl PluginToolRegistry {
         Some(removed)
     }
 
+    /// Remove all tools registered by `plugin_key`, returning the removed entries.
     pub fn remove_plugin(&mut self, plugin_key: &PluginKey) -> Vec<RegisteredTool> {
         let keys = self
             .by_key
@@ -610,15 +644,18 @@ impl PluginToolRegistry {
         Ok(self.aliases.unique_key(alias)?.map(|key| &self.by_key[key]))
     }
 
+    /// Look up a registered tool by its canonical `namespace.plugin:tool` name.
     pub fn lookup_tool_by_canonical_name(&self, canonical_name: &str) -> Option<&RegisteredTool> {
         let key = self.by_canonical_name.get(canonical_name)?;
         self.by_key.get(key)
     }
 
+    /// Look up a registered tool by its [`ToolKey`].
     pub fn lookup_tool_by_key(&self, key: &ToolKey) -> Option<&RegisteredTool> {
         self.by_key.get(key)
     }
 
+    /// Return the current monotonic generation counter of the registry.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -630,6 +667,7 @@ impl PluginToolRegistry {
         self.generation
     }
 
+    /// Capture an immutable [`ToolRegistrySnapshot`] at the current generation.
     pub fn snapshot(&self) -> ToolRegistrySnapshot {
         ToolRegistrySnapshot {
             generation: self.generation,
@@ -637,18 +675,22 @@ impl PluginToolRegistry {
         }
     }
 
+    /// Return a cloned vector of all registered tools in key order.
     pub fn registered_tools_owned(&self) -> Vec<RegisteredTool> {
         self.by_key.values().cloned().collect()
     }
 
+    /// Iterate over all registered tools in key order.
     pub fn registered_tools(&self) -> impl Iterator<Item = &RegisteredTool> {
         self.by_key.values()
     }
 
+    /// Return the total number of registered tools.
     pub fn count(&self) -> usize {
         self.by_key.len()
     }
 
+    /// Look up a registered tool by owning plugin key and local tool name.
     pub fn lookup_for_plugin(
         &self,
         plugin_key: &PluginKey,

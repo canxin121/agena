@@ -11,38 +11,51 @@ use crate::{
     is_valid_user_agent,
 };
 
+/// Validation errors returned when checking a `ProviderConfigDraft` or building a listing request.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProviderDraftValidationError {
+    /// The target provider identifier is empty or contains disallowed characters.
     #[error("provider ID must be nonempty and contain no slash or control character")]
     InvalidProviderId,
+    /// The source provider identifier is empty or contains disallowed characters.
     #[error("source provider ID must be nonempty and contain no slash or control character")]
     InvalidSourceProviderId,
+    /// The endpoint base URL is not a valid absolute HTTP/HTTPS URL without userinfo.
     #[error("provider endpoint base URL must be an absolute HTTP or HTTPS URL without user info")]
     InvalidBaseUrl,
+    /// The supplied `AuthMethodDescriptor` does not match the draft's auth method ID.
     #[error("auth descriptor for {descriptor} cannot validate method {method}")]
     AuthMethodMismatch {
         method: AuthMethodId,
         descriptor: AuthMethodId,
     },
+    /// Non-secret auth configuration contains secret-like keys or values.
     #[error("{}", public_auth_config::SECRET_CONFIG_MESSAGE)]
     SensitiveAuthConfig,
+    /// Auth configuration failed schema validation against the method descriptor.
     #[error("invalid auth config: {0}")]
     InvalidAuthConfig(#[from] SettingsValueError),
+    /// An adapter identifier is empty, untrimmed, or contains disallowed characters.
     #[error("adapter ID must be nonempty and contain no slash or control character")]
     InvalidAdapterId,
+    /// The selected auth method does not support the specified adapter protocol.
     #[error("auth method {method} does not support adapter {adapter_id}")]
     UnsupportedProtocol {
         method: AuthMethodId,
         adapter_id: String,
     },
+    /// The adapter does not support overriding the `User-Agent` header.
     #[error("adapter {adapter_id} does not support a custom User-Agent")]
     UnsupportedAdapterUserAgent { adapter_id: String },
+    /// The custom `User-Agent` value is empty or contains non-printable ASCII characters.
     #[error("adapter {adapter_id} requires a nonempty User-Agent with printable ASCII or tabs")]
     InvalidUserAgent { adapter_id: String },
+    /// No adapter IDs were supplied when constructing a draft model-listing request.
     #[error("draft model listing requires at least one explicit adapter")]
     NoAdaptersSelected,
 }
 
+/// Validates a `ProviderConfigDraft` and all of its staged adapters against an optional auth descriptor.
 pub fn validate_provider_draft(
     draft: &ProviderConfigDraft,
     auth_method: Option<&AuthMethodDescriptor>,
@@ -55,6 +68,7 @@ pub fn validate_provider_draft(
 }
 
 impl ProviderConfigDraft {
+    /// Validates the draft and constructs a `DraftProviderModelListingRequest` for the chosen adapters.
     pub fn build_listing_request(
         &self,
         adapter_ids: &[String],

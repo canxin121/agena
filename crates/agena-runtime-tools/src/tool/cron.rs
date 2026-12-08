@@ -95,6 +95,7 @@ pub(super) async fn execute_create_async(
     agena_plugin_sdk::ToolInput,
 )]
 #[serde(default, deny_unknown_fields)]
+/// Input parameters for listing scheduled cron jobs with pagination.
 pub struct CronListToolInput {
     /// Zero-based offset returned by the previous page.
     offset: u32,

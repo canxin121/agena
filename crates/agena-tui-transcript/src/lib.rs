@@ -1,8 +1,43 @@
-//! Transport-neutral transcript viewport state.
+//! # agena-tui-transcript
 //!
-//! The application owns transcript data and rendering, while this small state
-//! value belongs to the TUI layer: it describes how a rendered transcript is
-//! positioned without depending on API, domain, or core message types.
+//! Transport-neutral transcript presentation, rendering, navigation, and
+//! viewport interaction state for the Agena terminal UI.
+//!
+//! ## Architecture Position
+//!
+//! Built on [`agena_tui`](../agena_tui/index.html),
+//! [`agena_tui_components`](../agena_tui_components/index.html), and
+//! [`agena_tui_media`](../agena_tui_media/index.html), this crate transforms
+//! session runs, tool calls, markdown, diffs, math, and inline UI documents
+//! into rendered terminal lines and navigable semantic nodes consumed by
+//! [`agena_tui_app`](../agena_tui_app/index.html). It stays decoupled from
+//! live transport concerns in [`agena_client`](../agena_client/index.html).
+//!
+//! ## Module Index
+//!
+//! - `content`: Live content frames, cursors, and inline-document rendering.
+//! - `display_types`: Lightweight transcript run display projections.
+//! - `error_part`: Structured rendering for error parts.
+//! - `inline_ui`: Interactive inline UI document state, controls, and rendering.
+//! - `interaction_view`: Embedded permission and user-input interaction views.
+//! - `markdown`: Markdown wrapping, table layout, and rich-line helpers.
+//! - `math`: Display and inline math detection, Unicode conversion, and layout.
+//! - `navigation`: Semantic node keys, line/message stepping, and scroll targeting.
+//! - `parts`: Projection of session part resources into transcript entries and folds.
+//! - `render_model`: Core `RenderedLine`, `ToolCallView`, and control action types.
+//! - `renderer`: Detailed message, diff, markdown AST, export, and spinner rendering.
+//! - `selection`: Text selection normalization and clipboard text extraction.
+//! - `text`: Localized UI strings for headers, roles, states, exports, and attachments.
+//!
+//! ## Related Crates
+//!
+//! - [agena_docs](../agena_docs/index.html) — Workspace architecture and documentation index.
+//! - [agena_tui](../agena_tui/index.html) — Core terminal presentation primitives and i18n.
+//! - [agena_tui_components](../agena_tui_components/index.html) — Reusable ratatui widgets and themes.
+//! - [agena_tui_session](../agena_tui_session/index.html) — Session hub, list, and navigation views.
+//! - [agena_tui_plugin_workbench](../agena_tui_plugin_workbench/index.html) — Plugin workbench presentation state.
+//! - [agena_tui_app](../agena_tui_app/index.html) — Top-level TUI application shell and event loop.
+//! - [agena_client](../agena_client/index.html) — Runtime client transport and RPC bindings.
 
 use std::ops::Range;
 
@@ -10,19 +45,31 @@ pub use agena_api::part::PartExecutionStatusResource;
 use ratatui::layout::Rect;
 
 mod activity_presentation;
+/// Live content frame projections and cursor-aware content rendering.
 pub mod content;
+/// Structured presentation helpers for transcript error parts.
 pub mod error_part;
+/// Inline interactive UI document presentation, controls, and events.
 pub mod inline_ui;
+/// Inline transcript views for pending permissions and user-input prompts.
 pub mod interaction_view;
 mod layout;
+/// Markdown wrapping, table rendering, and rich-line utilities.
 pub mod markdown;
+/// Display and inline math parsing, Unicode fallback, and vertical layout.
 pub mod math;
+/// Semantic node navigation, highlight ranges, and scroll positioning.
 pub mod navigation;
 mod part_headline;
+/// Conversion of session part resources into transcript entries and fold windows.
 pub mod parts;
+/// Core transcript view models, `RenderedLine`, and interactive controls.
 pub mod render_model;
+/// Message, diff, markdown AST, export, and spinner rendering pipelines.
 pub mod renderer;
+/// Transcript text selection normalization and copy extraction.
 pub mod selection;
+/// Localized text formatters for transcript chrome, exports, and attachments.
 pub mod text;
 
 pub use interaction_view::*;
@@ -207,6 +254,7 @@ pub fn visible_range(
     start..end
 }
 
+/// Projects a `TranscriptViewport` onto a visible line window given total and viewport heights.
 pub fn project_view(
     viewport: &TranscriptViewport,
     total_lines: usize,
@@ -264,6 +312,7 @@ impl TranscriptViewport {
 }
 
 impl TranscriptPointerGesture {
+    /// Starts a pointer selection gesture anchored at `anchor`.
     pub fn new(anchor: TranscriptTextPosition) -> Self {
         Self {
             anchor,
@@ -272,11 +321,13 @@ impl TranscriptPointerGesture {
         }
     }
 
+    /// Updates the gesture head position and marks whether dragging occurred.
     pub fn update(&mut self, head: TranscriptTextPosition, drag_event: bool) {
         self.dragged |= drag_event || head != self.anchor;
         self.head = head;
     }
 
+    /// Consumes the gesture and produces a `TranscriptTextSelection`.
     pub fn selection(self) -> TranscriptTextSelection {
         TranscriptTextSelection {
             anchor: self.anchor,
@@ -308,5 +359,6 @@ impl TranscriptTextSelection {
     }
 }
 
+/// Lightweight transcript run display types.
 pub mod display_types;
 pub use display_types::TranscriptRun;

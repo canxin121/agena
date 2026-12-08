@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+/// Extracts plain text from an OpenAI chat message content JSON value.
 pub fn openai_chat_extract_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),

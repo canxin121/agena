@@ -51,6 +51,7 @@ pub struct PermissionPromptLine {
 }
 
 impl PermissionPromptLine {
+    /// Creates a `PermissionPromptLine` with normal emphasis.
     pub fn normal(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -59,6 +60,7 @@ impl PermissionPromptLine {
         }
     }
 
+    /// Creates a `PermissionPromptLine` with muted emphasis.
     pub fn muted(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -67,6 +69,7 @@ impl PermissionPromptLine {
         }
     }
 
+    /// Creates a `PermissionPromptLine` with strong emphasis.
     pub fn strong(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -104,6 +107,7 @@ pub enum PermissionPromptAutoApproveStatus {
     Failed(String),
 }
 
+/// Returns the localized status label for a `PermissionPromptDecision`.
 pub fn decision_label(i18n: &I18n, decision: PermissionPromptDecision) -> String {
     i18n.text(match decision {
         PermissionPromptDecision::Allow => "value-allow",
@@ -111,6 +115,7 @@ pub fn decision_label(i18n: &I18n, decision: PermissionPromptDecision) -> String
     })
 }
 
+/// Returns the localized choice label for a `PermissionPromptDecision`.
 pub fn choice_decision_label(i18n: &I18n, decision: PermissionPromptDecision) -> String {
     i18n.text(match decision {
         PermissionPromptDecision::Allow => "overlay-permission-choice-allow",
@@ -134,6 +139,7 @@ pub enum PermissionPromptPage {
 }
 
 impl PermissionPromptPage {
+    /// Returns the number of selectable choices on this permission prompt page.
     pub fn choice_count(self) -> usize {
         match self {
             Self::Action => 5,
@@ -142,11 +148,13 @@ impl PermissionPromptPage {
         }
     }
 
+    /// Returns `true` if this page is the expanded details view.
     pub fn is_details(self) -> bool {
         matches!(self, Self::Details(_))
     }
 }
 
+/// Returns the localized dialog title for the active permission prompt page.
 pub fn title(i18n: &I18n, page: PermissionPromptPage) -> String {
     let base = i18n.text("overlay-permission-title");
     match page {
@@ -160,6 +168,7 @@ pub fn title(i18n: &I18n, page: PermissionPromptPage) -> String {
     }
 }
 
+/// Returns the localized footer shortcut hint for the active permission prompt page.
 pub fn footer(i18n: &I18n, page: PermissionPromptPage) -> String {
     i18n.text(match page {
         PermissionPromptPage::Action => "overlay-permission-footer-action",
@@ -179,6 +188,7 @@ pub struct PermissionPromptPresentation {
 }
 
 impl PermissionPromptPresentation {
+    /// Creates a new `PermissionPromptPresentation` starting on the action page.
     pub fn new(content: PermissionPromptContent) -> Self {
         Self {
             content,
@@ -189,10 +199,12 @@ impl PermissionPromptPresentation {
         }
     }
 
+    /// Returns the immutable `PermissionPromptContent` for this prompt.
     pub fn content(&self) -> &PermissionPromptContent {
         &self.content
     }
 
+    /// Returns the summary or detail lines corresponding to the current page.
     pub fn active_content(&self) -> &[PermissionPromptLine] {
         if self.page.is_details() {
             self.content.details.as_slice()
@@ -201,14 +213,17 @@ impl PermissionPromptPresentation {
         }
     }
 
+    /// Returns the currently displayed `PermissionPromptPage`.
     pub fn page(&self) -> PermissionPromptPage {
         self.page
     }
 
+    /// Returns the index of the currently highlighted choice.
     pub fn selected(&self) -> usize {
         self.selection.selected
     }
 
+    /// Scrolls the permission prompt body vertically by `delta` lines.
     pub fn scroll_by(&self, delta: i16) {
         self.scroll.set(
             self.scroll
@@ -218,12 +233,14 @@ impl PermissionPromptPresentation {
         );
     }
 
+    /// Transitions the prompt to the scope selection page for `decision`.
     pub fn open_scope(&mut self, decision: PermissionPromptDecision) {
         self.scroll.set(0);
         self.page = PermissionPromptPage::Scope(decision);
         self.selection.selected = 0;
     }
 
+    /// Opens the details page if not already open, returning `true` on transition.
     pub fn open_details(&mut self) -> bool {
         self.scroll.set(0);
         self.page = match self.page {
@@ -272,6 +289,7 @@ pub enum PermissionPromptEffect {
     },
 }
 
+/// Handles a key event on the permission prompt and returns the resulting effect.
 pub fn handle_key(
     presentation: &mut PermissionPromptPresentation,
     key: KeyEvent,

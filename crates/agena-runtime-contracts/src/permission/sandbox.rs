@@ -13,6 +13,7 @@ use agena_domain::{
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
+/// Serializable snapshot of an execution principal's path, network, and persisted policies for a sandboxed subprocess.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPermissionSnapshot {
@@ -28,6 +29,7 @@ pub struct SandboxPermissionSnapshot {
     pub persisted_rules: Vec<SandboxPersistedRule>,
 }
 
+/// A persisted permission decision included in a [`SandboxPermissionSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPersistedRule {
@@ -35,11 +37,15 @@ pub struct SandboxPersistedRule {
     pub mode: PermissionMode,
 }
 
+/// Access selector for a [`SandboxPathRule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxPathAccess {
+    /// Matches read access only.
     Read,
+    /// Matches write access only.
     Write,
+    /// Matches both read and write access.
     Any,
 }
 
@@ -62,6 +68,7 @@ impl From<AccessSelector> for SandboxPathAccess {
     }
 }
 
+/// Serializable path policy layer captured from a [`PermissionPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPathPolicy {
@@ -75,6 +82,7 @@ pub struct SandboxPathPolicy {
     pub rules: Vec<SandboxPathRule>,
 }
 
+/// A single ordered path rule within a [`SandboxPathPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPathRule {
@@ -83,9 +91,11 @@ pub struct SandboxPathRule {
     pub patterns: Vec<SandboxPathPattern>,
 }
 
+/// Normalized absolute or root-relative path pattern in a [`SandboxPathRule`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxPathPattern {
+    /// Pattern matched against normalized absolute paths.
     Absolute {
         pattern: String,
     },
@@ -98,6 +108,7 @@ pub enum SandboxPathPattern {
     },
 }
 
+/// Finer-grained read-only, writable, and denied boundaries projected inside approved launch roots.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxFilesystemRestrictions {
@@ -128,6 +139,7 @@ pub struct SandboxFilesystemPolicy {
     pub default_denied_paths: Vec<PathBuf>,
 }
 
+/// Error returned when compiling or validating sandbox filesystem or network policies.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SandboxPolicyError {
     #[error("sandbox execution principal is blocked")]
@@ -258,6 +270,7 @@ impl SandboxPermissionSnapshot {
             .collect()
     }
 
+    /// Return the workspace root (when readable) followed by all readable additional working directories.
     pub fn authorized_working_directories(&self) -> Vec<PathBuf> {
         let mut directories = self.authorized_additional_working_directories();
         if matches!(
@@ -269,12 +282,14 @@ impl SandboxPermissionSnapshot {
         directories
     }
 
+    /// Return `true` when `target` is blocked, relative, or covered by a host-protected storage boundary.
     pub fn is_protected_path(&self, access: AccessKind, target: &Path) -> bool {
         self.blocked
             || !target.is_absolute()
             || self.protected_paths.check(access, target).is_some()
     }
 
+    /// Evaluate read or write access to an absolute `target` path across all layers and persisted rules.
     pub fn authorize_path_access(&self, access: AccessKind, target: &Path) -> PermissionDecision {
         if self.blocked {
             return denied("execution principal is blocked");
@@ -300,6 +315,7 @@ impl SandboxPermissionSnapshot {
         })
     }
 
+    /// Evaluate outbound network access against the compiled native network policy.
     pub fn authorize_network_connect(&self, target: &NetworkTarget) -> PermissionDecision {
         let config = match self.native_network_policy(None) {
             Ok(config) => config,

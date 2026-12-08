@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::error::HostError;
 use crate::sdk::PluginManifest;
 
+/// Read and deserialize a [`PluginManifest`] from a JSON file on disk.
 #[allow(clippy::result_large_err)]
 pub fn read_manifest_json_file(path: &Path) -> Result<PluginManifest, HostError> {
     let raw = std::fs::read_to_string(path)
@@ -15,6 +16,7 @@ pub fn read_manifest_json_file(path: &Path) -> Result<PluginManifest, HostError>
     Ok(manifest)
 }
 
+/// Deserialize a [`PluginManifest`] from an already-parsed JSON value.
 #[allow(clippy::result_large_err)]
 pub fn parse_manifest_json(value: serde_json::Value) -> Result<PluginManifest, HostError> {
     serde_json::from_value(value)

@@ -43,6 +43,7 @@ impl<'de> Deserialize<'de> for PathPermissionConfig {
 }
 
 impl PathPermissionConfig {
+    /// Returns `true` when no workspace default, external default, or path rules are set.
     pub fn is_empty(&self) -> bool {
         self.workspace.is_none() && self.external.is_none() && self.rules.is_empty()
     }
@@ -103,6 +104,7 @@ impl PathPermissionConfig {
         Ok(())
     }
 
+    /// Merges explicit defaults and rule entries from `overlay` onto `self`.
     pub fn merge_from(&mut self, overlay: Self) {
         if let Some(workspace) = overlay.workspace {
             self.workspace = Some(workspace);

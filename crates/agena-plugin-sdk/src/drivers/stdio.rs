@@ -621,6 +621,7 @@ async fn send_notification<T: serde::Serialize>(
     true
 }
 
+/// Exports a `main` entrypoint that serves `$plugin_expr` over stdio JSON-RPC.
 #[macro_export]
 macro_rules! export_stdio {
     ($plugin_expr:expr) => {

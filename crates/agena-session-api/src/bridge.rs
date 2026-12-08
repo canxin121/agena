@@ -23,7 +23,9 @@ pub type SessionApiFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, Failur
 /// Calls run in the originating task, retaining its admitted plugin context,
 /// cancellation and call-completion authority.
 pub trait SessionApiBackend: Send + Sync {
+    /// Executes a read-only `Query` and returns its serialized JSON payload.
     fn query(&self, query: Query) -> SessionApiFuture<'_>;
+    /// Executes a side-effectful `Command` and returns its serialized JSON payload.
     fn command(&self, command: Command) -> SessionApiFuture<'_>;
 }
 
@@ -37,6 +39,7 @@ pub struct SessionApiBackendSlot {
 }
 
 impl SessionApiBackendSlot {
+    /// Installs a weak reference to the active `SessionApiBackend`.
     pub fn install(&self, backend: &Arc<dyn SessionApiBackend>) {
         *self
             .backend

@@ -11,10 +11,12 @@ use agena_domain::{ModelRef, UserInputQuestion};
 use agena_tui::user_input::UserInputAnswerDraft;
 pub use agena_tui_components::text::next_grapheme_boundary;
 
+/// Returns the display model identifier from a `ModelRef`.
 pub fn model_name_status_label(model: &ModelRef) -> String {
     model.model_id.to_string()
 }
 
+/// Formats a `provider/model` status label from a session execution context, if present.
 pub fn execution_model_status_label(execution: &SessionExecutionContextResource) -> Option<String> {
     let provider_id = execution
         .model_provider_id
@@ -51,6 +53,7 @@ pub fn execution_model_status_label(execution: &SessionExecutionContextResource)
     })
 }
 
+/// Returns the trimmed model identifier from a session execution context, if present.
 pub fn execution_model_name_status_label(
     execution: &SessionExecutionContextResource,
 ) -> Option<String> {
@@ -62,6 +65,7 @@ pub fn execution_model_name_status_label(
         .map(str::to_owned)
 }
 
+/// Collects selected option labels and optional freeform text from a user-input draft.
 pub fn user_input_answer_values(
     question: &UserInputQuestion,
     draft: &UserInputAnswerDraft,
@@ -93,6 +97,7 @@ pub fn user_input_answer_values(
     }
 }
 
+/// Returns the question header if non-empty, otherwise falls back to the question text.
 pub fn user_input_question_label(question: &UserInputQuestion) -> &str {
     let header = question.header.trim();
     if !header.is_empty() {
@@ -109,20 +114,24 @@ pub struct PreparedSearch {
 }
 
 impl PreparedSearch {
+    /// Creates a prepared case-insensitive search query from trimmed text.
     pub fn new(query: &str) -> Self {
         Self {
             query: query.trim().to_lowercase(),
         }
     }
 
+    /// Returns `true` when the normalized search query is empty.
     pub fn is_empty(&self) -> bool {
         self.query.is_empty()
     }
 
+    /// Returns `true` if `text` contains a case-insensitive match for this query.
     pub fn contains(&self, text: &str) -> bool {
         !self.is_empty() && lowercase_for_search(text).contains(&self.query)
     }
 
+    /// Returns all byte ranges in `text` matching this query case-insensitively.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         if self.is_empty() {
             return Vec::new();
@@ -179,14 +188,17 @@ fn lowercase_for_search(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Returns `true` if `text` contains `query` using case-insensitive matching.
 pub fn contains_case_insensitive(text: &str, query: &str) -> bool {
     PreparedSearch::new(query).contains(text)
 }
 
+/// Finds all case-insensitive byte ranges of `query` within `text`.
 pub fn find_search_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     PreparedSearch::new(query).ranges(text)
 }
 
+/// Finds the next case-insensitive match of `query` in `text` starting at or after `start_at`.
 pub fn find_query_match_from(text: &str, query: &str, start_at: usize) -> Option<(usize, usize)> {
     let start_at = text.floor_char_boundary(start_at);
     let search = PreparedSearch::new(query);

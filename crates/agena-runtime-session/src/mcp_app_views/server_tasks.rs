@@ -16,6 +16,7 @@ const RELATED_TASK_ID: &str = "/_meta/io.modelcontextprotocol~1related-task/task
 const RELATED_TASK_META: &str = "io.modelcontextprotocol/related-task";
 
 #[derive(Clone, Copy)]
+/// Protocol variant used to surface an MCP App server task's progress and final result.
 pub enum McpAppServerTaskProtocol {
     Extension,
     Legacy { ttl_ms: Option<u64> },
@@ -46,6 +47,7 @@ impl Outcome {
     }
 }
 
+/// Handle tracking an asynchronous server-side task spawned on behalf of an MCP App view.
 pub struct McpAppServerTask {
     id: Uuid,
     pub(super) view: Uuid,
@@ -104,6 +106,7 @@ impl McpAppServerTask {
         format!("{PROXY_ID_PREFIX}{}", self.id)
     }
 
+    /// Returns the communication port used to report status updates and results for this task.
     pub fn port(&self) -> &McpAppServerTaskPort {
         &self.port
     }
@@ -112,6 +115,7 @@ impl McpAppServerTask {
         self.port.initial().is_some()
     }
 
+    /// Drives `work` to completion, recording its outcome and waking any waiting pollers.
     pub async fn run(&self, work: impl Future<Output = Result<Value, String>>) {
         tokio::pin!(work);
         let result = tokio::select! {
@@ -154,6 +158,7 @@ impl McpAppServerTask {
         self.outcome.borrow().is_some()
     }
 
+    /// Awaits the initial protocol reply for this server task (either immediate result or task handle).
     pub async fn initial_reply(&self) -> Result<Value, McpAppViewError> {
         let mut progress = self.port.progress();
         let mut outcome = self.outcome.subscribe();
@@ -185,6 +190,7 @@ impl McpAppServerTask {
         }
     }
 
+    /// Returns the current JSON status payload for this server task.
     pub fn status(&self) -> Value {
         let progress = self.port.progress();
         let current = progress.borrow();
@@ -244,6 +250,7 @@ impl McpAppServerTask {
         info
     }
 
+    /// Awaits the final task result in legacy (non-task-extension) JSON format.
     pub async fn legacy_result(&self) -> Result<Value, McpAppViewError> {
         if self.protocol.extension() {
             return Err(McpAppViewError::Invalid(
@@ -257,6 +264,7 @@ impl McpAppServerTask {
         self.result(self.expires, self.port.cancellation()).await
     }
 
+    /// Publishes an intermediate status or progress update on this server task.
     pub async fn update(
         self: Arc<Self>,
         inputs: BTreeMap<String, Value>,
@@ -274,6 +282,7 @@ impl McpAppServerTask {
         Ok(json!({"resultType":"complete"}))
     }
 
+    /// Requests cancellation of this server task and returns its updated status payload.
     pub fn request_cancel(&self) -> Result<Value, McpAppViewError> {
         if !self.port.cancel_from_view() && self.port.is_claimed() {
             return Err(McpAppViewError::Unavailable);
@@ -369,6 +378,7 @@ pub(super) fn reply_task_id(result: &Value) -> Option<Result<Uuid, McpAppViewErr
 }
 
 impl McpAppViews {
+    /// Reserves a server-task slot for an MCP App view before launching asynchronous work.
     pub fn reserve_server_task(
         &self,
         binding: &McpAppViewBinding,
@@ -430,6 +440,7 @@ impl McpAppViews {
         Ok(task)
     }
 
+    /// Looks up an active `McpAppServerTask` by view binding, view ID, and task ID.
     pub fn server_task(
         &self,
         binding: &McpAppViewBinding,

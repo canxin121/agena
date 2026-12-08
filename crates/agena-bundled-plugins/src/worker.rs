@@ -23,6 +23,12 @@ async fn dispatch(operation: &str, input: Value) -> SdkResult<Value> {
     }
 }
 
+/// Checks whether the current process was launched in bundled-worker mode and,
+/// if so, executes the single JSON request from `stdin`, writes the serialized
+/// `Response` to `stdout`, and returns the process exit code.
+///
+/// Returns `None` when the process was not invoked with the internal worker
+/// flag, allowing normal CLI or server startup to proceed.
 pub fn try_run_worker() -> Option<i32> {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(ARGUMENT)) {
         return None;

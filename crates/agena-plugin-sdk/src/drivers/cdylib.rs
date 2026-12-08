@@ -190,6 +190,7 @@ macro_rules! export_cdylib {
             }
 
             #[::abi_stable::export_root_module]
+            /// Exports the `abi_stable` root module entry point for this dynamic plugin library.
             pub fn agena_plugin_root_module() -> AgenaPluginCdylib_Ref {
                 ::abi_stable::prefix_type::PrefixTypeTrait::leak_into_prefix(AgenaPluginCdylib {
                     abi_version: ABI_VERSION,

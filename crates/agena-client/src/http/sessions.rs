@@ -11,6 +11,7 @@ use super::{AgenaClient, SessionConnection};
 use crate::error::ClientError;
 
 impl AgenaClient {
+    /// Fetches the active execution plan state for `session_id`.
     pub async fn session_plan(
         &self,
         session_id: i64,
@@ -24,6 +25,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists persisted checkpoints recorded for `session_id`.
     pub async fn list_session_checkpoints(
         &self,
         session: i64,
@@ -32,6 +34,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Fetches the active agent-team state for `session_id`.
     pub async fn session_team(
         &self,
         session: i64,
@@ -40,6 +43,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Shuts down the active agent team in `session_id`.
     pub async fn shutdown_session_team(
         &self,
         session: i64,
@@ -52,6 +56,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Fetches the Git diff of a teammate's isolated worktree.
     pub async fn session_team_worktree_diff(
         &self,
         session: i64,
@@ -64,6 +69,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Integrates changes from a teammate's isolated worktree into the main workspace.
     pub async fn session_team_worktree_integrate(
         &self,
         session: i64,
@@ -78,6 +84,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Discards a teammate's isolated worktree without integrating changes.
     pub async fn session_team_worktree_discard(
         &self,
         session: i64,
@@ -92,6 +99,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Computes the file diff between the current workspace and a session checkpoint.
     pub async fn session_checkpoint_diff(
         &self,
         session: i64,
@@ -103,6 +111,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Rewinds a session to an earlier checkpoint, optionally restoring workspace files.
     pub async fn rewind_session_with_files(
         &self,
         session: i64,
@@ -121,6 +130,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Creates a new session in the target workspace with default configuration.
     pub async fn create_session(
         &self,
         workspace_id: i64,
@@ -165,6 +175,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Creates a new session with explicit provider, model, and runtime configuration.
     pub async fn create_session_configured(
         &self,
         params: agena_api::commands::CreateSessionParams,
@@ -214,12 +225,14 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists available external agent backends configured on the server.
     pub async fn list_external_agents(
         &self,
     ) -> Result<Vec<agena_domain::ExternalAgentCatalogEntry>, ClientError> {
         self.get_json("/api/v1/acp/agents").await
     }
 
+    /// Fetches runtime options supported by an external agent backend.
     pub async fn external_agent_options(
         &self,
         session_id: i64,
@@ -235,6 +248,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Previews resolved options for an external agent before creating a session.
     pub async fn preview_external_agent_options(
         &self,
         session_id: i64,
@@ -261,6 +275,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Fetches stored authentication status for an external agent backend.
     pub async fn external_agent_auth(
         &self,
         session_id: i64,
@@ -273,6 +288,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Probes live authentication state for an external agent backend.
     pub async fn external_agent_live_auth(
         &self,
         session_id: i64,
@@ -281,6 +297,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Lists providers exposed by an external agent backend.
     pub async fn external_agent_providers(
         &self,
         session_id: i64,
@@ -289,6 +306,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Inspects the workspace binding of an external agent session.
     pub async fn external_agent_workspace(
         &self,
         workspace_id: i64,
@@ -301,6 +319,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Sends a steering instruction to a running external agent session.
     pub async fn steer_external_agent(
         &self,
         session_id: i64,
@@ -314,6 +333,7 @@ impl AgenaClient {
         Ok(())
     }
 
+    /// Fetches active work status for an external agent session.
     pub async fn external_agent_work(
         &self,
         session_id: i64,
@@ -329,6 +349,7 @@ impl AgenaClient {
         }
     }
 
+    /// Fetches metadata and runtime state for an external agent session.
     pub async fn external_agent_session(
         &self,
         session_id: i64,
@@ -350,12 +371,14 @@ impl AgenaClient {
             .await
     }
 
+    /// Lists built-in prompt templates available on the server.
     pub async fn builtin_prompts(
         &self,
     ) -> Result<Vec<agena_prompt_layers::BuiltinPrompt>, ClientError> {
         self.get_json("/api/v1/prompts/builtins").await
     }
 
+    /// Fetches the full built-in prompt catalog with metadata.
     pub async fn builtin_prompt_catalog(
         &self,
     ) -> Result<Vec<agena_prompt_layers::BuiltinPrompt>, ClientError> {
@@ -376,6 +399,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Submits a user message to a session, starting or queueing a run.
     pub async fn submit_message(
         &self,
         params: SubmitRunParams,
@@ -394,6 +418,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Continues a paused or interrupted session run.
     pub async fn continue_run(
         &self,
         session_id: i64,
@@ -408,6 +433,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Lists recurring or one-off schedules bound to a session.
     pub async fn session_schedules(
         &self,
         session_id: i64,
@@ -417,6 +443,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Pauses or resumes a session schedule.
     pub async fn set_session_schedule_paused(
         &self,
         session_id: i64,
@@ -433,6 +460,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Deletes a session schedule.
     pub async fn delete_session_schedule(
         &self,
         session_id: i64,
@@ -480,11 +508,13 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists tools available inside `session_id`.
     pub async fn session_tools(&self, session_id: i64) -> Result<serde_json::Value, ClientError> {
         self.get_json(&format!("/api/v1/sessions/{session_id}/tools"))
             .await
     }
 
+    /// Explicitly invokes a tool inside a session context.
     pub async fn invoke_session_tool(
         &self,
         session_id: i64,
@@ -501,6 +531,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Triggers context compaction for a session.
     pub async fn compact_session(
         &self,
         session_id: i64,
@@ -528,6 +559,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Updates the active provider, model, or reasoning/speed selection for a session.
     pub async fn update_session_selection(
         &self,
         session_id: i64,
@@ -633,6 +665,7 @@ impl AgenaClient {
         )))?
     }
 
+    /// Fetches the full state snapshot for a session.
     pub async fn get_session_state(
         &self,
         session_id: i64,
@@ -655,6 +688,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Fetches aggregated token and cost metrics for a session.
     pub async fn session_cost_summary(
         &self,
         session_id: i64,
@@ -664,6 +698,7 @@ impl AgenaClient {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Fetches aggregated usage statistics across sessions.
     pub async fn usage_stats(
         &self,
         period: agena_domain::UsagePeriod,
@@ -714,6 +749,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches the high-level session overview (metadata, runs, pending interactions).
     pub async fn session_overview(
         &self,
         workspace_id: Option<i64>,
@@ -888,6 +924,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Connects to `session_id`, returning its initial snapshot and a live update subscription.
     pub async fn connect_session(&self, session_id: i64) -> Result<SessionConnection, ClientError> {
         let subscription = self
             .stream_changes(agena_api::Scope::Session { session_id })
@@ -904,6 +941,7 @@ impl AgenaClient {
         }
     }
 
+    /// Removes and returns the next queued user message for immediate handling.
     pub async fn take_queued_message(
         &self,
         session_id: i64,
@@ -916,6 +954,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Fetches a queued message payload for editing.
     pub async fn queued_message_for_edit(
         &self,
         session_id: i64,
@@ -925,6 +964,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Updates the text or attachments of a queued user message.
     pub async fn edit_queued_message(
         &self,
         session_id: i64,
@@ -937,6 +977,7 @@ impl AgenaClient {
         ).await
     }
 
+    /// Deletes a queued user message by id.
     pub async fn delete_queued_message(
         &self,
         session_id: i64,
@@ -954,6 +995,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Pauses or resumes automatic draining of a session's message queue.
     pub async fn set_message_queue_paused(
         &self,
         session_id: i64,
@@ -966,6 +1008,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Clears all pending messages from a session's message queue.
     pub async fn clear_message_queue(
         &self,
         session_id: i64,
@@ -977,6 +1020,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Cancels an active run in a session.
     pub async fn cancel_run(
         &self,
         session_id: i64,
@@ -989,6 +1033,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Submits a user decision for a pending permission request.
     pub async fn reply_permission(
         &self,
         params: ReplyPermissionParams,
@@ -1004,6 +1049,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Submits a user response for a pending interactive input request.
     pub async fn reply_user_input(
         &self,
         params: ReplyUserInputParams,
@@ -1019,6 +1065,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Marks a pending interactive request as presented to the user.
     pub async fn mark_interactive_request_presented(
         &self,
         session_id: i64,

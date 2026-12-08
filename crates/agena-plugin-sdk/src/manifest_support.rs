@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use crate::manifest::ToolTag;
 
+/// Normalizes a tool tag name to canonical lowercase form, returning `None` if empty or invalid.
 pub fn normalize_tool_tag_name(tag: impl AsRef<str>) -> Option<String> {
     let normalized = tag
         .as_ref()
@@ -22,6 +23,7 @@ pub fn normalize_tool_tag_name(tag: impl AsRef<str>) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
+/// Recursively normalizes a JSON Schema document into Agena's canonical manifest form.
 pub fn normalize_schema_json(value: Value) -> Value {
     normalize_schema_json_value(value, true)
 }

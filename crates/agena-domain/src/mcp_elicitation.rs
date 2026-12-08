@@ -1,6 +1,9 @@
+//! MCP server-initiated user elicitation requests and replies.
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Interactive elicitation request sent by an MCP server to collect user input or authorization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum McpElicitation {
@@ -28,6 +31,7 @@ pub enum McpElicitation {
     },
 }
 
+/// User decision in response to an `McpElicitation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpElicitationAction {
@@ -36,6 +40,7 @@ pub enum McpElicitationAction {
     Cancel,
 }
 
+/// Reply payload returned to an MCP server for an elicitation request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct McpElicitationReply {
     pub action: McpElicitationAction,
@@ -44,6 +49,7 @@ pub struct McpElicitationReply {
 }
 
 impl McpElicitationReply {
+    /// Creates a reply with the given `action` and no structured content.
     pub fn new(action: McpElicitationAction) -> Self {
         Self {
             action,
@@ -51,6 +57,7 @@ impl McpElicitationReply {
         }
     }
 
+    /// Replaces `self` with `other` unless `self` is already `McpElicitationAction::Decline`.
     pub fn prefer(&mut self, other: Self) {
         if self.action != McpElicitationAction::Decline {
             *self = other;

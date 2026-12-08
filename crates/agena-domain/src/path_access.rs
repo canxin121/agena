@@ -9,8 +9,11 @@ use crate::PermissionMode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PathPermissionMode {
+    /// Permit reads while denying writes.
     Readonly,
+    /// Permit both reads and writes.
     Readwrite,
+    /// Deny both reads and writes.
     Deny,
 }
 
@@ -23,6 +26,7 @@ pub struct PathAccessModes {
 }
 
 impl PathAccessModes {
+    /// Expands a concrete `PathPermissionMode` into explicit read/write modes.
     pub const fn from_mode(mode: PathPermissionMode) -> Self {
         let (read, write) = match mode {
             PathPermissionMode::Readonly => (PermissionMode::Allow, PermissionMode::Deny),
@@ -35,6 +39,7 @@ impl PathAccessModes {
         }
     }
 
+    /// Collapses the read/write pair back into a concrete `PathPermissionMode`, rejecting unsupported combinations.
     pub fn sandbox_mode(&self) -> Result<PathPermissionMode, &'static str> {
         match (self.read, self.write) {
             (Some(PermissionMode::Allow), Some(PermissionMode::Deny)) => {
@@ -59,6 +64,7 @@ impl PathAccessModes {
         }
     }
 
+    /// Merges explicit read/write fields from `overlay` onto `self`.
     pub fn merge_from(&mut self, overlay: Self) {
         if overlay.read.is_some() {
             self.read = overlay.read;

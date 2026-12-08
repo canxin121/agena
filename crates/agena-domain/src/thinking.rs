@@ -9,19 +9,23 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThinkingRequest {
+    /// Allocate an explicit token budget for extended thinking.
     #[serde(rename = "budget")]
     Budget {
         budget_tokens: u32,
     },
+    /// Let the provider adapt reasoning depth, optionally guided by effort and display hints.
     Adaptive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<ReasoningEffort>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<ThinkingDisplay>,
     },
+    /// Request a discrete [`ReasoningEffort`] level.
     Effort {
         effort: ReasoningEffort,
     },
+    /// Explicitly disable extended thinking.
     Disabled,
 }
 
@@ -89,10 +93,12 @@ pub enum ConfiguredModeDefault {
 }
 
 impl ConfiguredModeDefault {
+    /// Return `true` when this setting inherits the parent or catalog default.
     pub fn is_inherit(&self) -> bool {
         matches!(self, Self::Inherit)
     }
 
+    /// Return the explicitly selected mode name, if any.
     pub fn mode(&self) -> Option<&str> {
         match self {
             Self::Mode(value) => Some(value),
@@ -123,14 +129,20 @@ impl<'de> Deserialize<'de> for ConfiguredModeDefault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfiguredThinkingStrategy {
+    /// Always disable thinking.
     Disabled,
+    /// Build a [`ThinkingRequest::Effort`] request from the configured effort.
     Effort,
+    /// Build a [`ThinkingRequest::Budget`] request from the configured token budget.
     Budget,
+    /// Build a [`ThinkingRequest::Adaptive`] request.
     Adaptive,
+    /// Apply only raw request overrides without synthesizing a [`ThinkingRequest`].
     RequestOnly,
 }
 
 impl ConfiguredThinkingStrategy {
+    /// Materialize a [`ThinkingRequest`] for this strategy using the supplied parameters.
     pub fn request(
         self,
         effort: Option<ReasoningEffort>,

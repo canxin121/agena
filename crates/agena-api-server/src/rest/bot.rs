@@ -8,6 +8,7 @@ fn bot_id(id: &str) -> Result<Uuid, ServerError> {
     id.parse()
         .map_err(|_| ServerError::bad_request("invalid Bot UUID"))
 }
+/// HTTP handler resolving or creating the default active bot session.
 pub async fn ensure_bot_session(
     State(state): State<AppState>,
 ) -> Result<Json<BotSession>, ServerError> {
@@ -18,6 +19,7 @@ pub async fn ensure_bot_session(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler listing configured bot profiles.
 pub async fn list_bots(
     State(state): State<AppState>,
     Query(query): Query<BotListQuery>,
@@ -29,6 +31,7 @@ pub async fn list_bots(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler creating a new bot profile.
 pub async fn create_bot(
     State(state): State<AppState>,
     Json(request): Json<BotCreate>,
@@ -40,6 +43,7 @@ pub async fn create_bot(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler fetching a single bot profile by UUID.
 pub async fn get_bot(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -51,6 +55,7 @@ pub async fn get_bot(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler updating an existing bot profile.
 pub async fn update_bot(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -63,6 +68,7 @@ pub async fn update_bot(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler archiving or unarchiving a bot profile.
 pub async fn archive_bot(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -75,6 +81,7 @@ pub async fn archive_bot(
         .map(Json)
         .map_err(Into::into)
 }
+/// HTTP handler resolving or creating a named bot's local session.
 pub async fn ensure_named_bot_session(
     State(state): State<AppState>,
     Path(id): Path<String>,

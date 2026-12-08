@@ -57,6 +57,7 @@ pub(crate) fn schema_const_value(schema: &JsonValue) -> Option<JsonValue> {
         .and_then(|branches| branches.iter().find_map(schema_const_value))
 }
 
+/// Extracts allowed `const` or `enum` JSON values from `schema`, if constrained.
 pub fn schema_enum_values(schema: &JsonValue) -> Option<Vec<JsonValue>> {
     let mut combined = schema
         .get("const")

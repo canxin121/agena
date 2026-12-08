@@ -1,3 +1,5 @@
+//! Agent turn completion (`agent.stop`) and cancellation (`agent.cancel`) hook types.
+
 use serde::{Deserialize, Serialize};
 
 // ── agent.stop ─────────────────────────────────────────────────────────────
@@ -6,6 +8,11 @@ use serde::{Deserialize, Serialize};
 /// can inspect the last assistant message and optionally block the stop
 /// (causing the agent to continue with an injected follow-up message).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Input of the `agent.stop` hook.
+///
+/// Fires both in native Agena turns and in ACP sessions (where returning
+/// `continue_with_message` sends a follow-up `session/prompt` on the same
+/// active external agent session).
 pub struct AgentStopInput {
     pub session_id: i64,
     /// True when a `Stop` hook is already active (prevents infinite loops).

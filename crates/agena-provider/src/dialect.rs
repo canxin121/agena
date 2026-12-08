@@ -9,6 +9,7 @@ use crate::{
     OpenAiResponsesBackendConfig, ProviderCapabilityFamilyConfig, ProviderProtocolPathsConfig,
 };
 
+/// Wire-profile variant for OpenAI-compatible adapters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenAiDialectProfile {
@@ -16,6 +17,7 @@ pub enum OpenAiDialectProfile {
     GithubCopilot,
 }
 
+/// Wire-profile variant for Anthropic-compatible adapters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AnthropicDialectProfile {
@@ -23,6 +25,7 @@ pub enum AnthropicDialectProfile {
     GithubCopilot,
 }
 
+/// Transport driver controlling how requests reach an upstream gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GatewayDriverKind {
@@ -30,6 +33,7 @@ pub enum GatewayDriverKind {
     GitlabDuo,
 }
 
+/// JSON field name used to serialize the output token limit on OpenAI-style requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenLimitField {
@@ -37,6 +41,7 @@ pub enum TokenLimitField {
     MaxTokens,
 }
 
+/// Strategy for passing prompt-cache affinity hints on outbound requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptCacheMode {
@@ -48,6 +53,7 @@ pub enum PromptCacheMode {
     None,
 }
 
+/// Response parsing format expected from a provider's model-listing endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelListFormat {
@@ -57,6 +63,7 @@ pub enum ModelListFormat {
     CopilotFiltered,
 }
 
+/// Protocol-level request and header shaping rules applied by an adapter dialect.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DialectRequestRules {
@@ -79,6 +86,8 @@ pub struct DialectRequestRules {
 }
 
 impl DialectRequestRules {
+    /// Merges `override_rules` on top of `self`, unioning `strip_fields` and
+    /// overlaying `static_headers` and scalar options.
     pub fn merge_over(&self, override_rules: &Self) -> Self {
         let mut seen = BTreeSet::new();
         let strip_fields = self
@@ -135,6 +144,7 @@ impl DialectRequestRules {
     }
 }
 
+/// Composable adapter behavior patch applied independently of authentication.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AdapterDialectPatch {
@@ -151,6 +161,8 @@ pub struct AdapterDialectPatch {
 }
 
 impl AdapterDialectPatch {
+    /// Merges `override_patch` on top of `self`, preferring set fields from
+    /// `override_patch`.
     pub fn merge_over(&self, override_patch: &Self) -> Self {
         Self {
             default_base_url: override_patch
@@ -180,6 +192,7 @@ impl AdapterDialectPatch {
         }
     }
 
+    /// Returns `true` if no dialect overrides are set.
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }

@@ -5,8 +5,11 @@ use agena_plugin_host::sdk::{
     PluginManifestTranslation, SettingsContract, ToolTag,
 };
 
+/// Canonical plugin ID for the bundled slash-commands plugin (`agena.commands`).
 pub const COMMANDS_PLUGIN_ID: &str = "agena.commands";
 
+/// Built-in plugin declaring Agena's standard slash commands shared by CLI,
+/// TUI, and Web clients.
 pub struct CommandsPlugin;
 
 /// `action` is the client-side vocabulary name; `slash` is what a user types.

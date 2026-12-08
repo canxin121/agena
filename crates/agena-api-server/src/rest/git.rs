@@ -1,15 +1,18 @@
+/// HTTP handler returning the Git status for the target workspace.
 pub async fn get_git_status(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
     json_http(state.git_status()).await
 }
 
+/// HTTP handler initializing a Git repository in the target workspace.
 pub async fn init_git_repository(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
     json_http(state.git_init()).await
 }
 
+/// HTTP handler returning the raw unified Git diff for the target workspace.
 pub async fn get_vcs_diff_raw(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -19,6 +22,7 @@ pub async fn get_vcs_diff_raw(
         .map_err(server_error_from_application)
 }
 
+/// HTTP handler staging selected files in the workspace's Git index.
 pub async fn stage_git_changes(
     State(state): State<AppState>,
     Json(request): Json<GitStageRequest>,
@@ -26,6 +30,7 @@ pub async fn stage_git_changes(
     json_http(state.git_stage(request)).await
 }
 
+/// HTTP handler creating a Git commit in the target workspace.
 pub async fn create_git_commit(
     State(state): State<AppState>,
     Json(request): Json<GitCommitRequest>,
@@ -33,6 +38,7 @@ pub async fn create_git_commit(
     json_http(state.git_commit(request)).await
 }
 
+/// HTTP handler creating a Git pull request from the target workspace.
 pub async fn create_git_pull_request(
     State(state): State<AppState>,
     Json(request): Json<GitPullRequestCreateRequest>,

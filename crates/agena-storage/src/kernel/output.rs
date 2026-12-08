@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::backend::kernel::OutputScope;
 
+/// Byte-offset cursor within an append-only UTF-8 text content stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextCursor {
     pub content: ContentId,
@@ -18,6 +19,7 @@ pub struct TextCursor {
     pub offset: u64,
 }
 
+/// Static identity metadata describing a content stream attached to an entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDescriptor {
     pub id: ContentId,
@@ -28,6 +30,7 @@ pub struct ContentDescriptor {
     pub ordinal: u32,
 }
 
+/// Terminal sealing outcome for a content stream (`Complete` or `Interrupted`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CaptureEnd {
     Complete,
@@ -35,12 +38,14 @@ pub enum CaptureEnd {
 }
 
 impl CaptureEnd {
+    /// Maps this terminal ending to its corresponding `CaptureState`.
     pub fn state(&self) -> CaptureState {
         match self {
             Self::Complete => CaptureState::Complete,
             Self::Interrupted { .. } => CaptureState::Interrupted,
         }
     }
+    /// Returns the interruption diagnostic message, if any.
     pub fn diagnostic(&self) -> Option<&str> {
         match self {
             Self::Complete => None,
@@ -49,6 +54,7 @@ impl CaptureEnd {
     }
 }
 
+/// Live or committed view of a content stream's heads, retention floor, and capture state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentStreamView {
     pub id: ContentId,
@@ -69,6 +75,7 @@ pub struct ContentStreamView {
     pub capture_error: Option<String>,
 }
 
+/// Result of a `prune_content` retention command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentRetention {
     pub stream: ContentStreamView,
@@ -77,6 +84,7 @@ pub struct ContentRetention {
 }
 
 impl ContentStreamView {
+    /// Builds a `TextCursor` pointing at this stream's current accepted byte offset.
     pub fn text_cursor(&self) -> Result<TextCursor> {
         if self.kind != ContentKind::Text {
             return Err(KernelError::Invalid(
@@ -236,22 +244,27 @@ impl Drop for Producer {
     }
 }
 
+/// Scoped writer handle for appending UTF-8 text to an open content stream.
 #[derive(Clone)]
 pub struct TextOutput(Arc<Producer>);
 
 impl TextOutput {
+    /// Records discarded external input against this text stream without blocking on storage.
     pub fn record_loss(&self, bytes: u64, diagnostic: &str) -> Result<()> {
         self.0.record_loss(bytes, diagnostic)
     }
     fn new(inner: Arc<KernelInner>, scope: OutputScope, stream: ContentStreamView) -> Result<Self> {
         Ok(Self(Producer::new(inner, scope, stream)?))
     }
+    /// Returns the `ContentId` of this text stream.
     pub fn id(&self) -> ContentId {
         self.0.stream.id
     }
+    /// Returns the transcript `EntryId` that owns this text stream.
     pub fn entry_id(&self) -> EntryId {
         self.0.stream.entry
     }
+    /// Returns the stream's `ContentEpoch`.
     pub fn epoch(&self) -> ContentEpoch {
         self.0.stream.epoch
     }
@@ -281,6 +294,7 @@ impl TextOutput {
     pub async fn finish(&self, request: RequestId) -> Result<CommitReceipt<ContentStreamView>> {
         self.0.finish(request).await
     }
+    /// Seals this text stream as interrupted with `diagnostic`.
     pub async fn interrupt(
         &self,
         request: RequestId,

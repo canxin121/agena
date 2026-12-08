@@ -14,6 +14,7 @@ use crate::backend::kernel::OutputScope;
 use agena_domain::{ContentEpoch, ContentId};
 use std::sync::Arc;
 
+/// Position within a structured, log, mixed, or terminal event stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventCursor {
     pub content: ContentId,
@@ -51,6 +52,7 @@ impl AssistantDocumentKey {
     }
 }
 
+/// Incremental update payload for a native external-agent assistant document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantDocumentUpdate {
     pub previous: Option<EventCursor>,
@@ -59,6 +61,7 @@ pub struct AssistantDocumentUpdate {
     pub patch: Option<Box<DocumentMutation>>,
 }
 
+/// Bounded page of decoded event records from an event stream.
 #[derive(Debug, Clone, Serialize)]
 pub struct EventPage {
     pub stream: ContentStreamView,
@@ -67,6 +70,7 @@ pub struct EventPage {
     pub has_more: bool,
 }
 
+/// Reconstructed document or terminal snapshot at a specific `EventCursor`.
 #[derive(Debug, Clone, Serialize)]
 pub struct EventSnapshot {
     pub stream: ContentStreamView,
@@ -76,6 +80,7 @@ pub struct EventSnapshot {
 }
 
 impl ContentStreamView {
+    /// Builds an `EventCursor` pointing at this stream's current accepted sequence.
     pub fn event_cursor(&self) -> Result<EventCursor> {
         if self.kind == agena_domain::ContentKind::Text {
             return Err(KernelError::Invalid(
@@ -381,6 +386,7 @@ impl KernelReader {
     }
 }
 
+/// Discriminant identifying the event stream codec and projection semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
@@ -390,6 +396,7 @@ pub enum EventKind {
     Terminal,
 }
 
+/// Typed payload carried by a single `EventRecord`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventPayload {
@@ -419,6 +426,7 @@ pub enum EventPayload {
 }
 
 impl EventPayload {
+    /// Returns the `EventKind` corresponding to this payload variant.
     pub fn kind(&self) -> EventKind {
         match self {
             Self::Mixed { .. } => EventKind::Mixed,
@@ -427,6 +435,7 @@ impl EventPayload {
             Self::TerminalCheckpoint { .. } | Self::TerminalPatch { .. } => EventKind::Terminal,
         }
     }
+    /// Validates payload invariants (document limits, terminal geometry, patch bases).
     pub fn validate(&self) -> Result<()> {
         let result = match self {
             Self::Mixed { input, checkpoint } => {
@@ -470,6 +479,7 @@ impl EventPayload {
         };
         result.map_err(|e| KernelError::Invalid(e.into()))
     }
+    /// Reports whether this payload carries a full replayable checkpoint.
     pub fn is_checkpoint(&self) -> bool {
         matches!(
             self,
@@ -483,6 +493,7 @@ impl EventPayload {
     }
 }
 
+/// Single sequenced, timestamped record within an event stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     pub sequence: u64,
@@ -508,6 +519,7 @@ pub struct EventProjection {
 }
 
 impl EventProjection {
+    /// Initializes an empty projection at sequence `0` for streams of `kind`.
     pub fn new(kind: EventKind) -> Self {
         Self {
             sequence: 0,
@@ -519,9 +531,11 @@ impl EventProjection {
             },
         }
     }
+    /// Returns the sequence number of the last applied record.
     pub fn sequence(&self) -> u64 {
         self.sequence
     }
+    /// Returns the current projected `ContentDocument`, if applicable.
     pub fn document(&self) -> Option<&ContentDocument> {
         match &self.value {
             ProjectionValue::Document(value) => value.as_deref(),
@@ -529,6 +543,7 @@ impl EventProjection {
             _ => None,
         }
     }
+    /// Returns the current projected `TerminalSnapshot`, if applicable.
     pub fn terminal(&self) -> Option<&TerminalSnapshot> {
         match &self.value {
             ProjectionValue::Terminal(value) => value.as_deref(),
@@ -536,6 +551,7 @@ impl EventProjection {
         }
     }
 
+    /// Restores a projection starting from a full checkpoint `record`.
     pub fn from_checkpoint(record: &EventRecord) -> Result<Self> {
         if !record.payload.is_checkpoint() || record.sequence == 0 {
             return Err(KernelError::Invalid(
@@ -548,6 +564,7 @@ impl EventProjection {
         Ok(projection)
     }
 
+    /// Validates and folds the next sequential `record` into this projection.
     pub fn apply(&mut self, record: &EventRecord) -> Result<()> {
         record.payload.validate()?;
         if self.sequence.checked_add(1) != Some(record.sequence)
@@ -623,6 +640,7 @@ impl EventProjection {
         Ok(())
     }
 
+    /// Materializes an `EventSnapshot` for `stream` at the projection's current sequence.
     pub fn snapshot(&self, stream: ContentStreamView) -> Result<EventSnapshot> {
         let document = match &self.value {
             ProjectionValue::Document(value) => value.as_deref().cloned().map(Box::new),

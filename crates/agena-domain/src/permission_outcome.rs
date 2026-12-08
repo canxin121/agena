@@ -6,9 +6,13 @@ use crate::{DecisionTraceStep, PermissionAction, PermissionScope};
 #[serde(rename_all = "snake_case")]
 /// Authority that produced a permission decision.
 pub enum PermissionAuthorityKind {
+    /// Decided by static workspace or global configuration.
     StaticPolicy,
+    /// Decided by a persisted allow/deny rule.
     PersistedRule,
+    /// Decided by a plugin-supplied permission policy.
     PluginPolicy,
+    /// Decided by the automatic-approval classifier model.
     AutoApprovalModel,
 }
 

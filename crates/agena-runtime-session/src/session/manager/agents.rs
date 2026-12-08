@@ -87,6 +87,7 @@ pub(super) struct IndependentAgentRun {
 }
 
 impl SessionManager {
+    /// Spawns a delegated child subagent session under a parent session and starts its execution.
     pub async fn spawn_agent(
         &self,
         caller: i64,

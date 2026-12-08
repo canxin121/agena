@@ -5,17 +5,20 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Error returned when a kernel identifier or version number is non-positive or overflows `i64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("kernel identity/version must be positive and fit a SQLite integer")]
 pub struct InvalidKernelNumber;
 
 macro_rules! positive_number {
     ($($name:ident),+ $(,)?) => {$ (
+        /// Positive SQLite-compatible session kernel identifier or version counter.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "i64", into = "i64")]
         pub struct $name(i64);
 
         impl $name {
+            /// Return the underlying positive `i64` value.
             pub const fn get(self) -> i64 { self.0 }
         }
         impl TryFrom<i64> for $name {
@@ -49,7 +52,9 @@ positive_number!(
 macro_rules! version_number {
     ($($name:ident),+ $(,)?) => {$ (
         impl $name {
+            /// Initial version value (`1`).
             pub const INITIAL: Self = Self(1);
+            /// Return the next strictly greater version number, or [`InvalidKernelNumber`] on overflow.
             pub fn next(self) -> Result<Self, InvalidKernelNumber> {
                 self.0.checked_add(1).map(Self).ok_or(InvalidKernelNumber)
             }
@@ -72,18 +77,26 @@ pub struct CommitPosition {
     pub ordinal: u32,
 }
 
+/// Durable execution phase of a kernel run attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionPhase {
+    /// Queued and waiting to be claimed by a runtime worker.
     Queued,
+    /// Currently executing.
     Running,
+    /// Completed successfully.
     Succeeded,
+    /// Terminated with an error.
     Failed,
+    /// Cancelled by the user or supervisor.
     Cancelled,
+    /// Interrupted by a process restart or crash recovery.
     Interrupted,
 }
 
 impl ExecutionPhase {
+    /// Return `true` when this phase is terminal (not `Queued` or `Running`).
     pub const fn is_terminal(self) -> bool {
         !matches!(self, Self::Queued | Self::Running)
     }
@@ -111,18 +124,25 @@ pub enum ExecutionAttemptSettlement {
     Superseded,
 }
 
+/// Whether a state transition mutated the execution state or was an idempotent no-op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionEffect {
+    /// The transition updated the stored phase.
     Changed,
+    /// The requested terminal phase was already recorded for this generation.
     Unchanged,
 }
 
+/// Error returned when an [`ExecutionState`] transition violates generation or phase invariants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TransitionError {
+    /// The caller's attempt generation has already been superseded by a retry.
     #[error("attempt generation has been superseded")]
     StaleAttempt,
+    /// The current execution phase does not permit the requested transition.
     #[error("execution is not in a state which permits this operation")]
     Conflict,
+    /// Incrementing the attempt generation overflowed the kernel integer range.
     #[error(transparent)]
     Exhausted(#[from] InvalidKernelNumber),
 }
@@ -145,16 +165,20 @@ impl Default for ExecutionState {
 }
 
 impl ExecutionState {
+    /// Reconstruct an execution state from a persisted generation and phase.
     pub fn from_stored(generation: AttemptGeneration, phase: ExecutionPhase) -> Self {
         Self { generation, phase }
     }
+    /// Return the current attempt generation.
     pub fn generation(self) -> AttemptGeneration {
         self.generation
     }
+    /// Return the current execution phase.
     pub fn phase(self) -> ExecutionPhase {
         self.phase
     }
 
+    /// Verify that `generation` is current and the execution is in [`ExecutionPhase::Running`].
     pub fn check_running(self, generation: AttemptGeneration) -> Result<(), TransitionError> {
         if generation != self.generation {
             return Err(TransitionError::StaleAttempt);
@@ -165,6 +189,7 @@ impl ExecutionState {
         Ok(())
     }
 
+    /// Transition a `Queued` execution to `Running`.
     pub fn claim(&mut self) -> Result<(), TransitionError> {
         if self.phase != ExecutionPhase::Queued {
             return Err(TransitionError::Conflict);
@@ -204,6 +229,7 @@ impl ExecutionState {
         Ok(TransitionEffect::Changed)
     }
 
+    /// Advance a terminal execution to a new `Queued` attempt generation.
     pub fn retry(&mut self) -> Result<AttemptGeneration, TransitionError> {
         if !self.phase.is_terminal() {
             return Err(TransitionError::Conflict);
@@ -225,14 +251,21 @@ pub enum CaptureState {
     Interrupted,
 }
 
+/// Lifecycle phase of a single tool invocation within a kernel run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolPhase {
+    /// Tool invocation is being validated or authorized.
     Preparing,
+    /// Tool is actively executing.
     Running,
+    /// Tool finished successfully.
     Succeeded,
+    /// Tool failed with an error or denial.
     Failed,
+    /// Tool was cancelled before completion.
     Cancelled,
+    /// Tool was interrupted by process termination or recovery.
     Interrupted,
 }
 
@@ -245,22 +278,31 @@ pub enum ToolExecutionKind {
     ProviderHosted,
 }
 
+/// Lifecycle phase of a single model provider round within a kernel run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderRoundPhase {
+    /// Provider request is in flight or streaming.
     Running,
+    /// Provider round completed normally.
     Succeeded,
+    /// Provider round failed with an error.
     Failed,
+    /// Provider round was interrupted before finishing.
     Interrupted,
 }
 
+/// Committed user decision resolving a pending kernel interaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum InteractionDecision {
+    /// Permission prompt reply paired with the resolved allow/deny boolean.
     Permission {
         reply: crate::PermissionReply,
         allowed: bool,
     },
+    /// Structured user-input answer payload.
     Input(String),
+    /// Interaction was cancelled without a reply.
     Cancel,
 }

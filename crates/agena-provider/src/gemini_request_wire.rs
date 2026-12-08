@@ -118,6 +118,7 @@ pub struct GeminiLiveClientContent {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Safety threshold override for a specific Gemini harm category.
 pub struct GeminiSafetySetting {
     pub category: String,
     pub threshold: String,

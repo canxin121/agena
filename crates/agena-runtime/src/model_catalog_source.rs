@@ -46,6 +46,7 @@ pub enum ModelCatalogRemoteSourceKind {
 }
 
 impl ModelCatalogRemoteSourceKind {
+    /// Returns the precedence weight used when merging documents from this remote source kind.
     pub const fn priority(self) -> u8 {
         match self {
             Self::GithubCatalog => 100,
@@ -64,6 +65,7 @@ pub struct ModelCatalogRemoteSource {
 }
 
 impl ModelCatalogRemoteSource {
+    /// Creates a remote model catalog source descriptor with its candidate fetch URLs.
     pub fn new(
         name: impl Into<String>,
         kind: ModelCatalogRemoteSourceKind,
@@ -111,6 +113,7 @@ pub struct ModelCatalogConfiguredPublicSource {
 }
 
 impl ModelCatalogConfiguredPublicSource {
+    /// Creates a configured public model catalog source backed by `fetcher` and ordered `sources`.
     pub fn new(
         fetcher: Arc<dyn ModelCatalogRemoteDocumentFetcher>,
         sources: Vec<ModelCatalogRemoteSource>,

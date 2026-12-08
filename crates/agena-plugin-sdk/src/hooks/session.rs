@@ -1,7 +1,11 @@
+//! Run and session lifecycle hook contracts (`run.pre`, `run.post`,
+//! `session.start`, `session.end`).
+
 use serde::{Deserialize, Serialize};
 
 // ── run lifecycle ─────────────────────────────────────────────────────────
 
+/// Category of an agent execution run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunKind {
@@ -9,6 +13,7 @@ pub enum RunKind {
     Compaction,
 }
 
+/// Terminal outcome reported by `run.post`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {

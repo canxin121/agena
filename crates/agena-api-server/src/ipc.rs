@@ -1,6 +1,6 @@
-//! Unix-socket IPC transport. Reuses the same JSON RPC protocol as
-//! [`crate::ws`] but skips the HTTP upgrade — frames are line-delimited
-//! JSON. Useful for local TUI / CLI clients that want zero-overhead access.
+//! Unix-socket IPC transport. Reuses the same JSON protocol as `crate::ws`
+//! without the HTTP upgrade — frames are line-delimited JSON. Useful for local
+//! TUI and CLI clients that want zero-overhead access.
 //!
 //! Linux/macOS only; Windows builds expose a stub that returns
 //! `Unsupported`.
@@ -389,6 +389,7 @@ mod stub {
 
     use crate::state::AppState;
 
+    /// Returns an `Unsupported` I/O error on non-Unix platforms where Unix domain sockets are unavailable.
     pub async fn serve(_: PathBuf, _: AppState) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,

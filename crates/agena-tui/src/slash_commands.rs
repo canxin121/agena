@@ -58,6 +58,7 @@ impl SearchPickerItem for SlashCommandSuggestionItem {
     }
 }
 
+/// Search picker overlay specialized for slash-command autocompletion.
 pub type SlashCommandSuggestionState = SearchPicker<
     SlashCommandSuggestionItem,
     SearchPickerNoCustom,
@@ -75,6 +76,7 @@ pub enum SlashCommandSuggestionEffect {
     Unhandled,
 }
 
+/// Handles a key event on the slash-command suggestion picker and returns the resulting effect.
 pub fn handle_key(
     state: &mut SlashCommandSuggestionState,
     key: KeyEvent,

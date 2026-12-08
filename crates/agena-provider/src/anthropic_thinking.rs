@@ -15,6 +15,7 @@ pub struct AnthropicThinkingBlockState {
 }
 
 impl AnthropicThinkingBlockState {
+    /// Merges an incoming content-block start update into this pending thinking block.
     pub fn merge_start(&mut self, update: Self) {
         if !self.kind.trim().is_empty()
             && !update.kind.trim().is_empty()
@@ -43,6 +44,7 @@ impl AnthropicThinkingBlockState {
         }
     }
 
+    /// Converts this pending thinking block into its serialized JSON representation, if non-empty.
     pub fn into_value(self) -> Option<Value> {
         thinking_block_value(
             &self.kind,
@@ -78,6 +80,7 @@ fn merge_thinking_snapshot(current: &mut String, update: String) {
     *current = update;
 }
 
+    /// Extracts serialized Anthropic thinking metadata from a slice of response blocks, if any.
 pub fn anthropic_thinking_metadata(blocks: &[AnthropicTextBlock]) -> Option<Value> {
     let thinking_blocks = blocks
         .iter()
@@ -114,6 +117,7 @@ pub fn has_anthropic_compaction_checkpoint(metadata: &Value) -> bool {
         })
 }
 
+    /// Maps an `AnthropicUsage` payload into a provider-agnostic `CompletionUsage`.
 pub fn map_anthropic_usage(u: AnthropicUsage) -> CompletionUsage {
     let cache_write_tokens = u.cache_creation_input_tokens.unwrap_or_else(|| {
         u.cache_creation
@@ -175,6 +179,7 @@ pub struct AnthropicThinkingParts {
 }
 
 impl AnthropicThinkingParts {
+    /// Returns `true` when the serialized thinking configuration enables thinking output.
     pub fn include_thinking(&self) -> bool {
         self.thinking
             .as_ref()
@@ -193,6 +198,7 @@ fn is_anthropic_55(model: &str, family: &str) -> bool {
         || model.contains(&format!("{prefix}.5"))
 }
 
+    /// Returns `true` if `model` requires Anthropic's adaptive thinking mode.
 pub fn anthropic_model_requires_adaptive_thinking(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     is_anthropic_55(model, "opus")
@@ -206,6 +212,7 @@ pub fn anthropic_model_requires_adaptive_thinking(model: &str) -> bool {
         || normalized.contains("claude-mythos-5")
 }
 
+    /// Returns `true` if `model` supports Anthropic's adaptive thinking mode.
 pub fn anthropic_model_supports_adaptive_thinking(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     anthropic_model_requires_adaptive_thinking(model)
@@ -216,6 +223,7 @@ pub fn anthropic_model_supports_adaptive_thinking(model: &str) -> bool {
         || normalized.contains("claude-sonnet-4.6")
 }
 
+    /// Returns `true` if `model` supports the `xhigh` reasoning effort level.
 pub fn anthropic_model_supports_xhigh_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     is_anthropic_55(model, "opus")
@@ -228,6 +236,7 @@ pub fn anthropic_model_supports_xhigh_effort(model: &str) -> bool {
         || normalized.contains("claude-sonnet-5")
 }
 
+    /// Returns `true` if `model` supports reasoning effort configuration.
 pub fn anthropic_model_supports_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     anthropic_model_supports_adaptive_thinking(model)
@@ -235,6 +244,7 @@ pub fn anthropic_model_supports_effort(model: &str) -> bool {
         || normalized.contains("claude-opus-4.5")
 }
 
+    /// Returns `true` if `model` supports the `max` reasoning effort level.
 pub fn anthropic_model_supports_max_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     is_anthropic_55(model, "opus")
@@ -252,11 +262,13 @@ pub fn anthropic_model_supports_max_effort(model: &str) -> bool {
         || normalized.contains("claude-sonnet-4.6")
 }
 
+    /// Returns `true` if `model` omits thinking text by default unless explicitly requested.
 pub fn anthropic_model_defaults_to_omitted_thinking(model: &str) -> bool {
     anthropic_model_requires_adaptive_thinking(model)
         || model.to_ascii_lowercase().contains("claude-mythos-preview")
 }
 
+    /// Returns `true` if `model` rejects requests that explicitly disable thinking.
 pub fn anthropic_model_rejects_disabled_thinking(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     normalized.contains("claude-fable-5")
@@ -264,6 +276,7 @@ pub fn anthropic_model_rejects_disabled_thinking(model: &str) -> bool {
         || normalized.contains("claude-mythos-preview")
 }
 
+    /// Returns `true` if `model` rejects explicit sampling parameters such as temperature or top-p.
 pub fn anthropic_model_rejects_sampling(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     is_anthropic_55(model, "opus")
@@ -278,6 +291,7 @@ pub fn anthropic_model_rejects_sampling(model: &str) -> bool {
         || normalized.contains("claude-sonnet-5")
 }
 
+    /// Maps a `ReasoningEffort` level to its default Anthropic thinking token budget.
 pub fn anthropic_budget_for_effort(effort: agena_domain::ReasoningEffort) -> u32 {
     match effort {
         agena_domain::ReasoningEffort::Minimal => 1_024,
@@ -303,6 +317,7 @@ pub fn anthropic_budget_effort(budget_tokens: u32) -> agena_domain::ReasoningEff
     }
 }
 
+    /// Maps a thinking `budget_tokens` value to a `ReasoningEffort` for `model`, when applicable.
 pub fn anthropic_effort_for_budget(
     model: &str,
     budget_tokens: u32,
@@ -321,6 +336,7 @@ pub fn anthropic_thinking_budget(budget_tokens: u32, max_output_tokens: u32) -> 
     })
 }
 
+    /// Resolves the effective `ThinkingDisplay` mode for `model`, preferring `explicit` when set.
 pub fn anthropic_default_display(
     model: &str,
     explicit: Option<ThinkingDisplay>,
@@ -356,6 +372,7 @@ fn anthropic_output_config(
         })
 }
 
+    /// Builds Anthropic adaptive thinking wire parts for `model` with optional `effort` and `display`.
 pub fn anthropic_adaptive_parts(
     model: &str,
     effort: Option<agena_domain::ReasoningEffort>,
@@ -380,6 +397,7 @@ pub fn anthropic_adaptive_parts(
     }
 }
 
+    /// Builds Anthropic fixed-budget enabled thinking wire parts capped by `max_output_tokens`.
 pub fn anthropic_enabled_parts(
     budget_tokens: u32,
     max_output_tokens: u32,
@@ -396,6 +414,7 @@ pub fn anthropic_enabled_parts(
     }
 }
 
+    /// Builds Anthropic thinking wire parts from an optional `ThinkingRequest` for `model`.
 pub fn anthropic_thinking_parts(
     model: &str,
     thinking: Option<&ThinkingRequest>,
@@ -444,6 +463,7 @@ pub fn anthropic_thinking_parts(
     }
 }
 
+    /// Merges an incremental `AnthropicUsage` update into `current` and returns the combined usage.
 pub fn merge_anthropic_usage(
     current: Option<AnthropicUsage>,
     update: AnthropicUsage,
@@ -484,6 +504,7 @@ pub fn merge_anthropic_usage(
     }
 }
 
+    /// Merges an optional `AnthropicCacheCreationUsage` update into `current`.
 pub fn merge_anthropic_cache_creation_usage(
     current: Option<AnthropicCacheCreationUsage>,
     update: Option<AnthropicCacheCreationUsage>,
@@ -509,6 +530,7 @@ pub fn merge_anthropic_cache_creation_usage(
     }
 }
 
+    /// Converts a JSON `Value` into a plain string without extra quotes for string values.
 pub fn json_value_to_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -516,6 +538,7 @@ pub fn json_value_to_string(value: &Value) -> String {
     }
 }
 
+    /// Returns the Anthropic wire-format tool name for `name`.
 pub fn anthropic_wire_tool_name(name: &str) -> String {
     name.to_owned()
 }

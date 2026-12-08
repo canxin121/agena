@@ -3,6 +3,7 @@
 use super::{AppState, AxumQuery, IntoResponse, Json, Path, ServerError, State};
 use agena_api::resource::NotificationFilterParams;
 
+/// HTTP handler listing active and recent host notifications.
 pub async fn list_notifications(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<NotificationFilterParams>,
@@ -10,6 +11,7 @@ pub async fn list_notifications(
     Ok(Json(state.application().list_notifications(query).await?))
 }
 
+/// HTTP handler dismissing a notification by identifier.
 pub async fn dismiss_notification(
     State(state): State<AppState>,
     Path(notification_id): Path<String>,

@@ -36,18 +36,22 @@ pub enum ComposerItemEffect {
 }
 
 impl ComposerItemSelection {
+    /// Returns the currently selected composer item index, if any.
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
+    /// Returns `true` when a composer item is currently selected.
     pub fn is_active(&self) -> bool {
         self.selected.is_some()
     }
 
+    /// Returns `true` if `index` is the currently selected composer item.
     pub fn is_selected(&self, index: usize) -> bool {
         self.selected == Some(index)
     }
 
+    /// Clears the active composer item selection.
     pub fn clear(&mut self) {
         self.selected = None;
     }

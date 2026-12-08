@@ -1,3 +1,5 @@
+//! Runtime event envelope and wire-safe subscription filter types.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,3 +1,5 @@
+//! Strongly typed domain identifiers for messages, parts, executions, activities, and content.
+
 use std::borrow::Borrow;
 
 use serde::{Deserialize, Serialize};
@@ -6,12 +8,14 @@ use uuid::Uuid;
 
 macro_rules! integer_id {
     ($name:ident) => {
+        /// Strongly typed 64-bit integer identifier.
         #[derive(
             Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(pub i64);
         impl $name {
+            /// Returns the underlying raw `i64` value.
             pub const fn raw(self) -> i64 {
                 self.0
             }
@@ -39,12 +43,14 @@ integer_id!(PartId);
 
 macro_rules! uuid_id {
     ($name:ident) => {
+        /// Strongly typed UUID identifier.
         #[derive(
             Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(pub Uuid);
         impl $name {
+            /// Generates a new random UUID v4 identifier.
             pub fn new() -> Self {
                 Self(Uuid::new_v4())
             }
@@ -112,6 +118,7 @@ impl ActivityId {
 /// Identifier for a tool call within a session.
 pub struct ToolCallId(pub SmolStr);
 impl ToolCallId {
+    /// Wraps a string-like identifier as a `ToolCallId`.
     pub fn new(id: impl Into<SmolStr>) -> Self {
         Self(id.into())
     }

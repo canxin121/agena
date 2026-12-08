@@ -65,11 +65,14 @@ pub struct PartResource {
 }
 
 impl PartResource {
+    /// Returns `true` when this part establishes a durable message boundary.
     pub fn is_message_boundary(&self) -> bool {
         self.message_boundary
     }
 }
 
+/// Records one tool-detail section loaded on a `PartResource` and the part
+/// revision it was derived from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LoadedPartSection {
     pub section: super::live::ToolDetailSection,
@@ -88,13 +91,20 @@ pub use agena_domain::ExecutionStatus as PartExecutionStatusResource;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PartDetailResource {
+    /// Plain or synthetic text content.
     Text(TextPartResource),
+    /// Model reasoning summary, raw chain-of-thought, or encrypted payload.
     Reasoning(ReasoningPartResource),
+    /// One or more media or file attachments.
     Attachment(AttachmentPartResource),
+    /// Skills explicitly attached or selected for the run.
     #[serde(alias = "command_reference")]
     SkillReference(SkillReferencePartResource),
+    /// Structured user-facing failure and optional retry progress.
     Error(ErrorPartResource),
+    /// Tool invocation, authorization, user-input, output, and lifecycle state.
     ToolCall(Box<ToolCallPartResource>),
+    /// Plugin hook execution recorded as a first-class transcript entry.
     Hook(HookPartResource),
 }
 
@@ -118,12 +128,15 @@ pub struct ReasoningPartResource {
 }
 
 impl ReasoningPartResource {
+    /// Concatenates all summary segments into a single string.
     pub fn summary_text(&self) -> String {
         self.summary.concat()
     }
+    /// Concatenates all raw reasoning segments into a single string.
     pub fn raw_text(&self) -> String {
         self.raw_content.concat()
     }
+    /// Returns the summary text when non-empty, falling back to raw reasoning text.
     pub fn preferred_text(&self) -> String {
         let summary = self.summary_text();
         if summary.trim().is_empty() {

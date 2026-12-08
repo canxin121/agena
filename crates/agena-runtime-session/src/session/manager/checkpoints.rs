@@ -192,6 +192,7 @@ impl SessionManager {
         }
     }
 
+    /// Lists workspace file checkpoints recorded for a session.
     pub fn list_session_checkpoints(
         &self,
         session_id_raw: i64,
@@ -218,6 +219,7 @@ impl SessionManager {
         Ok(SessionCheckpointListResponse { checkpoints })
     }
 
+    /// Computes a unified diff for a recorded session checkpoint.
     pub fn session_checkpoint_diff(
         &self,
         session_id_raw: i64,

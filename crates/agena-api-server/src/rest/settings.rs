@@ -2,11 +2,13 @@ use super::{AppState, AxumQuery, IntoResponse, Json, Path, ServerError, State, j
 use agena_api::management::{SettingsCommand, SettingsQuery, settings::*};
 
 #[derive(serde::Deserialize)]
+/// Query parameters controlling built-in prompt catalog retrieval.
 pub struct BuiltinPromptsQuery {
     #[serde(default)]
     include_reusable: bool,
 }
 
+/// HTTP handler returning built-in prompt templates and catalog metadata.
 pub async fn get_builtin_prompts(
     AxumQuery(query): AxumQuery<BuiltinPromptsQuery>,
 ) -> impl IntoResponse {
@@ -18,11 +20,13 @@ pub async fn get_builtin_prompts(
 }
 
 #[derive(serde::Deserialize)]
+/// Query parameters for listing configuration layer sources.
 pub struct SettingsSourcesQuery {
     paths: String,
 }
 
 #[derive(serde::Deserialize)]
+/// Query parameters targeting a specific settings layer and optional key path.
 pub struct SettingsLayerQuery {
     workspace_id: Option<i64>,
 }
@@ -53,6 +57,7 @@ impl From<SettingsDeleteQuery> for ConfigSettingsDeleteInput {
     }
 }
 
+/// HTTP handler returning available configuration layer files and metadata.
 pub async fn get_settings_sources(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SettingsSourcesQuery>,
@@ -72,6 +77,7 @@ pub async fn get_settings_sources(
     .await
 }
 
+/// HTTP handler reading effective or scoped configuration values.
 pub async fn get_settings(
     State(state): State<AppState>,
     AxumQuery(input): AxumQuery<ConfigSettingsGetInput>,
@@ -84,6 +90,7 @@ pub async fn get_settings(
     .await
 }
 
+/// HTTP handler reading a configuration value from a specific layer.
 pub async fn get_layer_settings(
     State(state): State<AppState>,
     Path(layer): Path<String>,
@@ -98,12 +105,14 @@ pub async fn get_layer_settings(
     .await
 }
 
+/// HTTP handler returning the fully resolved merged runtime configuration.
 pub async fn get_resolved_config(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
     json_http(state.application().query_settings(SettingsQuery::Resolved)).await
 }
 
+/// HTTP handler listing configuration keys and values.
 pub async fn list_settings(
     State(state): State<AppState>,
     AxumQuery(input): AxumQuery<ConfigSettingsListInput>,
@@ -116,6 +125,7 @@ pub async fn list_settings(
     .await
 }
 
+/// HTTP handler setting a configuration value in the default writable layer.
 pub async fn set_settings(
     State(state): State<AppState>,
     Json(input): Json<ConfigSettingsSetInput>,
@@ -128,6 +138,7 @@ pub async fn set_settings(
     .await
 }
 
+/// HTTP handler setting a configuration value in a specific settings layer.
 pub async fn set_layer_settings(
     State(state): State<AppState>,
     Path(layer): Path<String>,
@@ -146,6 +157,7 @@ pub async fn set_layer_settings(
     .await
 }
 
+/// HTTP handler applying a JSON patch to configuration settings.
 pub async fn patch_settings(
     State(state): State<AppState>,
     Json(input): Json<ConfigSettingsPatchInput>,
@@ -158,6 +170,7 @@ pub async fn patch_settings(
     .await
 }
 
+/// HTTP handler deleting a configuration key from the default writable layer.
 pub async fn delete_settings(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SettingsDeleteQuery>,
@@ -170,6 +183,7 @@ pub async fn delete_settings(
     .await
 }
 
+/// HTTP handler deleting a configuration key from a specific settings layer.
 pub async fn delete_layer_settings(
     State(state): State<AppState>,
     Path(layer): Path<String>,
@@ -188,6 +202,7 @@ pub async fn delete_layer_settings(
     .await
 }
 
+/// HTTP handler validating the current configuration and returning any diagnostics.
 pub async fn validate_settings(
     State(state): State<AppState>,
     input: Option<Json<ConfigSettingsValidateInput>>,

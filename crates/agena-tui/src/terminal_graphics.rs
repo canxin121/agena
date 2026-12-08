@@ -43,6 +43,7 @@ pub struct GraphicsTransportPolicy {
 }
 
 impl GraphicsTransportPolicy {
+    /// Determines the `GraphicsTransportPolicy` for the detected terminal, transport hops, and mode.
     pub fn detect(
         identity: &TerminalIdentity,
         transport: &[TransportHop],

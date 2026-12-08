@@ -22,6 +22,9 @@ pub fn localize_bundled_plugin_manifest(manifest: &mut PluginManifest) {
     }
 }
 
+/// Applies UI-only localized tool summaries and help overlays from the
+/// built-in translation table onto `manifest.tools` without altering English
+/// model-facing descriptions or schemas.
 pub fn localize_builtin_tool_docs(manifest: &mut PluginManifest) {
     for tool in &mut manifest.tools {
         let Some(overlay) = tool_overlay(&manifest.name, &tool.name) else {

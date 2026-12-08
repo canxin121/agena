@@ -13,12 +13,14 @@ use crate::{
     ConfiguredModelSpeedMode, ConfiguredModelThinkingMode,
 };
 
+/// Converts a `CatalogModelDefinition` into a `ConfiguredModelDefinition`.
 pub fn catalog_definition_to_provider_definition(
     definition: &CatalogModelDefinition,
 ) -> ConfiguredModelDefinition {
     definition.clone().into_configured_definition()
 }
 
+/// Applies a `CatalogModelDefinition` as baseline defaults over capability and metadata fallbacks.
 pub fn apply_catalog_definition_as_baseline(
     definition: &CatalogModelDefinition,
     capability_fallback: &ModelCapabilities,
@@ -57,6 +59,7 @@ pub fn apply_catalog_definition_as_authority(
     )
 }
 
+/// Applies a `ConfiguredModelDefinition` authoritatively over capability and metadata fallbacks.
 pub fn apply_configured_definition_as_authority(
     configured: &ConfiguredModelDefinition,
     capability_fallback: &ModelCapabilities,
@@ -89,6 +92,7 @@ pub fn apply_configured_definition_as_authority(
     model
 }
 
+/// Applies a `ConfiguredModelDefinition` as baseline defaults over capability and metadata fallbacks.
 pub fn apply_configured_definition_as_baseline(
     configured: &ConfiguredModelDefinition,
     capability_fallback: &ModelCapabilities,
@@ -269,6 +273,7 @@ fn retain_mode_map_default<Mode: CatalogBaselineMode>(
     }
 }
 
+/// Merges baseline catalog thinking modes into `primary` without overriding existing entries.
 pub fn merge_catalog_baseline_thinking_modes(
     primary: Vec<ModelThinkingMode>,
     baseline: &ConfiguredModelModeMap<ConfiguredModelThinkingMode>,
@@ -311,6 +316,7 @@ pub fn merge_catalog_baseline_thinking_modes(
     modes
 }
 
+/// Merges baseline catalog speed modes into `primary` without overriding existing entries.
 pub fn merge_catalog_baseline_speed_modes(
     primary: BTreeMap<String, ModelSpeedMode>,
     baseline: &ConfiguredModelModeMap<ConfiguredModelSpeedMode>,

@@ -1,3 +1,5 @@
+//! Discovery, validation, and resource extraction for MCP-hosted skills.
+
 use std::borrow::Cow;
 
 use base64::Engine as _;
@@ -13,6 +15,7 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CATALOG_PAGES: usize = 16;
 const MAX_CATALOG_SKILLS_PER_SERVER: usize = 512;
 
+/// Parsed MCP skill manifest discovered from an MCP server's `SKILL.md` resource.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpSkill {
     pub uri: String,
@@ -20,6 +23,7 @@ pub struct McpSkill {
     pub resources: McpSkillResources,
 }
 
+/// Resource layout advertised by an MCP skill (static file list or dynamic directory).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum McpSkillResources {
@@ -27,12 +31,14 @@ pub enum McpSkillResources {
     Dynamic(McpDynamicSkill),
 }
 
+/// Marker enum indicating that an MCP skill resolves companion files dynamically.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpDynamicSkill {
     Dynamic,
 }
 
+/// Single companion file entry declared by a static `McpSkill`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpSkillFile {
     pub uri: String,
@@ -40,6 +46,7 @@ pub struct McpSkillFile {
     pub size: u64,
 }
 
+/// One page of discovered MCP skills and an optional continuation cursor.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSkillPage {
@@ -48,6 +55,7 @@ pub struct McpSkillPage {
 }
 
 impl McpSkill {
+    /// Returns the skill's base URI prefix stripped of its trailing `SKILL.md`.
     pub fn base_uri(&self) -> &str {
         self.uri.strip_suffix("SKILL.md").unwrap_or_default()
     }
@@ -347,6 +355,7 @@ impl McpConnectionManager {
         .await?
     }
 
+    /// Lists resources under a directory `uri` on `server` for dynamic skill discovery.
     pub async fn list_resource_directory(
         &self,
         server: &str,
@@ -820,6 +829,8 @@ fn server_supports_skills(server: &ConnectedServer) -> bool {
         })
 }
 
+/// Projects an `McpSkill` into an `agena_skills::SkillSummary` with consent
+/// and disabled status applied.
 pub fn build_mcp_skill_summary(
     server: &str,
     skill: &McpSkill,
@@ -876,6 +887,7 @@ pub fn build_mcp_skill_summary(
     }
 }
 
+/// Converts an `McpSkill`'s companion file entries into `agena_skills::SkillFile` records.
 pub fn mcp_skill_files(skill: &McpSkill) -> Vec<agena_skills::SkillFile> {
     let base = skill.base_uri();
     match &skill.resources {
@@ -897,6 +909,7 @@ pub fn mcp_skill_files(skill: &McpSkill) -> Vec<agena_skills::SkillFile> {
     }
 }
 
+/// Extracts `agena_skills::SkillMetadata` from an `McpSkill`'s parsed YAML frontmatter.
 pub fn mcp_skill_metadata_from_frontmatter(skill: &McpSkill) -> agena_skills::SkillMetadata {
     let str_field = |key: &str| {
         skill
@@ -935,6 +948,7 @@ pub fn mcp_skill_metadata_from_frontmatter(skill: &McpSkill) -> agena_skills::Sk
     }
 }
 
+/// Extracts the single UTF-8 text payload from an MCP `ReadResourceResult`.
 pub fn extract_text_resource(result: &ReadResourceResult) -> McpResult<String> {
     let [item] = result.contents.as_slice() else {
         return Err(McpError::Malformed(
@@ -954,6 +968,8 @@ pub fn extract_text_resource(result: &ReadResourceResult) -> McpResult<String> {
     Err(McpError::Malformed("empty MCP skill resource".into()))
 }
 
+/// Validates and normalizes a relative skill resource path, rejecting traversal
+/// segments, leading slashes, backslashes, and NUL bytes.
 pub fn sanitize_relative_skill_path(path: &str) -> McpResult<String> {
     let trimmed = path.trim();
     if trimmed.is_empty()

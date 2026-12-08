@@ -26,8 +26,11 @@ use agena_runtime_config::{
 };
 use agena_runtime_plugins::plugin_slot::current_plugin_host;
 
+/// Canonical plugin ID for the bundled settings plugin (`agena.settings`).
 pub const SETTINGS_PLUGIN_ID: &str = "agena.settings";
 
+/// Built-in plugin for inspecting, validating, and editing Agena's layered
+/// global and workspace `agena.json` settings.
 pub struct SettingsPlugin {
     host: RwLock<Option<Arc<dyn HostClient>>>,
     config: OnceLock<SettingsPluginConfig>,
@@ -355,6 +358,7 @@ struct SettingsInspectResponse {
     settings_metadata = settings_plugin_metadata(),
 )]
 impl SettingsPlugin {
+    /// Creates a new `SettingsPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: RwLock::new(None),

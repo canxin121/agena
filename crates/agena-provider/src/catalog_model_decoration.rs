@@ -16,10 +16,13 @@ use crate::{
 /// The small provider-specific read view required by catalog decoration.
 /// Concrete SDK/runtime implementations adapt themselves at composition time.
 pub trait CatalogModelDecorationSource: Send + Sync {
+    /// Returns the canonical provider identifier for this catalog decoration context.
     fn provider_id(&self) -> &str;
+    /// Returns the catalog source identifier used when matching entries, defaulting to `provider_id`.
     fn catalog_source_id(&self) -> String {
         self.provider_id().to_owned()
     }
+    /// Resolves a raw provider model identifier to its canonical catalog model identifier, if any.
     fn catalog_model_id_for_raw(&self, raw_model_id: &str) -> Option<String>;
     /// Catalog entry this route was explicitly matched to, if any. A pinned
     /// entry outranks the automatic match derived from the model id, so a
@@ -31,26 +34,31 @@ pub trait CatalogModelDecorationSource: Send + Sync {
     ) -> Option<String> {
         None
     }
+    /// Returns whether native context compaction is enabled for `adapter_id` and `model`.
     fn native_compaction_enabled_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
         model: &ModelId,
     ) -> bool;
+    /// Resolves the `ModelCapabilities` for `model` under `adapter_id`, if available.
     fn model_capabilities_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
         model: &ModelId,
     ) -> ModelCapabilities;
+    /// Resolves the `ModelMetadata` for `model` under `adapter_id`, if available.
     fn model_metadata_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
         model: &ModelId,
     ) -> ModelMetadata;
+    /// Resolves the thinking-mode map for `model` under `adapter_id`, if available.
     fn model_thinking_modes_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
         model: &ModelId,
     ) -> Vec<ModelThinkingMode>;
+    /// Resolves the speed-mode map for `model` under `adapter_id`, if available.
     fn model_speed_modes_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,

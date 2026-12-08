@@ -25,6 +25,7 @@ pub struct OperatorExecutionPolicy {
 }
 
 impl OperatorExecutionPolicy {
+    /// Returns the default host operator execution policy with the given sandbox setting.
     pub fn host_default(sandbox_enabled: bool) -> Self {
         Self {
             unrestricted: false,
@@ -34,6 +35,7 @@ impl OperatorExecutionPolicy {
         }
     }
 
+    /// Returns an unrestricted operator execution policy with sandboxing disabled.
     pub fn unrestricted() -> Self {
         Self {
             unrestricted: true,
@@ -43,6 +45,7 @@ impl OperatorExecutionPolicy {
         }
     }
 
+    /// Returns an operator execution policy bound to an explicit MCP `permission` configuration.
     pub fn mcp_policy(sandbox_enabled: bool, permission: agena_domain::PermissionConfig) -> Self {
         Self {
             unrestricted: false,

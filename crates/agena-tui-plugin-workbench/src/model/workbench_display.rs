@@ -5,6 +5,7 @@ pub(crate) fn transport_display(transport: &str) -> &str {
     }
 }
 
+/// Returns `true` when the plugin configuration view should use the compact layout.
 pub fn plugin_uses_compact_config_layout(plugin: &PluginWorkbenchPlugin) -> bool {
     let _ = plugin;
     true

@@ -19,12 +19,16 @@ use crate::{AuthMethodRegistry, CredentialVault, ManagedCredential, ProviderErro
 /// Phase-one adapter settings and the host-owned auth handle for a model probe.
 #[derive(Debug, Clone)]
 pub struct ProviderAdapterModelsTarget {
+    /// Target provider identifier.
     pub provider_id: String,
+    /// Resolved provider configuration scoped to the selected adapters.
     pub config: ResolvedProviderConfig,
+    /// Managed credential handle used to authenticate probe requests.
     pub credential: ManagedCredential,
 }
 
 impl ProviderAdapterModelsTarget {
+    /// Returns the enabled configured models for `adapter_id` without performing network discovery.
     pub fn configured_models(&self, adapter_id: &str) -> Vec<Model> {
         self.config
             .models
@@ -100,6 +104,7 @@ pub fn draft_provider_adapter_models_target(
     })
 }
 
+/// Builds a `ProviderAdapterModelsTarget` for an already saved provider configuration and selected adapters.
 pub fn saved_provider_adapter_models_target(
     provider_id: &str,
     resolved: &ResolvedProviderConfig,

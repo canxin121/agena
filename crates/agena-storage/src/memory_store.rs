@@ -112,6 +112,7 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
+    /// Opens the memory store rooted at the workspace's conventional memory directory.
     pub fn for_workspace(workspace_root: &Path) -> Self {
         Self {
             dir: MemoryDir::from_workspace(workspace_root)
@@ -120,10 +121,12 @@ impl MemoryStore {
         }
     }
 
+    /// Opens a memory store at an explicit directory path.
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
     }
 
+    /// Returns the directory containing stored memory files and host ledger state.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -142,6 +145,7 @@ impl MemoryStore {
         ]
     }
 
+    /// Ensures the backing memory directory exists with private permissions.
     pub fn ensure_exists(&self) -> io::Result<()> {
         agena_storage_layout::secure_directory(&self.dir)
     }
@@ -256,6 +260,7 @@ impl MemoryStore {
         })
     }
 
+    /// Reads one memory record by name, verifying frontmatter and host ledger metadata.
     pub fn get(&self, name: &str) -> MemoryResult<MemoryRecord> {
         let name = normalize_memory_name(name)?;
         self.read_locked(|| {
@@ -265,6 +270,7 @@ impl MemoryStore {
         })
     }
 
+    /// Returns all lines currently stored in `MEMORY.md`.
     pub fn index_lines(&self) -> MemoryResult<Vec<String>> {
         self.read_locked(|| {
             let path = self.dir.join(ENTRYPOINT_NAME);
@@ -276,10 +282,12 @@ impl MemoryStore {
         })
     }
 
+    /// Reports whether derived writes from `source` are suppressed due to prior deletion.
     pub fn source_is_suppressed(&self, source: &crate::MemorySource) -> MemoryResult<bool> {
         self.read_locked(|| Ok(state::MemoryState::read(&self.dir)?.source_is_suppressed(source)))
     }
 
+    /// Captures the current revision and store generation for a later `save_derived` call.
     pub fn write_snapshot(&self, name: &str) -> MemoryResult<MemoryWriteSnapshot> {
         let name = normalize_memory_name(name)?.to_owned();
         self.read_locked(|| {
@@ -295,6 +303,7 @@ impl MemoryStore {
         })
     }
 
+    /// Deletes one memory record after verifying its `expected` SHA-256 digest and records a tombstone.
     pub fn forget_checked(&self, name: &str, expected: &str) -> MemoryResult<()> {
         let name = normalize_memory_name(name)?.to_owned();
         self.write_locked(|| {

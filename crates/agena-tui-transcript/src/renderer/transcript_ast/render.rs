@@ -51,6 +51,7 @@ impl MarkdownBlockLayout {
     }
 }
 
+/// Renders a parsed `MarkdownBlock` AST node into `RenderedLine` rows.
 pub fn render_parsed_markdown_block(
     out: &mut Vec<RenderedLine>,
     prefix: &str,

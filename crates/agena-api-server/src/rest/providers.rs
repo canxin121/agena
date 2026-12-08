@@ -17,16 +17,19 @@ use serde_json::Value;
 
 use super::{AppState, AxumQuery, Deserialize, Json, Path, ServerError, State};
 
+/// HTTP handler listing all configured model providers and summary metadata.
 pub async fn list_providers(State(state): State<AppState>) -> Json<Vec<ProviderSummaryResource>> {
     Json(state.list_providers())
 }
 
+/// HTTP handler listing locally discovered AWS profile names.
 pub async fn list_aws_profile_names(
     State(state): State<AppState>,
 ) -> Result<Json<AwsProfileNamesResponse>, ServerError> {
     Ok(Json(state.list_aws_profile_names().await?))
 }
 
+/// HTTP handler listing models exposed by a configured provider.
 pub async fn list_provider_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
@@ -34,6 +37,7 @@ pub async fn list_provider_models(
     Ok(Json(state.list_provider_models(provider_id).await?))
 }
 
+/// HTTP handler listing models saved under a provider adapter configuration.
 pub async fn list_saved_provider_adapter_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
@@ -48,6 +52,7 @@ pub async fn list_saved_provider_adapter_models(
     ))
 }
 
+/// HTTP handler listing models configured under a provider adapter.
 pub async fn list_configured_provider_adapter_models(
     State(state): State<AppState>,
     Path(provider_id): Path<String>,
@@ -56,10 +61,12 @@ pub async fn list_configured_provider_adapter_models(
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+/// Query parameters selecting the target provider for Provider Studio draft reads.
 pub struct ProviderStudioDraftQuery {
     pub provider_id: Option<String>,
 }
 
+/// HTTP handler loading the editable Provider Studio draft for a provider.
 pub async fn get_provider_studio_draft(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<ProviderStudioDraftQuery>,
@@ -70,6 +77,7 @@ pub async fn get_provider_studio_draft(
     Ok(Json(draft))
 }
 
+/// HTTP handler listing models visible within a Provider Studio draft.
 pub async fn list_provider_studio_draft_models(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDraftModelsRequest>,
@@ -79,6 +87,7 @@ pub async fn list_provider_studio_draft_models(
     ))
 }
 
+/// HTTP handler loading the editable Provider Studio draft for a single model route.
 pub async fn get_provider_studio_model_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioModelDraftRequest>,
@@ -88,6 +97,7 @@ pub async fn get_provider_studio_model_draft(
 
 #[derive(Deserialize)]
 #[serde(try_from = "Value")]
+/// Wrapper body for applying a model-catalog template to a Provider Studio draft.
 pub struct CatalogTemplateBody(ProviderStudioCatalogTemplateRequest);
 
 impl TryFrom<Value> for CatalogTemplateBody {
@@ -106,6 +116,7 @@ impl TryFrom<Value> for CatalogTemplateBody {
     }
 }
 
+/// HTTP handler applying a catalog template entry to a Provider Studio model draft.
 pub async fn apply_provider_studio_catalog_template(
     State(state): State<AppState>,
     Json(CatalogTemplateBody(request)): Json<CatalogTemplateBody>,
@@ -113,6 +124,7 @@ pub async fn apply_provider_studio_catalog_template(
     Ok(Json(state.apply_provider_studio_catalog_template(request)?))
 }
 
+/// HTTP handler validating and saving a Provider Studio provider draft.
 pub async fn save_provider_studio_draft(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveDraftRequest>,
@@ -120,6 +132,7 @@ pub async fn save_provider_studio_draft(
     Ok(Json(state.save_provider_studio_draft(request).await?))
 }
 
+/// HTTP handler validating and saving a Provider Studio adapter draft.
 pub async fn save_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveAdapterRequest>,
@@ -127,6 +140,7 @@ pub async fn save_provider_studio_adapter(
     Ok(Json(state.save_provider_studio_adapter(request).await?))
 }
 
+/// HTTP handler validating and saving a Provider Studio model route draft.
 pub async fn save_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioSaveModelRequest>,
@@ -134,6 +148,7 @@ pub async fn save_provider_studio_model(
     Ok(Json(state.save_provider_studio_model(request).await?))
 }
 
+/// HTTP handler deleting a configured provider via Provider Studio.
 pub async fn delete_provider_studio_provider(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteProviderRequest>,
@@ -141,6 +156,7 @@ pub async fn delete_provider_studio_provider(
     Ok(Json(state.delete_provider_studio_provider(request).await?))
 }
 
+/// HTTP handler deleting a configured provider adapter via Provider Studio.
 pub async fn delete_provider_studio_adapter(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteAdapterRequest>,
@@ -148,6 +164,7 @@ pub async fn delete_provider_studio_adapter(
     Ok(Json(state.delete_provider_studio_adapter(request).await?))
 }
 
+/// HTTP handler deleting a configured model route via Provider Studio.
 pub async fn delete_provider_studio_model(
     State(state): State<AppState>,
     Json(request): Json<ProviderStudioDeleteModelRequest>,

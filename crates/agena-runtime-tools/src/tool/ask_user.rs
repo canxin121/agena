@@ -4,11 +4,13 @@ use crate::part::AskUserToolInput;
 
 use super::{ToolError, ToolExecutionView, ToolPayloadExecution, ToolPayloadOutput};
 
+/// Validates `input` and returns `ToolError::UserInputRequired` so the session suspends for user answers.
 pub fn execute(input: &AskUserToolInput) -> Result<super::ToolPayloadExecution, ToolError> {
     let normalized = normalize(input)?;
     Err(ToolError::UserInputRequired(Box::new(normalized)))
 }
 
+/// Validates and normalizes an `AskUserToolInput` payload without executing it.
 pub fn validate(input: &AskUserToolInput) -> Result<(), ToolError> {
     normalize(input).map(|_| ())
 }
@@ -20,6 +22,7 @@ fn normalize(input: &AskUserToolInput) -> Result<AskUserToolInput, ToolError> {
     .map_err(|err| ToolError::invalid_input_error(&err))
 }
 
+/// Builds the completed `ToolPayloadExecution` for a user-answered `ask_user` call.
 pub fn execution_from_answers(
     input: &AskUserToolInput,
     answers: BTreeMap<String, Vec<String>>,
@@ -68,6 +71,7 @@ pub fn execution_from_answers(
     )
 }
 
+/// Builds the completed `ToolPayloadExecution` when an `ask_user` prompt times out without a reply.
 pub fn execution_from_timeout(input: &AskUserToolInput) -> ToolPayloadExecution {
     let mut view = ToolExecutionView::simple(
         "Ask user",

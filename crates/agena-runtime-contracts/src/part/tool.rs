@@ -1,3 +1,5 @@
+//! Built-in tool input/output schemas and durable [`OperationPart`] records.
+
 use std::collections::BTreeMap;
 
 use agena_macros::ToolInput;
@@ -119,6 +121,7 @@ pub enum ShellWatchInput {
 }
 
 impl ShellWatchInput {
+    /// Return the shell and command input when this watch launches a new process.
     pub fn launch_command(&self) -> Option<(ProcessShell, &ShellCommandInput)> {
         match self {
             Self::Launch { shell, command, .. } => Some((*shell, command)),
@@ -127,6 +130,7 @@ impl ShellWatchInput {
     }
 }
 
+/// Notification cadence for matched output lines in a shell watch policy.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellWatchNotifications {
@@ -257,18 +261,23 @@ pub struct ShellReadInput {
     pub include_screen: bool,
 }
 
+/// Default initial wait (in milliseconds) before returning from `shell.open`.
 pub fn default_terminal_yield_ms() -> u64 {
     1000
 }
+/// Default initial terminal height in character rows.
 pub fn default_terminal_rows() -> u16 {
     24
 }
+/// Default initial terminal width in character columns.
 pub fn default_terminal_cols() -> u16 {
     80
 }
+/// Default wait duration (in milliseconds) for `shell.read` and `shell.write`.
 pub fn default_terminal_write_wait_ms() -> u64 {
     250
 }
+/// Default timeout (in milliseconds) for `shell.wait`.
 pub fn default_shell_wait_timeout_ms() -> u64 {
     60_000
 }
@@ -354,8 +363,11 @@ pub struct ShellWriteInput {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellSignal {
+    /// Send an interrupt signal (SIGINT / Ctrl-C).
     Interrupt,
+    /// Request graceful termination (SIGTERM).
     Terminate,
+    /// Forcefully terminate the process (SIGKILL).
     Kill,
 }
 
@@ -525,28 +537,37 @@ pub struct GlobToolInput {
     pub exclude: Vec<String>,
 }
 
+/// Path-type filter for [`GlobToolInput`].
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GlobKind {
+    /// Match both files and directories.
     #[default]
     All,
+    /// Match files only.
     File,
+    /// Match directories only.
     Directory,
 }
 
+/// Case-sensitivity mode for [`GrepToolInput`].
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GrepCase {
+    /// Match case-sensitively.
     #[default]
     Sensitive,
+    /// Match case-insensitively.
     Insensitive,
     /// Ignore case unless the pattern contains an uppercase character.
     Smart,
 }
 
+/// Output mode for [`GrepToolInput`].
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GrepMode {
+    /// Return matching lines with optional surrounding context.
     #[default]
     Content,
     /// Return each matching file once, stopping at its first matching line.
@@ -730,6 +751,7 @@ impl ShellToolInput {
         }
     }
 
+    /// Return the snake-case action name for this shell tool variant.
     pub fn action(&self) -> &'static str {
         match self {
             Self::Exec { .. } => "exec",
@@ -1233,6 +1255,7 @@ pub struct BackgroundOperation {
 }
 
 impl OperationPart {
+    /// Construct an operation part in the `Pending` state.
     pub fn pending(call_id: i64, invocation: ToolInvocation, lifecycle: TimeRange) -> Self {
         Self {
             call_id,
@@ -1249,6 +1272,7 @@ impl OperationPart {
         }
     }
 
+    /// Construct an operation part in the `Completed` state with optional raw output.
     pub fn completed(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1270,6 +1294,7 @@ impl OperationPart {
         }
     }
 
+    /// Construct an operation part in the `Failed` state with a structured failure.
     pub fn failed(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1292,6 +1317,7 @@ impl OperationPart {
         }
     }
 
+    /// Construct an operation part rejected by permission policy.
     pub fn policy_denied(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1307,6 +1333,7 @@ impl OperationPart {
         )
     }
 
+    /// Construct an operation part declined by the user.
     pub fn user_declined(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1322,6 +1349,7 @@ impl OperationPart {
         )
     }
 
+    /// Construct an operation part whose required capability is unavailable.
     pub fn capability_unavailable(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1337,6 +1365,7 @@ impl OperationPart {
         )
     }
 
+    /// Construct an operation part whose target tool is unavailable.
     pub fn tool_unavailable(
         call_id: i64,
         invocation: ToolInvocation,
@@ -1374,6 +1403,7 @@ impl OperationPart {
         }
     }
 
+    /// Mark or unmark this operation as provider-only (not executed locally).
     pub fn set_provider_only(&mut self, value: bool) {
         if value {
             self.metadata.insert(
@@ -1385,6 +1415,7 @@ impl OperationPart {
         }
     }
 
+    /// Return `true` if this operation is marked as provider-only.
     pub fn is_provider_only(&self) -> bool {
         self.metadata
             .get(PROVIDER_ONLY_METADATA_KEY)
@@ -1392,6 +1423,7 @@ impl OperationPart {
             .unwrap_or(false)
     }
 
+    /// Record the tool identity string as advertised to the model provider.
     pub fn set_advertised_tool_identity(&mut self, identity: impl Into<String>) {
         self.metadata.insert(
             ADVERTISED_TOOL_IDENTITY_METADATA_KEY.to_string(),
@@ -1399,6 +1431,7 @@ impl OperationPart {
         );
     }
 
+    /// Return the advertised tool identity string, if recorded.
     pub fn advertised_tool_identity(&self) -> Option<&str> {
         self.metadata
             .get(ADVERTISED_TOOL_IDENTITY_METADATA_KEY)
@@ -1461,26 +1494,32 @@ impl OperationPart {
             .unwrap_or(false)
     }
 
+    /// Return the monotonic call identifier for this tool operation.
     pub fn call_id(&self) -> i64 {
         self.call_id
     }
 
+    /// Return the tool invocation details (name, plugin, and structured input).
     pub fn invocation(&self) -> &ToolInvocation {
         &self.invocation
     }
 
+    /// Return the operation's start/end timestamp range.
     pub fn lifecycle(&self) -> &TimeRange {
         &self.lifecycle
     }
 
+    /// Return a mutable reference to the operation's timestamp range.
     pub fn lifecycle_mut(&mut self) -> &mut TimeRange {
         &mut self.lifecycle
     }
 
+    /// Return the raw tool output envelope, if present.
     pub fn raw_output(&self) -> Option<&RawOutput> {
         self.output.as_ref()
     }
 
+    /// Return a mutable reference to the raw output envelope, initializing it if absent.
     pub fn raw_output_mut(&mut self) -> &mut RawOutput {
         self.output.get_or_insert_with(RawOutput::default)
     }
@@ -1508,6 +1547,7 @@ impl OperationPart {
         }
     }
 
+    /// Return the content reference pointing to stored provider protocol diagnostics, if any.
     pub fn provider_trace(&self) -> Option<agena_domain::ContentRef> {
         self.metadata
             .get(PROVIDER_TRACE_METADATA_KEY)
@@ -1527,14 +1567,17 @@ impl OperationPart {
         })
     }
 
+    /// Return the operation's display title (the non-empty invocation tool name).
     pub fn title(&self) -> Option<&str> {
         (!self.invocation.name.is_empty()).then_some(self.invocation.name.as_str())
     }
 
+    /// Return the user-facing error message when this operation recorded a failure.
     pub fn error_message(&self) -> Option<&str> {
         self.error.as_ref().map(OperationError::user_message)
     }
 
+    /// Derive the high-level [`ExecutionStatus`] from the operation's state, error, and lifecycle.
     pub fn status(&self) -> ExecutionStatus {
         if self.state == ToolResultState::PolicyDenied {
             ExecutionStatus::PolicyDenied

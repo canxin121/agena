@@ -7,6 +7,29 @@
 //! protocol-specific data shapes. SDK clients and runtime composition live in
 //! their respective concrete layers.
 //!
+//! ## Architecture
+//!
+//! - **Completion & streaming contracts**: `CompletionRequest`,
+//!   `CompletionResponse`, `CompletionStreamEvent`, `CompletionInputRun`,
+//!   `CompletionInputPart`, `CompletionFinishReason`, `CompletionToolCall`,
+//!   `ResponseFormat`, `ProviderErrorKind`, and `ToolStreamAccumulator`
+//!   normalize multi-vendor LLM calls into a backend-neutral protocol.
+//! - **Usage & cost accounting**: `CompletionUsage`, `CompletionAttemptCost`,
+//!   `BillableUsageItem`, `AttributedCompletionUsage`, and the `usage_cost`
+//!   estimators track mutually exclusive token buckets, nested tool-call usage,
+//!   and provider-reported vs. estimated USD costs.
+//! - **Authentication ABI & identities**: `AuthMethodId`, `CredentialId`,
+//!   `AuthMethodDescriptor`, `AuthFlowStep`, `PublicAuthFlowStep`, and
+//!   redaction helpers define the host-to-plugin auth service contract.
+//! - **Catalog, capabilities & dialect overlays**: `ProviderCatalog`,
+//!   `ProviderModelSource`, `CatalogModelDefinition`, `ModelCatalogDocument`,
+//!   `ProviderOverlay`, `AdapterDialectPatch`, and `draft` validation types
+//!   describe model metadata, capability patches, and provider routing.
+//! - **Protocol wire types**: `anthropic_*`, `gemini_*`, `ollama_*`,
+//!   `openai_*`, `prompt_cache_*`, `protocol_ids`, `wire_values`, and
+//!   `http_utils` provide typed serialization and mapping helpers for each
+//!   supported upstream wire format.
+//!
 //! ## Key items
 //!
 //! - [`AuthMethodId`] and [`CredentialId`] identify auth methods and vault records.
@@ -20,6 +43,47 @@
 //!
 //! Wire-type modules (`anthropic_*`, `gemini_*`, `ollama_*`, `prompt_cache_*`,
 //! `usage_cost`, `http_utils`, ...) are re-exported from the crate root.
+//!
+//! ## Architecture Position
+//!
+//! See the workspace overview in [agena_docs](../agena_docs/index.html).
+//!
+//! - **Upstream callers**: Consumed by provider execution and adapter crates
+//!   ([agena_runtime_provider](../agena_runtime_provider/index.html),
+//!   [agena_runtime_provider_adapters](../agena_runtime_provider_adapters/index.html)),
+//!   configuration and session layers
+//!   ([agena_runtime_config](../agena_runtime_config/index.html),
+//!   [agena_runtime_contracts](../agena_runtime_contracts/index.html),
+//!   [agena_runtime_session](../agena_runtime_session/index.html),
+//!   [agena_runtime](../agena_runtime/index.html)), and storage, plugin, API,
+//!   and UI crates ([agena_storage_sqlite](../agena_storage_sqlite/index.html),
+//!   [agena_tool_api](../agena_tool_api/index.html),
+//!   [agena_plugin_providers](../agena_plugin_providers/index.html),
+//!   [agena_plugin_sdk](../agena_plugin_sdk/index.html),
+//!   [agena_session_api](../agena_session_api/index.html),
+//!   [agena_api](../agena_api/index.html),
+//!   [agena_application](../agena_application/index.html),
+//!   [agena_tui_provider_studio](../agena_tui_provider_studio/index.html)).
+//! - **Downstream dependencies**: Built on
+//!   [agena_domain](../agena_domain/index.html),
+//!   [agena_failure](../agena_failure/index.html), and
+//!   [agena_plugin_contracts](../agena_plugin_contracts/index.html).
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use agena_provider::{AgenaToolMode, AgenaToolsConfig, AuthMethodId};
+//!
+//! fn configure_provider_contract() {
+//!     let auth = AuthMethodId::core_api_key();
+//!     assert!(auth.is_core_or_builtin());
+//!     assert!(!auth.is_allowed_for_plugin("acme.custom"));
+//!
+//!     let tools = AgenaToolsConfig::from_mode(AgenaToolMode::ProviderProtocol);
+//!     assert_eq!(tools.configured_mode(), Some(AgenaToolMode::ProviderProtocol));
+//!     assert!(!tools.is_inherited());
+//! }
+//! ```
 
 use std::{
     collections::{BTreeMap, HashMap},

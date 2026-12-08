@@ -7,6 +7,83 @@
 //! (every method has a default no-op), and pick a transport with one of the
 //! `export_*!` macros.
 //!
+//! ## Architecture & module map
+//!
+//! - [`plugin`] — core [`Plugin`] trait, [`PluginSettings`], [`InitContext`],
+//!   [`InitOutcome`], and [`ToolStreamSink`].
+//! - [`manifest`] — immutable [`PluginManifest`] declarations for tools,
+//!   commands, hooks, services, skills, settings schemas, and UI surfaces.
+//! - [`hooks`] — typed input/patch payloads for every agent, chat, tool,
+//!   command, session, provider, shell, config, and notification hook.
+//! - [`host_api`] — [`HostClient`] and [`HostClientExt`] callbacks into the
+//!   host (sessions, workspace queries, permissions, storage, secrets, agents,
+//!   Agent Teams, dynamic tool/command registries, and UI contributions).
+//! - [`identity`] — validated canonical [`PluginKey`] (`namespace.name`) and
+//!   [`ToolKey`] identifiers.
+//! - [`error`] & [`cancellation`] — structured [`PluginError`] /
+//!   [`PluginErrorKind`] failures and task-local [`CancellationToken`] support.
+//! - [`rpc`] & `drivers` — JSON-RPC wire types and transport drivers
+//!   (`cdylib`, `stdio`, `http`, plus the shared `PluginDispatcher`).
+//! - [`service_client`] & [`provider_auth`] — typed plugin-to-plugin service
+//!   invocation helpers and provider authentication contracts.
+//! - [`browser`], [`web`], [`attachment`], [`configuration`], [`inspection`] —
+//!   optional surface and utility contracts.
+//! - [`prelude`] — common imports for plugin authors.
+//!
+//! ## Plugin lifecycle
+//!
+//! 1. **Manifest** — `Plugin::manifest` returns an immutable [`PluginManifest`]
+//!    describing the plugin's identity, tools, commands, hooks, services, and
+//!    settings contract.
+//! 2. **Initialization (`meta/init`)** — `Plugin::init` receives an
+//!    [`InitContext`] and an `Arc<dyn HostClient>`. Use it to decode settings,
+//!    prepare local state, and register tools or commands.
+//! 3. **Application ready (`meta/ready`)** — `Plugin::application_ready` runs
+//!    once the host's shared application API is attached, and again after each
+//!    published runtime generation (subscribe to `application.ready` in the
+//!    manifest). Background loops started here should be idempotent.
+//! 4. **Shutdown (`meta/shutdown`)** — `Plugin::shutdown` releases background
+//!    tasks and resources before the plugin is unloaded or replaced.
+//!
+//! ## Hooks & ACP session behavior
+//!
+//! Hooks declared in [`PluginManifest`] run across native sessions and, where
+//! supported, external Agent Client Protocol (ACP) sessions with explicit
+//! boundaries:
+//!
+//! - `chat.system` (`Plugin::chat_system_transform`) — transforms appended
+//!   system instructions for native sessions and external ACP agents that
+//!   advertise system-prompt support (such as Antigravity and ACP v2 agents).
+//! - `agent.stop` (`Plugin::agent_stop`) — runs in both native and ACP
+//!   sessions; returning `continue_with_message` triggers a follow-up prompt on
+//!   the same active ACP session.
+//! - `tool.before` / `tool.after` / `tool.failure` — Agena MCP tools and
+//!   `client_tools` run the full lifecycle; external agent native tools emit
+//!   read-only `tool.after` / `tool.failure` observations tagged with
+//!   `external_agent` and `external_native_tool` metadata.
+//! - `compaction.before` / `compaction.after` — in ACP sessions,
+//!   `compaction.before` guards manual `/agent:compact` turns, and
+//!   `compaction.after` broadcasts when native compaction or silent `/compact`
+//!   settles.
+//! - `subagent.stop` — broadcasts for external ACP subagents as well
+//!   (`child_session_id` is `0`).
+//! - `permission.request` & `notification` — `permission.request` guards ACP
+//!   `session/request_permission` prompts (may veto via `deny_reason`, never
+//!   auto-grant); `notification` broadcasts `external_agent_permission` before
+//!   blocking on an interactive external agent permission prompt.
+//!
+//! ## Key constraints
+//!
+//! - **Permission enforcement**: Plugins that perform their own filesystem or
+//!   network I/O must call `HostClient::require_path_permission` or
+//!   `HostClient::require_network_permission` before touching user paths or
+//!   network targets.
+//! - **Callback authority**: Host callbacks inherit a task-local
+//!   `HostCallbackContext` bound to the active host-to-plugin call; never forge
+//!   or replay `authority_token` values across calls.
+//! - **Manifest immutability**: Remote drivers (especially HTTP) reject
+//!   plugins whose `manifest()` changes across instances or during `init`.
+//!
 //! ## Quick start
 //!
 //! ```ignore

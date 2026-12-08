@@ -25,6 +25,7 @@ use crate::{Application, ApplicationError};
 mod external_agent_plan;
 
 impl Application {
+    /// Reads the active execution plan state for a session.
     pub async fn session_plan(
         &self,
         session_id: i64,
@@ -54,6 +55,7 @@ impl Application {
         .await
     }
 
+    /// Ensures the default active bot session exists and returns its binding.
     pub async fn ensure_bot_session(&self) -> Result<agena_api::bot::BotSession, ApplicationError> {
         let profile = self
             .session_execution_services()?
@@ -69,6 +71,7 @@ impl Application {
             .map_err(|e| ApplicationError::from_failure(e.failure))?;
         Ok(session)
     }
+    /// Lists configured bot profiles, optionally including archived bots.
     pub async fn list_bots(
         &self,
         include_archived: bool,
@@ -79,6 +82,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Creates a new bot profile.
     pub async fn create_bot(
         &self,
         create: agena_assistant::bot::BotCreate,
@@ -89,6 +93,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Fetches a single bot profile by identifier.
     pub async fn get_bot(
         &self,
         id: uuid::Uuid,
@@ -99,6 +104,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Updates an existing bot profile.
     pub async fn update_bot(
         &self,
         id: uuid::Uuid,
@@ -110,6 +116,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Archives or unarchives a bot profile.
     pub async fn archive_bot(
         &self,
         id: uuid::Uuid,
@@ -133,6 +140,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Ensures a named bot's local session exists and returns its binding.
     pub async fn ensure_named_bot_session(
         &self,
         id: uuid::Uuid,
@@ -143,6 +151,7 @@ impl Application {
             .await
             .map_err(|e| ApplicationError::from_failure(e.failure))
     }
+    /// Ensures the default bot profile exists in storage.
     pub async fn ensure_default_bot_profile(
         &self,
     ) -> Result<agena_assistant::bot::BotProfile, ApplicationError> {
@@ -201,6 +210,7 @@ impl Application {
         })
     }
 
+    /// Returns the lineage tree of parent and child sessions for a session.
     pub async fn session_tree(
         &self,
         root_id: i64,
@@ -215,6 +225,7 @@ impl Application {
             .collect()
     }
 
+    /// Lists direct child sessions forked from a parent session.
     pub async fn list_child_sessions(
         &self,
         parent_id: i64,
@@ -248,6 +259,7 @@ impl Application {
             })
     }
 
+    /// Lists all sessions in the subtree rooted at a session.
     pub async fn list_session_subtree(
         &self,
         session_id: i64,
@@ -286,6 +298,7 @@ impl Application {
         Ok(items)
     }
 
+    /// Lists timeline-ordered transcript parts for a session.
     pub async fn list_session_timeline_parts(
         &self,
         session_id: i64,
@@ -418,6 +431,7 @@ impl Application {
         Ok(resource)
     }
 
+    /// Lists scheduled jobs associated with a session.
     pub async fn list_session_schedules(
         &self,
         session_id: i64,
@@ -435,6 +449,7 @@ impl Application {
             .collect())
     }
 
+    /// Pauses or resumes a session schedule.
     pub async fn set_session_schedule_paused(
         &self,
         session_id: i64,
@@ -450,6 +465,7 @@ impl Application {
             .ok_or_else(|| ApplicationError::not_found("The schedule was not found."))
     }
 
+    /// Deletes a session schedule.
     pub async fn delete_session_schedule(
         &self,
         session_id: i64,
@@ -467,6 +483,7 @@ impl Application {
         Ok(())
     }
 
+    /// Updates a session's permission mode.
     pub async fn set_session_permission(
         &self,
         session_id: i64,
@@ -481,6 +498,7 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Assigns a named permission profile to a session.
     pub async fn set_session_permission_profile(
         &self,
         session_id: i64,
@@ -495,6 +513,7 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Rewinds a session to an earlier message checkpoint, optionally restoring files.
     pub async fn rewind_session_to_message(
         &self,
         session_id: i64,
@@ -547,6 +566,7 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Sends a steering instruction to an active external agent session.
     pub async fn steer_external_agent(
         &self,
         session_id: i64,
@@ -673,6 +693,7 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Fetches a queued user message payload for editing.
     pub async fn queued_message_for_edit(
         &self,
         session_id: i64,
@@ -708,6 +729,7 @@ impl Application {
         })
     }
 
+    /// Edits the text or attachments of a queued user message.
     pub async fn edit_queued_message(
         &self,
         request: agena_runtime::session::SessionQueuedMessageEditRequest,
@@ -722,6 +744,7 @@ impl Application {
         self.session_execution_resource(session_id).await
     }
 
+    /// Removes a queued user message from a session's queue.
     pub async fn delete_queued_message(
         &self,
         request: agena_domain::CommandId,
@@ -769,6 +792,7 @@ impl Application {
         Ok(document.clone())
     }
 
+    /// Pauses or resumes automatic draining of a session's message queue.
     pub async fn set_message_queue_paused(
         &self,
         session_id: i64,
@@ -782,6 +806,7 @@ impl Application {
         self.session_execution_resource(session_id).await
     }
 
+    /// Clears all pending messages from a session's message queue.
     pub async fn clear_message_queue(
         &self,
         request: agena_domain::CommandId,
@@ -888,6 +913,7 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Lists sessions belonging to a specific workspace.
     pub async fn list_workspace_sessions(
         &self,
         roots_only: bool,
@@ -909,6 +935,7 @@ impl Application {
         })
     }
 
+    /// Creates a new session with the requested configuration.
     pub async fn create_session(
         &self,
         title: String,
@@ -941,6 +968,7 @@ impl Application {
             })
     }
 
+    /// Updates the display title of a session.
     pub async fn rename_session(
         &self,
         session_id: i64,

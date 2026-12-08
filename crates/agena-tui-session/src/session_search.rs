@@ -26,6 +26,7 @@ pub struct SessionSearchItem {
 }
 
 impl SessionSearchItem {
+    /// Returns `true` if the search item matches `query` case-insensitively.
     pub fn matches_query(&self, query: &str) -> bool {
         let query = query.to_lowercase();
         self.title.to_lowercase().contains(query.as_str())
@@ -85,6 +86,7 @@ pub struct SessionSearchPresentation {
 }
 
 impl SessionSearchPresentation {
+    /// Creates a new `SessionSearchPresentation` for the given view mode and optional scope.
     pub fn new(mode: SessionViewMode, scope_session_id: Option<i64>) -> Self {
         Self {
             all_items: Vec::new(),
@@ -130,6 +132,7 @@ impl SessionSearchPresentation {
         self.has_more = has_more;
     }
 
+    /// Records pinned or favorite mark overrides for a session across search results.
     pub fn remember_marks(
         &mut self,
         session_id: i64,
@@ -175,5 +178,6 @@ impl SessionSearchPresentation {
     }
 }
 
+/// Search picker overlay type specialized for scoped session search.
 pub type SessionSearchOverlay =
     SearchPicker<SessionSearchItem, SearchPickerNoCustom, SessionSearchPresentation, Editor>;

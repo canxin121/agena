@@ -17,6 +17,7 @@ use agena_storage::kernel::{
 };
 
 #[derive(Clone, Default)]
+/// Bundle of optional durable content streams (text, log, document, terminal) captured for one tool call.
 pub struct ToolOutputStreams {
     text: Option<TextOutput>,
     log: Option<LogOutput>,
@@ -143,6 +144,7 @@ impl ToolOutputStreams {
         Ok(output)
     }
 
+    /// Returns `ContentRef` handles for every initialized output stream in this bundle.
     pub fn references(&self) -> Vec<ContentRef> {
         let mut sources = Vec::with_capacity(4);
         if let Some(source) = &self.text {
@@ -178,6 +180,7 @@ impl ToolOutputStreams {
         sources
     }
 
+    /// Returns the primary `ContentRef` for this bundle, preferring terminal/log/text streams.
     pub fn reference(&self) -> ContentRef {
         if let Some(source) = &self.terminal {
             return ContentRef {
@@ -191,6 +194,7 @@ impl ToolOutputStreams {
             .expect("output contains a typed source")
     }
 
+    /// Returns the first capture-loss diagnostic recorded on these streams, if any.
     pub fn capture_diagnostic(&self) -> Option<String> {
         self.capture_error
             .lock()
@@ -210,6 +214,7 @@ impl ToolOutputStreams {
         }
     }
 
+    /// Records a stream capture loss diagnostic (bounded byte/reason metadata) on this bundle.
     pub fn record_loss(&self, kind: ContentKind, bytes: usize, reason: &str) {
         let mut end = reason.len().min(512);
         while !reason.is_char_boundary(end) {
@@ -251,6 +256,7 @@ impl ToolOutputStreams {
         }
     }
 
+    /// Appends a log chunk to the durable log stream if present.
     pub fn try_log(
         &self,
         channel: agena_domain::CommandOutputStream,
@@ -262,6 +268,7 @@ impl ToolOutputStreams {
             .try_append(channel, text)
     }
 
+    /// Appends a full terminal screen snapshot to the durable terminal stream if present.
     pub fn try_snapshot(
         &self,
         screen: agena_domain::TerminalSnapshot,
@@ -272,6 +279,7 @@ impl ToolOutputStreams {
             .try_snapshot(screen)
     }
 
+    /// Appends an incremental terminal screen patch relative to `base` if a terminal stream is present.
     pub fn try_patch(
         &self,
         base: EventCursor,

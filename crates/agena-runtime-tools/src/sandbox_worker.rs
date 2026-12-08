@@ -35,6 +35,7 @@ const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_TRANSACTION: usize = 64 * 1024 * 1024;
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
+/// Function pointer signature for a bundled in-process sandboxed tool worker.
 pub type BundledWorker = fn(&str, Value, &Path) -> agena_plugin_sdk::Result<ToolInvokeOutput>;
 
 #[derive(Serialize, Deserialize)]

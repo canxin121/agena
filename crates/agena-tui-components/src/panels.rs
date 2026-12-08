@@ -122,6 +122,7 @@ pub enum ListPanelState<'a, H> {
 }
 
 impl<'a> ListPanelSpec<'a> {
+    /// Creates a `ListPanelSpec` from optional title, list items, and selection state.
     pub fn new(
         title: Option<Cow<'a, str>>,
         items: &'a [ListItem<'a>],
@@ -140,6 +141,7 @@ impl<'a> ListPanelSpec<'a> {
 }
 
 impl<'a, H> ListPanelState<'a, H> {
+    /// Constructs a `ListPanelState` displaying a loading placeholder message.
     pub fn loading(title: Option<Cow<'a, str>>, message: Cow<'a, str>, panel_height: H) -> Self {
         Self::Loading {
             title,
@@ -148,6 +150,7 @@ impl<'a, H> ListPanelState<'a, H> {
         }
     }
 
+    /// Constructs a `ListPanelState` displaying an empty-state message.
     pub fn empty(title: Option<Cow<'a, str>>, message: Cow<'a, str>, panel_height: H) -> Self {
         Self::Empty {
             title,
@@ -156,6 +159,7 @@ impl<'a, H> ListPanelState<'a, H> {
         }
     }
 
+    /// Constructs a `ListPanelState` backed by populated list items.
     pub fn items(
         panel_height: H,
         title: Option<Cow<'a, str>>,
@@ -171,6 +175,7 @@ impl<'a, H> ListPanelState<'a, H> {
     }
 }
 
+/// Renders a bordered selectable list panel into `area`.
 pub fn render_list_panel(frame: &mut Frame, area: Rect, spec: &ListPanelSpec<'_>) {
     render_list_panel_with_offset(frame, area, spec, 0)
 }
@@ -232,6 +237,7 @@ fn empty_list_state() -> ListState {
     ListState::default()
 }
 
+/// Renders a bordered scrollable text panel into `area`.
 pub fn render_text_panel(frame: &mut Frame, area: Rect, spec: &TextPanelSpec<'_>) {
     let mut paragraph = Paragraph::new(spec.body.clone());
     if spec.wrap {
@@ -264,6 +270,7 @@ pub fn panel_highlight_style(active: bool) -> Style {
 }
 
 impl<H: ListPanelHeightResolver> ListPanelState<'_, H> {
+    /// Computes the target row height for this `ListPanelState`.
     pub fn resolve_height(&self) -> u16 {
         match self {
             Self::Loading { panel_height, .. } | Self::Empty { panel_height, .. } => {
@@ -277,6 +284,7 @@ impl<H: ListPanelHeightResolver> ListPanelState<'_, H> {
     }
 }
 
+/// Renders a `ListPanelState` (loading, empty, or populated list) into `area`.
 pub fn render_list_panel_state<H>(frame: &mut Frame, area: Rect, state: &ListPanelState<'_, H>) {
     match state {
         ListPanelState::Loading { title, message, .. }
@@ -295,6 +303,7 @@ pub fn render_list_panel_state<H>(frame: &mut Frame, area: Rect, state: &ListPan
     }
 }
 
+/// Builds a styled two-line `ListItem` from a `TwoLineListItemSpec`.
 pub fn build_two_line_list_item<'a>(spec: TwoLineListItemSpec<'a>) -> ListItem<'a> {
     let mut first_line = vec![Span::styled(spec.label, spec.label_style)];
     if let Some(value) = spec.value.filter(|value| !value.trim().is_empty()) {
@@ -309,6 +318,7 @@ pub fn build_two_line_list_item<'a>(spec: TwoLineListItemSpec<'a>) -> ListItem<'
     ListItem::new(lines)
 }
 
+/// Builds a two-line `ListItem` with an accented secondary value line.
 pub fn build_accented_two_line_list_item<'a>(
     label: Cow<'a, str>,
     value: Option<Cow<'a, str>>,
@@ -325,6 +335,7 @@ pub fn build_accented_two_line_list_item<'a>(
     })
 }
 
+/// Builds a two-line `ListItem` with a muted detail subtitle line.
 pub fn build_detail_two_line_list_item<'a>(
     label: Cow<'a, str>,
     detail: Option<Cow<'a, str>>,
@@ -341,10 +352,12 @@ pub fn build_detail_two_line_list_item<'a>(
     })
 }
 
+/// Builds a vertical box-drawing divider `Text` of `height` rows.
 pub fn build_vertical_divider(height: u16) -> Text<'static> {
     Text::from((0..height).map(|_| Line::from("│")).collect::<Vec<_>>())
 }
 
+/// Builds a horizontal box-drawing divider `Text` of `width` columns.
 pub fn build_horizontal_divider(width: u16) -> Text<'static> {
     Text::from("─".repeat(usize::from(width)))
 }

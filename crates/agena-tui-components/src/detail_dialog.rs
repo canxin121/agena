@@ -26,6 +26,7 @@ pub struct DetailTextDialogSpec<'a> {
 }
 
 impl<'a> DetailTextDialogSpec<'a> {
+    /// Creates a `DetailTextDialogSpec` with title, optional footer, and layout bounds.
     pub fn new(
         title: Cow<'a, str>,
         footer: Option<Cow<'a, str>>,
@@ -49,6 +50,7 @@ impl<'a> DetailTextDialogSpec<'a> {
     }
 }
 
+/// Renders a modal key-value detail text dialog into `area`.
 pub fn render_detail_text_dialog<'a, I>(
     frame: &mut Frame,
     area: Rect,

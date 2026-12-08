@@ -14,24 +14,33 @@ use thiserror::Error;
 /// transcript, or model feedback fields.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginError {
+    /// Coarse error classification mapped to retry and recovery policies.
     pub kind: PluginErrorKind,
+    /// Public failure payload safe to project to users and models.
     pub failure: Box<Failure>,
+    /// Private transport/host diagnostic record (never exposed to users or models).
     pub diagnostic: Box<PluginDiagnostic>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 /// Structured diagnostic attached to a plugin error.
 pub struct PluginDiagnostic {
+    /// Private diagnostic message intended for operator logs.
     pub message: String,
+    /// Optional hook or RPC operation name where the error occurred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<String>,
+    /// Optional plugin identifier that produced the error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// Optional structured diagnostic metadata (never rendered verbatim to users).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<serde_json::Value>,
 }
 
+/// Public-problem marker indicating that required plugin configuration is missing.
 pub const CONFIGURATION_REQUIRED_MARKER: &str = "configuration_required";
+/// Public-problem marker indicating that a remote side effect may have committed.
 pub const REMOTE_EFFECT_UNKNOWN_MARKER: &str = "remote_effect_unknown";
 const PUBLIC_PROBLEM_DATA_KEY: &str = "agena_public_problem";
 
@@ -112,17 +121,29 @@ mod remote_effect_tests {
 #[serde(rename_all = "snake_case")]
 /// Kind of a plugin error.
 pub enum PluginErrorKind {
+    /// The request was cancelled before completion.
     Cancelled,
+    /// Unexpected internal plugin failure.
     Internal,
+    /// The requested hook, tool, or service method is not implemented.
     NotImplemented,
+    /// Caller supplied invalid or missing parameters.
     InvalidParams,
+    /// Execution exceeded its allotted time budget.
     Timeout,
+    /// The plugin transport disconnected unexpectedly.
     Disconnected,
+    /// The plugin panicked while handling a request.
     Panicked,
+    /// The host runtime callback channel is unavailable.
     HostUnavailable,
+    /// The request was blocked by host or plugin policy.
     PolicyDenied,
+    /// The user explicitly declined an approval or interactive prompt.
     UserDeclined,
+    /// A required host or runtime capability is unavailable.
     CapabilityUnavailable,
+    /// The requested tool is currently unavailable.
     ToolUnavailable,
 }
 
@@ -145,10 +166,12 @@ impl PluginError {
         failure
     }
 
+    /// Construct a [`PluginErrorKind::Internal`] error from a diagnostic message.
     pub fn internal(diagnostic: impl std::fmt::Display) -> Self {
         Self::from_kind(PluginErrorKind::Internal, diagnostic)
     }
 
+    /// Construct a [`PluginErrorKind::Internal`] error from an error source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::internal(agena_failure::diagnostic::format_error_chain(error))
     }
@@ -198,6 +221,7 @@ impl PluginError {
         }
     }
 
+    /// Construct a [`PluginErrorKind::NotImplemented`] error tagged with `hook`.
     pub fn not_implemented(hook: impl Into<String>) -> Self {
         let hook = hook.into();
         Self::from_kind(
@@ -207,14 +231,17 @@ impl PluginError {
         .with_hook(hook)
     }
 
+    /// Construct a [`PluginErrorKind::InvalidParams`] error from a diagnostic message.
     pub fn invalid_params(diagnostic: impl std::fmt::Display) -> Self {
         Self::from_kind(PluginErrorKind::InvalidParams, diagnostic)
     }
 
+    /// Construct a [`PluginErrorKind::InvalidParams`] error from an error source chain.
     pub fn invalid_params_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::invalid_params(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Construct a [`PluginErrorKind::InvalidParams`] error with structured private diagnostic `data`.
     pub fn invalid_params_with_data(
         diagnostic: impl std::fmt::Display,
         data: serde_json::Value,
@@ -237,6 +264,7 @@ impl PluginError {
         error
     }
 
+    /// Construct a [`PluginErrorKind::InvalidParams`] error with separate private and public messages.
     pub fn invalid_params_with_public_detail(
         diagnostic: impl std::fmt::Display,
         public_detail: impl AsRef<str>,
@@ -248,6 +276,7 @@ impl PluginError {
         )
     }
 
+    /// Construct a [`PluginErrorKind::Timeout`] error with separate private and public messages.
     pub fn timeout_with_public_detail(
         diagnostic: impl std::fmt::Display,
         public_detail: impl AsRef<str>,
@@ -255,6 +284,7 @@ impl PluginError {
         Self::from_kind_with_public_detail(PluginErrorKind::Timeout, diagnostic, public_detail)
     }
 
+    /// Construct a [`PluginError`] of `kind`, deriving a scrubbed public message from `diagnostic`.
     pub fn from_kind(kind: PluginErrorKind, diagnostic: impl std::fmt::Display) -> Self {
         let diagnostic = diagnostic.to_string();
         let mut failure = failure_for_kind(kind);
@@ -317,16 +347,19 @@ impl PluginError {
         self
     }
 
+    /// Tag the error's diagnostic record with the originating hook or operation name.
     pub fn with_hook(mut self, hook: impl Into<String>) -> Self {
         self.diagnostic.hook = Some(hook.into());
         self
     }
 
+    /// Tag the error's diagnostic record with the originating plugin identifier.
     pub fn with_plugin(mut self, plugin: impl Into<String>) -> Self {
         self.diagnostic.plugin = Some(plugin.into());
         self
     }
 
+    /// Return the private diagnostic message (for correlated host logs only).
     pub fn diagnostic_message(&self) -> &str {
         self.diagnostic.message.as_str()
     }
@@ -471,6 +504,7 @@ impl From<serde_json::Error> for PluginError {
 #[error("plugin transport error: {message}")]
 /// Serializable representation of a transport error.
 pub struct TransportErrorRepr {
+    /// Human-readable transport failure message.
     pub message: String,
 }
 

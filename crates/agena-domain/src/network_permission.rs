@@ -12,17 +12,24 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkAction {
+    /// Permit matching network traffic.
     Allow,
+    /// Block matching network traffic.
     #[default]
     Deny,
 }
 
+/// Transport protocol selector for a network port rule.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkProtocol {
+    /// Transmission Control Protocol.
     Tcp,
+    /// User Datagram Protocol.
     Udp,
+    /// Internet Control Message Protocol.
     Icmp,
+    /// Matches any transport protocol.
     #[default]
     Any,
 }
@@ -90,6 +97,7 @@ impl std::hash::Hash for NetworkPermissionConfig {
     }
 }
 
+/// Outbound network policy consisting of a default action plus allow and deny rules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkEgressConfig {
@@ -115,6 +123,7 @@ pub struct NetworkEgressConfig {
     pub deny: Option<Vec<NetworkRuleConfig>>,
 }
 
+/// Inbound and host-loopback network policy.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkIngressConfig {
@@ -132,6 +141,7 @@ pub struct NetworkIngressConfig {
     pub host_loopback: Option<NetworkAction>,
 }
 
+/// Single egress rule pairing destination peers with protocol/port selectors.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkRuleConfig {
@@ -151,6 +161,7 @@ pub struct NetworkRuleConfig {
     pub ports: Option<Vec<NetworkPortConfig>>,
 }
 
+/// CIDR destination peer with optional excluded sub-ranges.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkPeerConfig {
@@ -159,6 +170,7 @@ pub struct NetworkPeerConfig {
     pub except: Vec<String>,
 }
 
+/// Protocol and port (or inclusive port range) selector for a network rule.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkPortConfig {
@@ -267,6 +279,7 @@ impl NetworkPermissionConfig {
         }
     }
 
+    /// Returns `true` when neither egress nor ingress settings are configured.
     pub fn is_empty(&self) -> bool {
         self.egress
             .as_ref()
@@ -363,12 +376,14 @@ impl NetworkPermissionConfig {
 }
 
 impl NetworkEgressConfig {
+    /// Returns `true` when default, allow, and deny fields are all unset.
     pub fn is_empty(&self) -> bool {
         self.default.is_none() && self.allow.is_none() && self.deny.is_none()
     }
 }
 
 impl NetworkIngressConfig {
+    /// Returns `true` when both `default` and `host_loopback` are unset.
     pub fn is_empty(&self) -> bool {
         self.default.is_none() && self.host_loopback.is_none()
     }

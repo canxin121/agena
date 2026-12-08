@@ -83,6 +83,7 @@ impl ConfigResolutionMeta {
         }
     }
 
+    /// Returns human-readable descriptions of every applied configuration layer in precedence order.
     pub fn applied_layer_descriptions(&self) -> Vec<String> {
         self.applied_layers
             .iter()

@@ -3,9 +3,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Price contribution normalized from provider-reported or estimated usage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompletionUsageCostContribution {
+    /// Combined USD cost (`recorded_cost_usd + estimated_cost_usd`).
     pub total_cost_usd: f64,
+    /// USD cost explicitly reported by the upstream provider.
     pub recorded_cost_usd: f64,
+    /// USD cost estimated locally from token rates and billable items.
     pub estimated_cost_usd: f64,
+    /// Number of physical requests whose cost could not be fully priced.
     pub unpriced_requests: u64,
 }
 

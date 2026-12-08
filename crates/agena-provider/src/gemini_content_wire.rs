@@ -59,6 +59,7 @@ pub struct GeminiPart {
 }
 
 impl GeminiPart {
+    /// Creates a plain-text Gemini content part.
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: Some(text.into()),
@@ -66,6 +67,7 @@ impl GeminiPart {
         }
     }
 
+    /// Creates a Gemini content part containing inline base64-encoded binary data.
     pub fn inline_data(mime_type: impl Into<String>, data: impl Into<String>) -> Self {
         Self {
             inline_data: Some(GeminiInlineData {
@@ -76,6 +78,7 @@ impl GeminiPart {
         }
     }
 
+    /// Creates a Gemini `functionCall` content part.
     pub fn function_call(
         id: Option<String>,
         name: impl Into<String>,
@@ -93,6 +96,7 @@ impl GeminiPart {
         }
     }
 
+    /// Creates a Gemini `functionResponse` content part.
     pub fn function_response(id: Option<String>, name: impl Into<String>, response: Value) -> Self {
         Self {
             function_response: Some(GeminiFunctionResponse {
@@ -129,6 +133,7 @@ pub struct GeminiFunctionResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+/// Multimodal inline binary part attached to a Gemini function response.
 pub struct GeminiFunctionResponsePart {
     #[serde(rename = "inlineData")]
     pub inline_data: GeminiInlineData,
@@ -144,6 +149,7 @@ pub struct GeminiInlineData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Reference to an uploaded or external file in a Gemini content part.
 pub struct GeminiFileData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
@@ -151,12 +157,14 @@ pub struct GeminiFileData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model-generated executable code block returned in a Gemini content part.
 pub struct GeminiExecutableCode {
     pub language: String,
     pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Execution outcome and output returned for a Gemini executable code block.
 pub struct GeminiCodeExecutionResult {
     pub outcome: String,
     #[serde(default)]

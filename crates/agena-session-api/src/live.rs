@@ -1,3 +1,6 @@
+//! Live transcript snapshots, on-demand tool detail sections, and observer
+//! change events.
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -10,13 +13,18 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolDetailSection {
+    /// Auxiliary tool metadata map.
     Metadata,
+    /// Tool invocation arguments and raw input payload.
     Input,
+    /// Full raw tool output payload.
     Output,
+    /// Ephemeral human-facing presentation document.
     Presentation,
 }
 
 impl ToolDetailSection {
+    /// All four tool detail sections in canonical order.
     pub const ALL: [Self; 4] = [
         Self::Metadata,
         Self::Input,
@@ -24,6 +32,7 @@ impl ToolDetailSection {
         Self::Presentation,
     ];
 
+    /// Returns the snake_case wire name of this section.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Metadata => "metadata",
@@ -241,18 +250,22 @@ pub struct SessionPartsResource {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionChangeResource {
+    /// A new transcript part was committed to the session.
     PartAdded {
         session_id: i64,
         part: Box<PartResource>,
     },
+    /// An existing transcript part was updated in place.
     PartUpdated {
         session_id: i64,
         part: Box<PartResource>,
     },
+    /// A transcript part was removed (for example during a rewind).
     PartRemoved {
         session_id: i64,
         part_id: i64,
     },
+    /// Session metadata (title, favorite, pin, version) was updated.
     SessionMetaUpdated {
         session_id: i64,
         version: i64,
@@ -261,6 +274,7 @@ pub enum SessionChangeResource {
         pinned: bool,
         updated_at_ms: i64,
     },
+    /// The session was deleted.
     SessionDeleted {
         session_id: i64,
         workspace_id: Option<i64>,
@@ -268,6 +282,7 @@ pub enum SessionChangeResource {
 }
 
 impl SessionChangeResource {
+    /// Returns the session ID affected by this change event.
     pub fn session_id(&self) -> i64 {
         match self {
             Self::PartAdded { session_id, .. }

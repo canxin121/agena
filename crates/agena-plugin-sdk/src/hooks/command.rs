@@ -1,3 +1,5 @@
+//! Plugin command invocation helpers and `shell.before` / `shell.after` hook types.
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -18,6 +20,7 @@ pub struct PluginCommandContext<'a> {
 }
 
 impl<'a> PluginCommandContext<'a> {
+    /// Borrow a lightweight command invocation context from a [`CommandInvokeInput`].
     pub fn from_input(input: &'a CommandInvokeInput) -> Self {
         Self {
             session_id: input.session_id,
@@ -29,6 +32,7 @@ impl<'a> PluginCommandContext<'a> {
         }
     }
 
+    /// Deserialize the command's validated JSON arguments into `T`.
     pub fn parse_input<T>(input: &CommandInvokeInput) -> crate::Result<T>
     where
         T: DeserializeOwned,
@@ -40,9 +44,11 @@ impl<'a> PluginCommandContext<'a> {
 
 /// Conversion into the structured command result contract.
 pub trait IntoCommandResult {
+    /// Convert `self` into a [`CommandResult`].
     fn into_command_result(self) -> crate::Result<CommandResult>;
 }
 
+/// Convert any [`IntoCommandResult`] value into a [`CommandResult`].
 pub fn into_command_result<T>(value: T) -> crate::Result<CommandResult>
 where
     T: IntoCommandResult,
@@ -122,7 +128,9 @@ pub struct CommandBeforeInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum CommandBeforeResponse {
+    /// Rewrite one or more fields of the pending shell command before execution.
     Patch(CommandBeforePatch),
+    /// Abort command execution with a human-readable reason.
     Abort { reason: String },
 }
 
@@ -143,7 +151,9 @@ pub struct CommandBeforePatch {
 /// `PluginHost::dispatch_command_before_blocking`.
 #[derive(Debug, Clone)]
 pub enum CommandBeforeOutcome {
+    /// Continue executing the (possibly patched) shell command.
     Continue(CommandBeforeInput),
+    /// Execution was aborted by a plugin with the given reason.
     Abort(String),
 }
 

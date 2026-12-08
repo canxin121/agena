@@ -4,6 +4,7 @@ use super::*;
 use agena_plugin_host::sdk::host_api::{HostPreparedProcessSandbox, HostProcessResources};
 
 impl SessionManager {
+    /// Authorizes and prepares OS sandbox settings for a host-spawned child process.
     pub fn prepare_host_process_sandbox(
         &self,
         session: i64,
@@ -23,6 +24,7 @@ impl SessionManager {
             .await
     }
 
+    /// Authorizes and prepares OS sandbox settings for a bundled sandboxed worker process.
     pub fn prepare_host_worker_sandbox(
         &self,
         session: i64,

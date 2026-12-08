@@ -77,6 +77,7 @@ pub struct BashPatternRule {
 }
 
 impl BashPatternRule {
+    /// Create a shell-command rule using wildcard matching (`*` and `?`).
     pub fn new_wildcard(pattern: impl Into<String>, mode: PermissionMode) -> Self {
         let pattern = pattern.into();
         Self {
@@ -213,6 +214,7 @@ fn wildcard_match(pattern: &str, input: &str) -> bool {
     pattern_index == pattern.len()
 }
 
+/// Return the first matching rule pattern for `command` in `rules`, if any.
 pub fn bash_rule_qualifier(command: &str, rules: &[BashPatternRule]) -> Option<String> {
     let normalized = command.trim();
     if normalized.is_empty() {
@@ -224,6 +226,7 @@ pub fn bash_rule_qualifier(command: &str, rules: &[BashPatternRule]) -> Option<S
         .map(|rule| rule.pattern.clone())
 }
 
+/// Compute the permission qualifier string for a shell command using deny, overlay, and base rules.
 pub fn bash_permission_qualifier(
     command: &str,
     policy: Option<&ToolPermissionPolicy>,
@@ -262,6 +265,7 @@ fn is_terminal_write(names: &[&str]) -> bool {
     })
 }
 
+/// Construct a [`PermissionAction::Tool`] for a tool invocation, attaching a shell qualifier when applicable.
 pub fn tool_action(
     tool_name: &str,
     command: Option<&str>,
@@ -280,6 +284,7 @@ pub fn tool_action(
 }
 
 impl ToolPermissionPolicy {
+    /// Create a tool permission policy with the given fallback `default_mode`.
     pub fn new(default_mode: PermissionMode) -> Self {
         Self {
             disabled_plugins: HashSet::new(),
@@ -292,6 +297,7 @@ impl ToolPermissionPolicy {
         }
     }
 
+    /// Create a tool permission policy that allows all tools by default.
     pub fn allow_all() -> Self {
         Self::new(PermissionMode::Allow)
     }
@@ -324,18 +330,22 @@ impl ToolPermissionPolicy {
         self.read_only_mode = mode;
     }
 
+    /// Return the base wildcard shell-command rules.
     pub fn bash_pattern_rules(&self) -> &[BashPatternRule] {
         &self.bash_pattern_rules
     }
 
+    /// Return the unconditional shell-command deny rules.
     pub fn bash_deny_rules(&self) -> &[BashPatternRule] {
         &self.bash_deny_rules
     }
 
+    /// Return the ordered overlay shell-command and command-class rules.
     pub fn bash_overlay_rules(&self) -> &[BashPatternRule] {
         &self.bash_overlay_rules
     }
 
+    /// Evaluate permission for a tool across all its known aliases, optional shell command, and tags.
     pub fn check_tool_with_names(
         &self,
         names: &[&str],
@@ -494,6 +504,7 @@ impl ToolPermissionPolicy {
         Some(self.decision_for_mode(name, mode))
     }
 
+    /// Evaluate permission for a single tool name, optional shell command, and tags.
     pub fn check_tool(
         &self,
         name: &str,
@@ -663,6 +674,7 @@ impl ToolPermissionPolicy {
     }
 }
 
+/// Combine two permission modes, returning the more restrictive mode (`Deny > Ask > Auto > Allow`).
 pub fn combine_permission_modes(left: PermissionMode, right: PermissionMode) -> PermissionMode {
     match (left, right) {
         (PermissionMode::Deny, _) | (_, PermissionMode::Deny) => PermissionMode::Deny,
@@ -733,6 +745,7 @@ pub struct PermissionPolicy {
 }
 
 impl PermissionPolicy {
+    /// Create a path permission policy with explicit workspace read and write defaults.
     pub fn new(workspace_read: PermissionMode, workspace_write: PermissionMode) -> Self {
         Self {
             workspace_read_default: workspace_read,
@@ -744,6 +757,7 @@ impl PermissionPolicy {
         }
     }
 
+    /// Create a path permission policy that allows all reads and writes by default.
     pub fn allow_all() -> Self {
         Self::new(PermissionMode::Allow, PermissionMode::Allow)
     }
@@ -766,6 +780,7 @@ impl PermissionPolicy {
             .collect();
     }
 
+    /// Append a path pattern rule evaluated in last-matching-rule-wins order.
     pub fn add_path_pattern_rule(
         &mut self,
         selector: AccessSelector,
@@ -777,6 +792,7 @@ impl PermissionPolicy {
         Ok(())
     }
 
+    /// Evaluate read or write access for `target_path` relative to `workspace_root`.
     pub fn check_access(
         &self,
         access: AccessKind,
@@ -875,6 +891,7 @@ pub struct PermissionRule {
 }
 
 impl PermissionRule {
+    /// Compile a path pattern rule (supporting `<workspace>`, `<cwd>`, `<state>`, `<home>`, and `<tmp>` aliases).
     pub fn path_pattern(
         selector: AccessSelector,
         mode: PermissionMode,

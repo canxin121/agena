@@ -17,6 +17,7 @@ impl<S, E> RuntimeControlState<S, E>
 where
     E: Send + Sync + 'static,
 {
+    /// Creates a new runtime control state initialized with `initial_snapshot` and an optional tracing reload handle.
     pub fn new(
         initial_snapshot: Arc<S>,
         tracing_reload_handle: Option<crate::TracingFilterReloadHandle>,
@@ -30,26 +31,32 @@ where
         }
     }
 
+    /// Returns the currently active immutable runtime snapshot.
     pub fn current_snapshot(&self) -> Arc<S> {
         self.snapshot_store.current()
     }
 
+    /// Atomically replaces the active runtime snapshot and returns the previous one.
     pub fn swap_snapshot(&self, next: Arc<S>) -> Arc<S> {
         self.snapshot_store.swap(next)
     }
 
+    /// Returns the mutex gate that serializes runtime reload operations.
     pub fn reload_gate(&self) -> &ReloadGate {
         &self.reload_gate
     }
 
+    /// Returns the registry tracking active and recent runtime background tasks.
     pub fn background_tasks(&self) -> &RuntimeBackgroundTaskRegistry<E> {
         &self.background_tasks
     }
 
+    /// Returns a reference to the shared worker-lifecycle shutdown controller.
     pub fn task_control(&self) -> &TaskControl {
         &self.task_control
     }
 
+    /// Returns a cloned `Arc` handle to the shared worker-lifecycle shutdown controller.
     pub fn task_control_handle(&self) -> Arc<TaskControl> {
         Arc::clone(&self.task_control)
     }

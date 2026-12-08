@@ -171,6 +171,8 @@ pub struct HookRunRecord {
 }
 
 impl HookRunRecord {
+    /// Constructs a new `HookRunRecord` stamped with the current UTC time in
+    /// milliseconds and no continuation message.
     pub fn new(
         hook: impl Into<String>,
         plugin_id: impl Into<String>,
@@ -267,23 +269,29 @@ pub struct LoadedPlugin {
 }
 
 impl LoadedPlugin {
+    /// Returns the plugin's canonical `PluginKey`.
     pub fn key(&self) -> PluginKey {
         PluginKey::new(self.manifest.namespace.clone(), self.manifest.name.clone())
             .expect("loaded plugin manifest key should be valid")
     }
 
+    /// Returns a shared handle to the plugin's active `PluginTransport`.
     pub fn transport(&self) -> Arc<dyn PluginTransport> {
         Arc::clone(&self.transport)
     }
 
+    /// Returns the `PluginEffectScope` owning this plugin instance's resources.
     pub fn effect_scope(&self) -> Arc<PluginEffectScope> {
         Arc::clone(&self.effect_scope)
     }
 
+    /// Returns the resolved `ConfiguredPlugin` entry used to load this instance.
     pub fn configured_plugin(&self) -> &crate::config::ConfiguredPlugin {
         &self.configured_plugin
     }
 
+    /// Computes a summary of the manifest and configured authority granted to
+    /// this plugin instance.
     pub fn authority_summary(&self) -> PluginAuthoritySummary {
         PluginAuthoritySummary {
             trust_level: self.trust_level.clone(),
@@ -305,6 +313,7 @@ impl std::fmt::Debug for LoadedPlugin {
 }
 
 impl LoadedPlugin {
+    /// Constructs a `LoadedPlugin` backed by a fresh `PluginEffectScope`.
     pub fn new(
         kind: &'static str,
         configured_plugin: crate::config::ConfiguredPlugin,
@@ -326,6 +335,7 @@ impl LoadedPlugin {
         )
     }
 
+    /// Constructs a `LoadedPlugin` bound to an existing `effect_scope`.
     pub fn new_with_scope(
         kind: &'static str,
         configured_plugin: crate::config::ConfiguredPlugin,
@@ -353,10 +363,14 @@ impl LoadedPlugin {
         }
     }
 
+    /// Returns a shallow clone of this plugin entry bound to a successor
+    /// `effect_scope` while retaining the existing transport.
     pub fn rebind_effect_scope(&self, effect_scope: Arc<PluginEffectScope>) -> Self {
         self.rebind_transport(effect_scope, Arc::clone(&self.transport))
     }
 
+    /// Returns a shallow clone of this plugin entry bound to a new
+    /// `effect_scope` and `transport` (used for snapshot-preserving reloads).
     pub fn rebind_transport(
         &self,
         effect_scope: Arc<PluginEffectScope>,
@@ -373,10 +387,13 @@ impl LoadedPlugin {
         )
     }
 
+    /// Returns `true` if this plugin's manifest subscribes to `sub`.
     pub fn subscribes(&self, sub: HookSubscription) -> bool {
         self.manifest.hooks.contains(sub)
     }
 
+    /// Looks up `tool_name` in this plugin's manifest and returns the matching
+    /// local tool name if present.
     pub fn manifest_tool_name(&self, tool_name: &str) -> Option<String> {
         self.manifest
             .tools
@@ -390,56 +407,84 @@ pub use agena_plugin_sdk::inspection::{
     PluginServiceImportInspect, PluginServiceInspect,
 };
 
+/// Relationship classification for an edge in `PluginArchitectureCatalog`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginDependencyKind {
+    /// Explicit `activation.requires` or `activation.after` dependency.
     Explicit,
+    /// Mandatory service import bound to the provider plugin.
     RequiredService,
+    /// Optional service import bound to the provider plugin.
     OptionalService,
 }
 
+/// Directed dependency edge between a consumer plugin and a provider plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginDependencyEdge {
+    /// Plugin declaring the dependency or service import.
     pub consumer_id: PluginKey,
+    /// Target plugin supplying the dependency or exported service.
     pub provider_id: PluginKey,
+    /// Classification of the dependency relationship.
     pub kind: PluginDependencyKind,
+    /// Bound service identifier when `kind` is a service dependency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_id: Option<String>,
+    /// Bound service API version when `kind` is a service dependency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_version: Option<u32>,
 }
 
+/// Per-plugin summary node included in `PluginArchitectureCatalog`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginArchitectureNode {
+    /// Canonical plugin identifier.
     pub plugin_id: PluginKey,
+    /// Whether the plugin is enabled in configuration.
     pub enabled: bool,
+    /// Current runtime status of the plugin.
     pub status: crate::status::PluginStatus,
+    /// Computed activation epoch fingerprint when the plugin is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_epoch: Option<String>,
+    /// Activation diagnostic explaining why the plugin was blocked, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<PluginActivationDiagnostic>,
+    /// Services exported by this plugin's manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_exports: Vec<PluginServiceExport>,
+    /// Services imported by this plugin's manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_imports: Vec<PluginServiceImport>,
 }
 
+/// Effect-scope entry attributed to a plugin in `PluginArchitectureCatalog`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginArchitectureEffect {
+    /// Owning plugin identifier.
     pub plugin_id: PluginKey,
+    /// Descriptor of the registered effect.
     #[serde(flatten)]
     pub effect: crate::effect_scope::PluginEffectDescriptor,
 }
 
+/// Snapshot of one event/hook pipeline and its ordered handlers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginArchitecturePipeline {
+    /// Event name and dispatch mode definition for the pipeline.
     pub definition: crate::event_pipeline::PluginEventDefinition,
+    /// Failure policy governing handler errors, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_policy: Option<crate::event_pipeline::PluginPipelineFailurePolicy>,
+    /// Ordered descriptors of handlers currently registered in the pipeline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handlers: Vec<crate::event_pipeline::PluginPipelineHandlerDescriptor>,
 }
 
+/// Complete architectural snapshot of the active `PluginHost`: profiles,
+/// reload decisions, plugin nodes, dependency edges, effects, pipelines, and
+/// scoped tool/command registrations.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginArchitectureCatalog {
     #[serde(default)]
@@ -522,26 +567,32 @@ impl CommandDispatch {
         }
     }
 
+    /// Return the canonical [`PluginKey`] of the plugin handling this command.
     pub fn plugin_id(&self) -> &PluginKey {
         &self.plugin_id
     }
 
+    /// Return the command identifier being dispatched.
     pub fn command_id(&self) -> &str {
         self.command_id.as_str()
     }
 
+    /// Return the current JSON input payload for the command.
     pub fn input(&self) -> &serde_json::Value {
         &self.input.input
     }
 
+    /// Replace the JSON input payload for downstream middleware and the command handler.
     pub fn set_input(&mut self, value: serde_json::Value) {
         self.input.input = value;
     }
 
+    /// Return the originating session id, if the command was invoked in a session context.
     pub fn session_id(&self) -> Option<i64> {
         self.input.session_id
     }
 
+    /// Return the workspace root path associated with this invocation, if present.
     pub fn workspace_root(&self) -> Option<&str> {
         self.input.workspace_root.as_deref()
     }
@@ -557,16 +608,22 @@ pub use agena_plugin_sdk::inspection::{HostDisplayContribution, PluginToolInvoke
 /// output; once the stream closes (sender dropped), inspect `end` for the
 /// final aggregated result.
 pub struct ToolInvokeStream {
+    /// Unique identifier correlating stream chunks and terminal events.
     pub stream_id: String,
+    /// Receiver yielding incremental tool output chunks.
     pub chunks: tokio::sync::mpsc::Receiver<ToolStreamChunk>,
+    /// Oneshot receiver delivering the terminal stream summary or error.
     pub end: tokio::sync::oneshot::Receiver<Result<ToolStreamEnd, PluginError>>,
 }
 
 /// One transport or effect-disposal failure observed during shutdown.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginShutdownFailure {
+    /// Canonical id of the plugin that experienced a shutdown failure.
     pub plugin_id: String,
+    /// Shutdown stage where the failure occurred (e.g. `"transport"`, `"effects"`).
     pub stage: String,
+    /// Diagnostic error message describing the failure.
     pub message: String,
 }
 
@@ -577,10 +634,14 @@ pub struct PluginShutdownReport {
 }
 
 impl PluginShutdownReport {
+    /// Returns `true` when every transport and generation-owned effect closed
+    /// without error.
     pub fn is_success(&self) -> bool {
         self.failures.is_empty()
     }
 
+    /// Converts the report into `Ok(())` when `is_success()` is `true`, or
+    /// `Err(self)` carrying all recorded shutdown failures.
     pub fn into_result(self) -> Result<(), Self> {
         if self.is_success() { Ok(()) } else { Err(self) }
     }
@@ -876,6 +937,8 @@ pub struct StaticPluginRegistration {
 }
 
 impl StaticPluginRegistration {
+    /// Creates a static registration for an in-process `Plugin` implementation
+    /// without a manifest transform.
     pub fn new<P: crate::sdk::Plugin>(key: PluginKey, plugin: P) -> Self {
         let inproc = InProcessTransport::new(plugin);
         Self {
@@ -908,19 +971,27 @@ pub use agena_plugin_sdk::inspection::HostNotification;
 
 /// Configuration for building a plugin host.
 pub struct PluginHostBuildConfig {
+    /// Built-in or statically linked plugins available for `PluginPackage::Static` entries.
     pub static_plugins: Vec<StaticPluginRegistration>,
+    /// Effective `PluginsConfig` (including host settings and `plugins.list`).
     pub config: PluginsConfig,
+    /// Active workspace root passed to plugin initialization and relative package resolution.
     pub workspace_root: PathBuf,
+    /// Host Agena version string exposed in `InitContext`.
     pub agena_version: String,
+    /// Optional HTTP callback base URL advertised to out-of-process HTTP plugins.
     pub callback_base_url: Option<String>,
+    /// Optional `HostClient` implementation backing plugin→host callbacks (defaults to `NoopHostClient`).
     pub host_client: Option<Arc<dyn HostClient>>,
     /// Optional previous host: for any configured plugin whose config is byte-identical
     /// to the previous run, the old transport is reused (hot-reload).
     pub previous: Option<Arc<PluginHost>>,
+    /// Snapshot of previously configured plugins keyed by canonical plugin ID for reload diffing.
     pub previous_plugins: HashMap<String, ConfiguredPlugin>,
 }
 
 impl PluginHostBuildConfig {
+    /// Extracts the `previous_plugins` map from an earlier `PluginsConfig`.
     pub fn previous_plugins(previous_config: &PluginsConfig) -> HashMap<String, ConfiguredPlugin> {
         previous_config
             .list

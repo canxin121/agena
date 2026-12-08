@@ -67,6 +67,7 @@ async fn dispatch_transport_with_timeout(
 
 /// Static plugin registration entry.
 pub struct StaticRegistration {
+    /// Factory closure producing the in-process transport for this static plugin.
     pub builder: Box<dyn FnOnce() -> Arc<dyn PluginTransport> + Send + Sync>,
 }
 
@@ -75,30 +76,42 @@ pub struct StaticRegistration {
 /// host resolve the complete dependency/service graph without exposing a
 /// partially initialized plugin universe.
 pub struct PreparedPlugin {
+    /// Transport kind label (e.g. `"static"`, `"stdio"`, `"http"`, `"cdylib"`, `"wasm"`).
     pub kind: &'static str,
+    /// Resolved configuration entry for this plugin.
     pub configured_plugin: ConfiguredPlugin,
+    /// Validated manifest fetched from `meta/manifest`.
     pub manifest: PluginManifest,
+    /// Quiescent-wrapped transport bound to the host handle.
     pub transport: Arc<dyn PluginTransport>,
+    /// Effect scope tracking host resources allocated by this plugin instance.
     pub effect_scope: Arc<crate::effect_scope::PluginEffectScope>,
+    /// Trust classification derived from package verification (`static`, `verified`, `checksummed`, `remote`, or `unverified`).
     pub trust_level: String,
+    /// Human-readable provenance annotations recorded during preparation.
     pub provenance: Vec<String>,
 }
 
 impl PreparedPlugin {
+    /// Return the canonical [`PluginKey`] from the prefetched manifest.
     pub fn key(&self) -> PluginKey {
         PluginKey::new(self.manifest.namespace.clone(), self.manifest.name.clone())
             .expect("prepared plugin manifest key should be valid")
     }
 
+    /// Clone the underlying [`PluginTransport`] handle.
     pub fn transport(&self) -> Arc<dyn PluginTransport> {
         Arc::clone(&self.transport)
     }
 
+    /// Clone the [`crate::effect_scope::PluginEffectScope`] bound to this instance.
     pub fn effect_scope(&self) -> Arc<crate::effect_scope::PluginEffectScope> {
         Arc::clone(&self.effect_scope)
     }
 }
 
+/// Construct a plugin's transport, bind it to `host_handle`, fetch and validate
+/// `meta/manifest`, and validate configured settings without invoking `meta/init`.
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_entry(
     plugin_id: &str,
@@ -335,6 +348,8 @@ async fn prepare_transport(
     })
 }
 
+/// Run `meta/init` and load declared web assets for a [`PreparedPlugin`],
+/// returning an active [`LoadedPlugin`].
 pub async fn activate_entry(
     prepared: PreparedPlugin,
     host_handle: &Arc<HostHandle>,
@@ -377,6 +392,8 @@ pub async fn activate_entry(
     Ok(plugin)
 }
 
+/// Prepare and immediately activate a single configured plugin entry, closing
+/// the transport cleanly if activation fails.
 #[allow(clippy::too_many_arguments)]
 pub async fn load_entry(
     plugin_id: &str,
@@ -705,6 +722,8 @@ async fn validate_manifest_settings(
     })
 }
 
+/// Gracefully shut down `transport` within the shutdown timeout, falling back
+/// to forced `close()` cleanup if graceful shutdown fails or times out.
 pub async fn shutdown_transport(transport: Arc<dyn PluginTransport>) -> Result<(), TransportError> {
     let primary = match tokio::time::timeout(
         TRANSPORT_SHUTDOWN_TIMEOUT.saturating_mul(2),

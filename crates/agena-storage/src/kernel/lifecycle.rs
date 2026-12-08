@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
 };
 
+/// Durable session configuration persisted alongside session metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionConfiguration {
@@ -75,6 +76,7 @@ pub struct SessionConfiguration {
     pub agent: Option<SessionAgentConfiguration>,
 }
 
+/// Continuation handle saved after a settled external-agent attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentResume {
@@ -88,6 +90,7 @@ pub struct ExternalAgentResume {
     pub message: EntryId,
 }
 
+/// In-flight external-agent turn tracking prompt delivery state before settlement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentPendingTurn {
@@ -97,6 +100,7 @@ pub struct ExternalAgentPendingTurn {
     pub delivery: ExternalAgentPromptDelivery,
 }
 
+/// Delivery state of a prompt sent to an attached external agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalAgentPromptDelivery {
@@ -106,14 +110,17 @@ pub enum ExternalAgentPromptDelivery {
     Accepted,
 }
 
+/// Maximum number of concurrent live external-agent input presence tokens per session.
 pub const MAX_EXTERNAL_AGENT_INPUTS: usize = 8;
 
+/// Active external-agent input presence tokens scoped to a single `KernelEpoch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentInputPresence {
     pub epoch: agena_domain::KernelEpoch,
     pub ids: Vec<RequestId>,
 }
 
+/// Scope metadata published alongside a live external-agent input token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentInputScope {
     pub agent: agena_domain::ExternalAgent,
@@ -136,6 +143,7 @@ impl SessionConfiguration {
     }
 }
 
+/// Durable binding between an Agena session and an external agent's native conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentLink {
@@ -150,6 +158,7 @@ pub struct ExternalAgentLink {
     pub resume_at: Option<ExternalAgentHistoryAnchor>,
 }
 
+/// Exact transcript tail entry anchoring an imported or forked external-agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentHistoryAnchor {
@@ -170,6 +179,7 @@ pub struct ExternalAgentRoundContinuity {
     pub pending_signature: [u8; 32],
 }
 
+/// Single reconstructed turn imported from an external agent's native history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentHistoryTurn {
@@ -182,6 +192,7 @@ pub struct ExternalAgentHistoryTurn {
     pub response: Vec<ExternalAgentHistoryPart>,
 }
 
+/// Native message and cursor capabilities imported for one external-agent turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentNativeCursor {
@@ -244,6 +255,7 @@ impl ExternalAgentHistoryTurn {
     }
 }
 
+/// Structured part (text, notice, or tool call) inside an imported external-agent turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalAgentHistoryPart {
@@ -263,9 +275,12 @@ pub enum ExternalAgentHistoryPart {
     },
 }
 
+/// Maximum metadata JSON size (16 MiB) accepted when importing external-agent history.
 pub const MAX_EXTERNAL_AGENT_HISTORY_METADATA_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum total media bytes (8 MiB) accepted when importing external-agent history.
 pub const MAX_EXTERNAL_AGENT_HISTORY_MEDIA_BYTES: usize = 8 * 1024 * 1024;
 
+/// Verified binary attachment bundled with an imported external-agent turn.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentHistoryBlob {
@@ -285,6 +300,7 @@ impl std::fmt::Debug for ExternalAgentHistoryBlob {
     }
 }
 
+/// Input payload for importing an external agent's native conversation into a new session.
 #[derive(Clone)]
 pub struct ExternalAgentImport {
     pub workspace_id: i64,
@@ -296,6 +312,7 @@ pub struct ExternalAgentImport {
     pub replace_view: Option<SessionId>,
 }
 
+/// Guarded metadata for forking an external-agent conversation onto a new native ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentFork {
@@ -308,6 +325,7 @@ pub struct ExternalAgentFork {
     pub title: Option<String>,
 }
 
+/// Guarded metadata for rewinding an external-agent conversation before a native cursor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentRewind {
     pub expected_membership: MembershipGeneration,
@@ -419,6 +437,7 @@ impl ExternalAgentState {
     }
 }
 
+/// Plan published by an external agent, either as structured items or Markdown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExternalAgentPlan {
@@ -430,6 +449,7 @@ pub enum ExternalAgentPlan {
     },
 }
 
+/// Single step inside a structured `ExternalAgentPlan::Items`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentPlanEntry {
     pub content: String,
@@ -438,6 +458,7 @@ pub struct ExternalAgentPlanEntry {
     pub priority: Option<String>,
 }
 
+/// Execution status of an `ExternalAgentPlanEntry`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentPlanStatus {
@@ -446,12 +467,14 @@ pub enum ExternalAgentPlanStatus {
     Completed,
 }
 
+/// Context-window utilization reported by an external agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentContextUsage {
     pub used_tokens: u64,
     pub window_tokens: u32,
 }
 
+/// Provenance of a session's current title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTitleSource {
@@ -461,6 +484,7 @@ pub enum SessionTitleSource {
     Manual,
 }
 
+/// Automatic-naming bookkeeping persisted in `SessionConfiguration`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionTitleState {
@@ -490,6 +514,7 @@ pub struct AutomaticTitleUpdate {
     pub last_user_revision: EntryRevision,
     pub title: Option<String>,
 }
+/// Subagent identity, lifecycle status, limits, and assignment stored on a child session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionAgentConfiguration {
     /// Verified parent input that launched this exact agent run.
@@ -507,6 +532,7 @@ pub struct SessionAgentConfiguration {
     )]
     pub assignment: agena_domain::AgentAssignment,
 }
+/// Resource ceilings (timeout, tokens, cost) enforced on a subagent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AgentExecutionLimits {
@@ -514,6 +540,7 @@ pub struct AgentExecutionLimits {
     pub max_tokens: Option<u64>,
     pub max_cost_microusd: Option<u64>,
 }
+/// Partial update applied atomically to a session's `SessionConfiguration`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionConfigurationChange {
@@ -671,6 +698,7 @@ impl DetachGlobalGuard {
         }
     }
 }
+/// Counts of sessions and reminders updated when detaching a session tree from a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetachGlobalResult {
     pub root: SessionId,
@@ -678,11 +706,13 @@ pub struct DetachGlobalResult {
     pub changed_sessions: u64,
     pub changed_reminders: u64,
 }
+/// New or truncated session metadata paired with the restored composer document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RewindResult {
     pub session: SessionMetadata,
     pub document: ComposerDocument,
 }
+/// Prompt-window compaction checkpoint and policy failure counters for a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptWindowStatus {
     pub generation: u64,
@@ -695,6 +725,7 @@ pub struct PromptWindowStatus {
     pub last_before_tokens: Option<u64>,
     pub last_after_tokens: Option<u64>,
 }
+/// Outcome of a compaction attempt recorded against a session's compaction policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum CompactionPolicyOutcome {
@@ -707,6 +738,7 @@ pub enum CompactionPolicyOutcome {
     NativeUnavailable,
     Unchanged,
 }
+/// Controls whether `query_summaries` returns a page, a total count, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SummarySelection {
     #[default]
@@ -715,6 +747,7 @@ pub enum SummarySelection {
     Total,
 }
 
+/// Filter, pagination, and projection criteria for `KernelReader::query_summaries`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SummaryQuery {
     pub workspace_id: Option<i64>,
@@ -762,6 +795,7 @@ pub struct SessionActivitySummary {
     pub latest_terminal_failed: bool,
 }
 
+/// Per-workspace aggregate session counts (total, roots, pinned, running, attention).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct WorkspaceStatistics {
     pub total: u64,
@@ -770,6 +804,7 @@ pub struct WorkspaceStatistics {
     pub running: u64,
     pub attention: u64,
 }
+/// Durable asynchronous delivery record routed to a session or execution mailbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveryView {
     pub id: agena_domain::CommandId,
@@ -790,6 +825,7 @@ pub struct StopConditions {
     pub pending_once_delivery_keys: Vec<String>,
 }
 
+/// Decision returned by `AttemptHandle::prepare_stop` when evaluating stop conditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StopDecision {
     /// Business input must reach a real provider round before stopping.

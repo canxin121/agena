@@ -10,10 +10,12 @@ use uuid::Uuid;
 use crate::{AppState, error::ServerError};
 
 #[derive(Deserialize)]
+/// JSON request body for pausing or resuming a session schedule.
 pub struct SchedulePauseRequest {
     paused: bool,
 }
 
+/// HTTP handler listing scheduled jobs bound to a session.
 pub async fn list_session_schedules(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -34,6 +36,7 @@ pub async fn list_session_schedules(
     .await
 }
 
+/// HTTP handler pausing or resuming a session schedule.
 pub async fn set_session_schedule_paused(
     State(state): State<AppState>,
     Path((session_id, schedule_id)): Path<(i64, Uuid)>,
@@ -47,6 +50,7 @@ pub async fn set_session_schedule_paused(
     ))
 }
 
+/// HTTP handler deleting a session schedule.
 pub async fn delete_session_schedule(
     State(state): State<AppState>,
     Path((session_id, schedule_id)): Path<(i64, Uuid)>,

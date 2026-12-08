@@ -20,6 +20,7 @@ impl PeriodicControl for TaskControl {
     }
 }
 
+/// Runs an asynchronous `tick` callback on each `interval` until `control` signals shutdown.
 pub async fn run_periodic<C, I, F, Fut>(control: Arc<C>, mut interval: I, mut tick: F)
 where
     C: PeriodicControl + ?Sized,

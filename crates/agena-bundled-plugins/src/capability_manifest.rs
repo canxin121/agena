@@ -27,54 +27,83 @@ const EFFECT_TAGS: &[&str] = &[
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 /// Counts of bundled plugin capabilities.
 pub struct CapabilityCounts {
+    /// Total number of bundled plugins compiled into the catalog.
     pub plugins: usize,
+    /// Total number of execution tools declared across all bundled plugins.
     pub tools: usize,
+    /// Total number of slash commands declared across all bundled plugins.
     pub bundled_commands: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 /// Manifest of bundled plugin capabilities.
 pub struct BundledCapabilityManifest {
+    /// Schema version of the serialized capability manifest format.
     pub schema_version: u32,
+    /// Static snapshot date stamp associated with the manifest schema.
     pub snapshot_date: &'static str,
+    /// Aggregate counts of plugins, tools, and commands.
     pub counts: CapabilityCounts,
+    /// Sorted list of all bundled plugins and their declared capabilities.
     pub plugins: Vec<BundledPluginCapability>,
+    /// Sorted list of all slash commands exposed by bundled plugins.
     pub commands: Vec<BundledCommandCapability>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 /// Capability of a bundled plugin.
 pub struct BundledPluginCapability {
+    /// Canonical plugin identifier (for example, `agena.fs`).
     pub id: String,
+    /// Semver version string from the plugin manifest.
     pub version: String,
+    /// Optional short human-readable summary of the plugin.
     pub summary: Option<String>,
+    /// Always `true` for plugins compiled into the bundled catalog.
     pub bundled: bool,
+    /// Optional runtime condition required to register this plugin (for example, `runtime:mcp-manager`).
     pub conditional: Option<String>,
+    /// Lifecycle hook event names subscribed to by the plugin.
     pub hooks: Vec<String>,
+    /// Sorted list of execution tools declared by the plugin.
     pub tools: Vec<BundledToolCapability>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 /// Tool capability of a bundled plugin.
 pub struct BundledToolCapability {
+    /// Canonical tool identifier in `<namespace>.<plugin>.<tool>` form.
     pub canonical_name: String,
+    /// Optional short human-readable summary of the tool.
     pub summary: Option<String>,
+    /// Effective discovery and effect tags declared on the tool.
     pub tags: Vec<String>,
+    /// Subset of `tags` recognized as side-effect categories for audit and UI display.
     pub effects: Vec<String>,
+    /// Hex-encoded SHA-256 digest of the serialized input JSON Schema.
     pub input_schema_sha256: String,
+    /// Hex-encoded SHA-256 digest of the serialized output JSON Schema.
     pub output_schema_sha256: String,
+    /// Stable identity fingerprint derived from the tool definition.
     pub definition_identity: String,
+    /// Always `true` for tools compiled into the bundled catalog.
     pub bundled: bool,
+    /// Optional runtime condition inherited from the owning plugin.
     pub conditional: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 /// Command capability of a bundled plugin.
 pub struct BundledCommandCapability {
+    /// Primary slash command identifier without a leading slash.
     pub name: String,
+    /// Human-readable description or fallback title for the command.
     pub description: String,
+    /// Alternative slash spellings that invoke the same command.
     pub aliases: Vec<String>,
+    /// Hex-encoded SHA-256 digest of the serialized command definition.
     pub content_sha256: String,
+    /// Always `true` for commands compiled into the bundled catalog.
     pub bundled: bool,
 }
 

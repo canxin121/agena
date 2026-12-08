@@ -53,6 +53,7 @@ pub(crate) fn align_output_token_overrides(
     }
 }
 
+/// Computes the effective output token budget for a session turn given model capability limits.
 pub fn session_output_token_budget(
     context_window_tokens: Option<u32>,
     model_max_output_tokens: Option<u32>,

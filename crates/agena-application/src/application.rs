@@ -323,6 +323,7 @@ impl Application {
         Ok(application)
     }
 
+    /// Returns the ACP-scoped application view when ACP support is enabled.
     pub fn acp_application(&self) -> Result<&Self, ApplicationError> {
         if self.service.is_acp_scope() {
             return Ok(self);
@@ -332,6 +333,7 @@ impl Application {
             .ok_or_else(|| ApplicationError::internal("ACP sessions are unavailable"))
     }
 
+    /// Returns the assistant domain service handle when configured.
     pub fn assistant_service(
         &self,
     ) -> Result<&Arc<dyn agena_assistant::AssistantService>, ApplicationError> {
@@ -340,10 +342,12 @@ impl Application {
         })
     }
 
+    /// Returns the immutable runtime identity record for this server instance.
     pub fn server_identity(&self) -> &agena_api::resource::ServerIdentityResource {
         &self.server_identity
     }
 
+    /// Returns the unique instance identifier for this running application.
     pub fn instance_id(&self) -> &str {
         &self.instance_id
     }
@@ -367,12 +371,14 @@ impl Application {
             .find(|descriptor| &descriptor.id == method_id)
     }
 
+    /// Lists authentication methods supported by configured model providers.
     pub fn list_provider_auth_methods(&self) -> ProviderAuthMethodsResponse {
         ProviderAuthMethodsResponse {
             methods: self.provider_auth.list_auth_methods(),
         }
     }
 
+    /// Lists stored provider authentication credentials.
     pub async fn list_provider_auth_credentials(
         &self,
     ) -> Result<ProviderAuthCredentialsResponse, ApplicationError> {
@@ -391,6 +397,7 @@ impl Application {
         })
     }
 
+    /// Fetches redacted metadata for a single provider authentication credential.
     pub async fn get_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -405,6 +412,7 @@ impl Application {
             .ok_or_else(|| ApplicationError::not_found(CREDENTIAL_NOT_FOUND))
     }
 
+    /// Deletes a stored provider authentication credential.
     pub async fn delete_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -420,6 +428,7 @@ impl Application {
             })
     }
 
+    /// Refreshes a renewable provider authentication credential.
     pub async fn refresh_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -443,6 +452,7 @@ impl Application {
         Ok(provider_auth_credential_resource(credential))
     }
 
+    /// Starts an interactive authentication flow for a model provider.
     pub async fn start_provider_auth_flow(
         &self,
         req: ProviderAuthFlowStartRequest,
@@ -495,6 +505,7 @@ impl Application {
         }
     }
 
+    /// Advances an active provider authentication flow with user input or callback data.
     pub async fn continue_provider_auth_flow(
         &self,
         flow_id: &str,
@@ -546,6 +557,7 @@ impl Application {
         Ok(provider_auth_flow_response(result))
     }
 
+    /// Cancels an active provider authentication flow by `flow_id`.
     pub async fn cancel_provider_auth_flow(&self, flow_id: &str) -> Result<bool, ApplicationError> {
         let cancelled = self.provider_auth.cancel_auth_flow(flow_id).await;
         if cancelled {
@@ -583,6 +595,7 @@ impl Application {
         Ok(response)
     }
 
+    /// Lists catalog models along with their origin metadata.
     pub fn list_model_catalog_with_origin(
         &self,
         query: &str,
@@ -705,6 +718,7 @@ impl Application {
         &self.runtime_config_settings
     }
 
+    /// Returns the underlying `RuntimeControlService` handle.
     pub fn runtime_control(&self) -> &Arc<dyn agena_runtime::RuntimeControlService> {
         &self.runtime_control
     }
@@ -964,6 +978,7 @@ impl Application {
         })
     }
 
+    /// Asynchronously reads the active JSON configuration sources across layers.
     pub async fn config_json_sources_async(&self) -> Result<ConfigJsonSources, ApplicationError> {
         self.run_blocking(Self::config_json_sources).await?
     }
@@ -1001,6 +1016,7 @@ impl Application {
             .map_err(|error| ApplicationError::bad_request_error(&error))
     }
 
+    /// Returns the inner `ApplicationService` facade.
     pub fn service(&self) -> &ApplicationService {
         &self.service
     }
@@ -1061,6 +1077,7 @@ impl Application {
         }
     }
 
+    /// Returns the root path of the application's primary workspace.
     pub fn workspace_root(&self) -> &std::path::Path {
         self.workspace_root.as_path()
     }
@@ -1075,6 +1092,7 @@ impl Application {
         })
     }
 
+    /// Returns the session execution service bundle used by session run handlers.
     pub fn session_execution_services(
         &self,
     ) -> Result<ApplicationSessionServices, ApplicationError> {
@@ -1460,6 +1478,7 @@ fn model_catalog_search_text(model: &CatalogModelResource) -> String {
     .to_lowercase()
 }
 
+/// Converts a domain model-catalog source kind into its API resource representation.
 pub fn model_catalog_source_kind_from_domain(
     value: agena_provider::ModelCatalogSnapshotSourceKind,
 ) -> agena_api::resource::ModelCatalogSourceKind {

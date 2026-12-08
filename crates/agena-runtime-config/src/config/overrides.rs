@@ -6,6 +6,7 @@ use crate::ConfigOverride;
 use crate::config_override::ProviderProtocolPath;
 use agena_provider::AuthMethodId;
 
+/// Applies a single parsed CLI `--set` override to a mutable `RawConfig`.
 pub fn apply_config_override(override_value: &ConfigOverride, config: &mut RawConfig) {
     match override_value {
         ConfigOverride::TracingFilter(filter) => {

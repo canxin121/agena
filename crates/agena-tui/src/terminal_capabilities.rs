@@ -29,6 +29,7 @@ impl Support {
         }
     }
 
+    /// Returns the i18n message key for this capability support status.
     pub const fn localization_key(self) -> &'static str {
         match self {
             Self::Supported => "terminal-diagnostics-status-confirmed",
@@ -52,6 +53,7 @@ pub enum CapabilitySource {
 }
 
 impl CapabilitySource {
+    /// Returns the i18n message key for this capability evidence source.
     pub const fn localization_key(self) -> &'static str {
         match self {
             Self::UserOverride => "terminal-diagnostics-source-user",
@@ -93,6 +95,7 @@ pub enum ProviderReadiness {
 }
 
 impl CapabilityEvidence {
+    /// Creates `CapabilityEvidence` indicating confirmed support from `source`.
     pub const fn supported(source: CapabilitySource) -> Self {
         Self {
             support: Support::Supported,
@@ -102,6 +105,7 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Creates `CapabilityEvidence` indicating profiled support from `source`.
     pub const fn profiled(source: CapabilitySource) -> Self {
         Self {
             support: Support::Profiled,
@@ -111,6 +115,7 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Creates `CapabilityEvidence` indicating user-forced support from `source`.
     pub const fn forced(source: CapabilitySource) -> Self {
         Self {
             support: Support::Forced,
@@ -120,6 +125,7 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Creates `CapabilityEvidence` indicating confirmed lack of support from `source`.
     pub const fn unsupported(source: CapabilitySource) -> Self {
         Self {
             support: Support::Unsupported,
@@ -129,6 +135,7 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Creates `CapabilityEvidence` indicating unknown support status from `source`.
     pub const fn unknown(source: CapabilitySource) -> Self {
         Self {
             support: Support::Unknown,
@@ -138,6 +145,7 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Attaches provider readiness state to this capability evidence.
     pub const fn with_provider(self, ready: bool) -> Self {
         Self {
             provider: if ready {
@@ -149,10 +157,12 @@ impl CapabilityEvidence {
         }
     }
 
+    /// Attaches transport path metadata to this capability evidence.
     pub const fn with_path(self, path: CapabilityPath) -> Self {
         Self { path, ..self }
     }
 
+    /// Returns `true` if the capability is usable end-to-end given provider and path status.
     pub const fn is_operational(self) -> bool {
         !matches!(self.provider, ProviderReadiness::Missing)
             && matches!(
@@ -204,6 +214,7 @@ impl CapabilityEvidence {
     }
 }
 
+/// Alias for `CapabilityEvidence` representing a single terminal capability assessment.
 pub type Capability = CapabilityEvidence;
 
 #[derive(Debug, Clone)]

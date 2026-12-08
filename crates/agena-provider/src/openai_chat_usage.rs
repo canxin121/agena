@@ -51,6 +51,7 @@ pub struct ChatInputTokensDetails {
     pub cache_write_details: Option<crate::CacheWriteTokenDetails>,
 }
 
+/// Converts an OpenAI `ChatUsage` payload into a provider-agnostic `CompletionUsage`.
 pub fn chat_usage_to_completion(usage: ChatUsage) -> CompletionUsage {
     let prompt_tokens = usage
         .prompt_tokens

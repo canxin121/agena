@@ -101,15 +101,19 @@ SELECT d.* FROM (
 ) ready CROSS JOIN agena_integration_outbox d ON d.id=ready.id
 ORDER BY ready.created_at_ms,ready.id";
 
+/// SQLite-backed implementation of `IntegrationRepository` for integration
+/// bindings, channel access policies, inbox events, and outbox deliveries.
 pub struct SqliteIntegrationRepository {
     database: Arc<DatabaseConnection>,
     reader: Arc<DatabaseConnection>,
 }
 impl SqliteIntegrationRepository {
+    /// Creates a repository using the same connection pool for reads and writes.
     pub fn new(database: Arc<DatabaseConnection>) -> Self {
         Self::with_reader(database.clone(), database)
     }
 
+    /// Creates a repository with separate writer and `query_only` reader pools.
     pub fn with_reader(database: Arc<DatabaseConnection>, reader: Arc<DatabaseConnection>) -> Self {
         Self { database, reader }
     }

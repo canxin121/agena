@@ -7,7 +7,9 @@ const MAX_BUFFERED_ENVELOPE_BYTES: usize = 1024 * 1024;
 /// One decoded fragment from an incremental prompt-envelope response.
 #[derive(Debug)]
 pub enum PromptToolDecodedItem {
+    /// Plain assistant text outside any decoded tool-call envelope.
     Text(String),
+    /// One or more tool calls decoded from a complete prompt-envelope block.
     Calls(Vec<CompletionToolCall>),
 }
 
@@ -29,6 +31,7 @@ enum DecoderState {
 }
 
 impl PromptToolTextDecoder {
+    /// Creates a new decoder using the given opening and closing envelope delimiter tags.
     pub fn new(call_open: impl Into<String>, call_close: impl Into<String>) -> Self {
         Self {
             state: DecoderState::Text,
@@ -38,6 +41,7 @@ impl PromptToolTextDecoder {
         }
     }
 
+    /// Feeds a text chunk into the decoder and returns any newly completed items.
     pub fn push(&mut self, delta: &str) -> Vec<PromptToolDecodedItem> {
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.push_str(delta);
@@ -46,6 +50,7 @@ impl PromptToolTextDecoder {
         items
     }
 
+    /// Flushes any remaining buffered text at end-of-stream and returns final items.
     pub fn finish(&mut self) -> Vec<PromptToolDecodedItem> {
         let mut buffer = std::mem::take(&mut self.buffer);
         self.drain(&mut buffer, true)

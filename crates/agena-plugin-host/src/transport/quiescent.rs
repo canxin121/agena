@@ -114,6 +114,7 @@ pub struct QuiescentTransport {
 }
 
 impl QuiescentTransport {
+    /// Wrap `inner` in a quiescent lifecycle guard.
     pub fn new(inner: Arc<dyn PluginTransport>) -> Self {
         Self {
             inner,
@@ -121,14 +122,17 @@ impl QuiescentTransport {
         }
     }
 
+    /// Wrap `inner` in a [`QuiescentTransport`] and return it as a trait object.
     pub fn wrap(inner: Arc<dyn PluginTransport>) -> Arc<dyn PluginTransport> {
         Arc::new(Self::new(inner))
     }
 
+    /// Return the number of currently in-flight calls and active streams.
     pub fn active_calls(&self) -> usize {
         self.state.active.load(Ordering::Acquire)
     }
 
+    /// Return `true` while the transport is still admitting new calls.
     pub fn is_accepting(&self) -> bool {
         self.state.accepting.load(Ordering::Acquire)
     }

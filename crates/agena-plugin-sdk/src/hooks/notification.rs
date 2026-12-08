@@ -1,3 +1,5 @@
+//! Notification and user-attention hook payloads.
+
 use serde::{Deserialize, Serialize};
 
 /// A user-attention event shared by terminal and browser delivery adapters.
@@ -12,6 +14,7 @@ pub enum AttentionKind {
 }
 
 impl AttentionKind {
+    /// Returns the snake_case wire representation of this attention kind.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
@@ -22,6 +25,7 @@ impl AttentionKind {
         }
     }
 
+    /// Returns `true` when this notification requires an interactive user response.
     pub fn is_request(self) -> bool {
         matches!(self, Self::Permission | Self::Question)
     }
@@ -40,6 +44,9 @@ pub struct AttentionNotification {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Input of a notification hook.
+///
+/// In ACP sessions, also broadcasts `external_agent_permission` notifications
+/// before blocking on an interactive external agent permission prompt.
 pub struct NotificationInput {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

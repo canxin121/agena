@@ -90,6 +90,7 @@ impl Application {
         agena_skills::merge_mcp_skills(catalog, skills, diagnostics);
     }
 
+    /// Lists the skill catalog available in a workspace.
     pub async fn list_skills(
         &self,
         workspace_id: Option<i64>,
@@ -104,6 +105,7 @@ impl Application {
         Ok(catalog)
     }
 
+    /// Lists the effective skill catalog for a session.
     pub async fn list_skills_for_session(
         &self,
         session_id: i64,
@@ -126,6 +128,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Fetches full metadata and body for a skill by identifier.
     pub async fn get_skill(
         &self,
         workspace_id: Option<i64>,
@@ -153,6 +156,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Creates a new managed skill in workspace or global scope.
     pub async fn create_skill(
         &self,
         workspace_id: Option<i64>,
@@ -165,6 +169,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Updates an existing managed skill's content or metadata.
     pub async fn update_skill(
         &self,
         workspace_id: Option<i64>,
@@ -181,6 +186,7 @@ impl Application {
         .map_err(skill_error)
     }
 
+    /// Deletes a managed skill by identifier.
     pub async fn delete_skill(
         &self,
         workspace_id: Option<i64>,
@@ -199,6 +205,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Enables or disables a skill by identifier.
     pub async fn set_skill_enabled(
         &self,
         workspace_id: Option<i64>,
@@ -215,6 +222,7 @@ impl Application {
         .map_err(skill_error)
     }
 
+    /// Reads a bundled companion resource file from a skill.
     pub async fn get_skill_resource(
         &self,
         workspace_id: Option<i64>,
@@ -250,6 +258,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Lists recorded MCP skill consent decisions.
     pub async fn list_mcp_skill_consents(&self) -> Result<Vec<McpSkillConsent>, ApplicationError> {
         let Some(mcp) = self.runtime_control().mcp_connection_manager() else {
             return Ok(Vec::new());
@@ -259,6 +268,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal(error.user_message()))
     }
 
+    /// Approves a versioned MCP skill consent entry.
     pub async fn approve_mcp_skill_consent(
         &self,
         request: McpSkillConsentRequest,
@@ -290,6 +300,7 @@ impl Application {
             })
     }
 
+    /// Revokes a previously approved MCP skill consent entry.
     pub async fn revoke_mcp_skill_consent(
         &self,
         server: String,
@@ -313,6 +324,7 @@ impl Application {
         })
     }
 
+    /// Creates or updates a bundled companion resource file in a skill.
     pub async fn write_skill_resource(
         &self,
         workspace_id: Option<i64>,
@@ -333,6 +345,7 @@ impl Application {
         .map_err(skill_error)
     }
 
+    /// Deletes a bundled companion resource file from a skill.
     pub async fn delete_skill_resource(
         &self,
         workspace_id: Option<i64>,
@@ -348,6 +361,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Validates a skill definition without persisting it.
     pub async fn validate_skill(
         &self,
         _workspace_id: Option<i64>,
@@ -359,6 +373,7 @@ impl Application {
         .await
     }
 
+    /// Previews skills discovered from an external installation source.
     pub async fn preview_skill_install(
         &self,
         workspace_id: Option<i64>,
@@ -378,6 +393,7 @@ impl Application {
             .map_err(skill_error)
     }
 
+    /// Installs one or more skills from an external source.
     pub async fn install_skills(
         &self,
         workspace_id: Option<i64>,

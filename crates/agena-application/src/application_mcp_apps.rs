@@ -47,6 +47,7 @@ struct AppRequestOptions {
 }
 
 impl Application {
+    /// Returns the runtime `McpAppViews` registry when MCP Apps are enabled.
     pub fn mcp_app_views(&self) -> Result<Arc<agena_runtime::McpAppViews>, ApplicationError> {
         self.session_execution_services()?
             .tool_execution
@@ -54,6 +55,7 @@ impl Application {
             .ok_or_else(unavailable_app)
     }
 
+    /// Opens and authenticates a new MCP App view for a session tool call.
     pub async fn open_mcp_app_view(
         &self,
         binding: McpAppViewBinding,
@@ -85,6 +87,7 @@ impl Application {
         Ok(McpAppViewOpened { view })
     }
 
+    /// Fetches the authenticated HTML document and initial tool payload for an MCP App.
     pub async fn mcp_app_document(
         &self,
         session_id: i64,
@@ -147,6 +150,7 @@ impl Application {
         })
     }
 
+    /// Executes a guest-initiated MCP App request against its bound MCP server.
     pub async fn mcp_app_request(
         &self,
         session_id: i64,
@@ -197,6 +201,7 @@ impl Application {
         .ok_or_else(unavailable_app)
     }
 
+    /// Executes a server-scoped MCP App request (tool call, resource read, sampling, or task control).
     pub async fn mcp_app_server_request(
         &self,
         binding: McpAppViewBinding,
@@ -289,6 +294,7 @@ impl Application {
         }).await.map_err(mcp_app_view_error)?
     }
 
+    /// Awaits a catalog revision change for an authenticated MCP App view.
     pub async fn mcp_app_catalog_change(
         &self,
         session_id: i64,
@@ -566,6 +572,7 @@ impl Application {
     }
 }
 
+/// Maps an `McpAppViewError` from the runtime into a typed `ApplicationError`.
 pub fn mcp_app_view_error(error: agena_runtime::McpAppViewError) -> ApplicationError {
     use agena_runtime::McpAppViewError;
     match error {

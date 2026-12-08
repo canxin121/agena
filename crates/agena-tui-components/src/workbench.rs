@@ -34,6 +34,7 @@ pub struct WorkbenchTextSection<'a> {
 }
 
 impl<'a> WorkbenchTextSection<'a> {
+    /// Creates a `WorkbenchTextSection` with title and body `Text`.
     pub fn new(
         title: Cow<'a, str>,
         body: Text<'a>,
@@ -49,6 +50,7 @@ impl<'a> WorkbenchTextSection<'a> {
         }
     }
 
+    /// Configures whether text inside this workbench section wraps at panel edges.
     pub fn wrap(mut self, wrap: bool) -> Self {
         self.wrap = wrap;
         self
@@ -111,12 +113,14 @@ pub struct ListWorkbenchDialogSpec<'a> {
     pub overlay: Option<WorkbenchOverlayDialogSpec<'a>>,
 }
 
+/// `ListPanelState` specialized with `BoundedListPanelHeight` for list workbenches.
 pub type ListWorkbenchPanelState<'a> = ListPanelState<'a, BoundedListPanelHeight>;
 
 const MIN_TWO_PANE_DETAIL_WIDTH: u16 = 28;
 const MIN_SECTIONED_CONTENT_WIDTH: u16 = 32;
 
 impl<'a> ListWorkbenchDialogSpec<'a> {
+    /// Creates a `ListWorkbenchDialogSpec` with title, footer, list panel, and detail sections.
     pub fn new(
         title: Cow<'a, str>,
         footer: Cow<'a, str>,
@@ -138,32 +142,38 @@ impl<'a> ListWorkbenchDialogSpec<'a> {
         }
     }
 
+    /// Sets an optional header summary string on this list workbench dialog.
     pub fn summary(mut self, summary: Option<Cow<'a, str>>) -> Self {
         self.summary = summary;
         self
     }
 
+    /// Sets the preferred target width of this list workbench dialog.
     pub fn target_width(mut self, target_width: u16) -> Self {
         self.target_width = target_width;
         self
     }
 
+    /// Sets the maximum row height allocated to the dialog footer.
     pub fn footer_max_height(mut self, height: u16) -> Self {
         self.footer_max_height = height.max(1);
         self
     }
 
+    /// Sets a fixed column width for the left list panel.
     pub fn left_panel_width(mut self, left_panel_width: u16) -> Self {
         self.left_panel_width = left_panel_width;
         self
     }
 
+    /// Configures minimum left and right widths for adaptive two-pane splitting.
     pub fn adaptive_panel_widths(mut self, left_min_width: u16, right_min_width: u16) -> Self {
         self.left_min_width = Some(left_min_width);
         self.right_min_width = Some(right_min_width);
         self
     }
 
+    /// Attaches an optional modal overlay dialog to render above the workbench.
     pub fn overlay(mut self, overlay: Option<WorkbenchOverlayDialogSpec<'a>>) -> Self {
         self.overlay = overlay;
         self
@@ -171,6 +181,7 @@ impl<'a> ListWorkbenchDialogSpec<'a> {
 }
 
 impl<'a> WorkbenchOverlayDialogSpec<'a> {
+    /// Creates a `WorkbenchOverlayDialogSpec` backed by a workbench editor dialog.
     pub fn workbench_editor(
         title: Cow<'a, str>,
         prompt: Cow<'a, str>,
@@ -192,6 +203,7 @@ impl<'a> WorkbenchOverlayDialogSpec<'a> {
         }
     }
 
+    /// Creates a `WorkbenchOverlayDialogSpec` backed by a single-line input dialog.
     pub fn line_input(title: Cow<'a, str>, prompt: Cow<'a, str>, input: &'a Editor) -> Self {
         Self {
             dialog: EditorDialogSpec {
@@ -207,6 +219,7 @@ impl<'a> WorkbenchOverlayDialogSpec<'a> {
         }
     }
 
+    /// Creates a `WorkbenchOverlayDialogSpec` from any `WorkbenchOverlaySource`.
     pub fn from_source<TSource>(source: &'a TSource) -> Self
     where
         TSource: WorkbenchOverlaySource + ?Sized,
@@ -214,10 +227,12 @@ impl<'a> WorkbenchOverlayDialogSpec<'a> {
         source.to_workbench_overlay_dialog_spec()
     }
 
+    /// Creates a `WorkbenchOverlayDialogSpec` from an `EditorDialogState`.
     pub fn from_editor_state<TAction>(editor: &'a EditorDialogState<TAction>) -> Self {
         Self::from_source(editor)
     }
 
+    /// Creates a `WorkbenchOverlayDialogSpec` from an `InputDialogState`.
     pub fn from_input_state<TAction>(dialog: &'a InputDialogState<TAction>) -> Self {
         Self::from_source(dialog)
     }
@@ -274,6 +289,7 @@ pub struct SectionedWorkbenchDialogSpec<'a> {
 }
 
 impl<'a> SectionedWorkbenchDialogSpec<'a> {
+    /// Creates a `SectionedWorkbenchDialogSpec` with title, footer, navigation panel, and content.
     pub fn new(
         title: Cow<'a, str>,
         footer: Cow<'a, str>,
@@ -295,6 +311,7 @@ impl<'a> SectionedWorkbenchDialogSpec<'a> {
         }
     }
 
+    /// Sets an optional header summary string on this sectioned workbench dialog.
     pub fn summary(mut self, summary: Option<Cow<'a, str>>) -> Self {
         self.summary = summary;
         self
@@ -308,11 +325,13 @@ impl<'a> SectionedWorkbenchDialogSpec<'a> {
         self
     }
 
+    /// Sets the preferred target width of this sectioned workbench dialog.
     pub fn target_width(mut self, target_width: u16) -> Self {
         self.target_width = target_width;
         self
     }
 
+    /// Sets the column width of the left navigation panel.
     pub fn navigation_width(mut self, nav_panel_width: u16) -> Self {
         self.nav_panel_width = nav_panel_width;
         self
@@ -467,6 +486,7 @@ fn render_two_pane_workbench_dialog(
     }
 }
 
+/// Renders a list-and-detail workbench modal dialog into `area`.
 pub fn render_list_workbench_dialog(
     frame: &mut Frame,
     area: Rect,
@@ -506,6 +526,7 @@ pub fn render_list_workbench_dialog(
     );
 }
 
+/// Renders a sectioned navigation workbench modal dialog into `area`.
 pub fn render_sectioned_workbench_dialog(
     frame: &mut Frame,
     area: Rect,

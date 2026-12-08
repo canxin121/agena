@@ -16,49 +16,74 @@ use serde::{Deserialize, Serialize};
 use crate::effect_scope::{PluginEffectHandle, PluginEffectScope};
 use crate::sdk::PluginKey;
 
+/// Boxed future returned by an event pipeline handler.
 pub type PluginEventFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
+/// Composition mode describing how handlers on an event pipeline combine results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginEventMode {
+    /// Run handlers sequentially, collecting errors without short-circuiting.
     Observe,
+    /// Run handlers concurrently, collecting errors after all complete.
     ParallelObserve,
+    /// Run handlers sequentially until the first returns `Some(value)`.
     Bail,
+    /// Thread a value sequentially through handlers that each transform it.
     Transform,
+    /// Thread a value through handlers that may either transform it or bail early.
     TransformBail,
+    /// Wrap a terminal action in nested middleware handlers.
     Around,
+    /// Run guard handlers sequentially until one denies the action.
     Guard,
 }
 
+/// Metadata describing a named event pipeline exposed by the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEventDefinition {
+    /// Stable event identifier.
     pub id: String,
+    /// Composition semantics used to dispatch handlers.
     pub mode: PluginEventMode,
+    /// Whether events emitted on this pipeline are durably persisted.
     #[serde(default)]
     pub durable: bool,
+    /// Whether handlers can be scoped to a subset of sessions or contexts.
     #[serde(default)]
     pub scoped: bool,
 }
 
+/// Error-handling strategy for transform pipelines when a handler returns `Err`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginPipelineFailurePolicy {
+    /// Stop dispatch immediately and return the handler error.
     Abort,
+    /// Record the failure, restore the pre-handler value, and continue with remaining handlers.
     Continue,
 }
 
+/// Error-handling strategy for [`PluginGuardPipeline`] when a guard handler returns `Err`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginGuardErrorPolicy {
+    /// Fail closed by converting the handler error into a guard denial.
     Deny,
+    /// Record the failure and continue evaluating subsequent guards.
     Ignore,
 }
 
+/// Inspection metadata describing one registered pipeline handler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPipelineHandlerDescriptor {
+    /// Canonical key of the plugin owning the handler.
     pub owner: PluginKey,
+    /// Label identifying the handler within its plugin.
     pub id: String,
+    /// Higher-priority handlers run before lower-priority handlers.
     pub priority: i32,
+    /// Monotonic registration sequence used as a deterministic tie-breaker.
     pub registration: u64,
 }
 
@@ -73,10 +98,14 @@ impl PluginPipelineHandlerDescriptor {
     }
 }
 
+/// Diagnostic record of a single handler failure during pipeline dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPipelineFailure {
+    /// Canonical key of the plugin whose handler failed.
     pub owner: PluginKey,
+    /// Label of the failing handler.
     pub handler_id: String,
+    /// Failure message returned by the handler or scope registration.
     pub message: String,
 }
 
@@ -90,8 +119,10 @@ impl PluginPipelineFailure {
     }
 }
 
+/// Error returned when pipeline registration fails or an abort-on-error pipeline halts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginPipelineError {
+    /// Structured details of the failing handler.
     pub failure: PluginPipelineFailure,
 }
 
@@ -109,6 +140,7 @@ impl std::error::Error for PluginPipelineError {}
 
 type RemoveHandler = Box<dyn FnOnce() + Send + 'static>;
 
+/// Handle for a registered pipeline handler that can be explicitly disposed.
 pub struct PluginPipelineRegistration {
     descriptor: PluginPipelineHandlerDescriptor,
     owner: Weak<PluginEffectScope>,
@@ -125,14 +157,17 @@ impl std::fmt::Debug for PluginPipelineRegistration {
 }
 
 impl PluginPipelineRegistration {
+    /// Return the handler's [`PluginPipelineHandlerDescriptor`].
     pub fn descriptor(&self) -> &PluginPipelineHandlerDescriptor {
         &self.descriptor
     }
 
+    /// Return the monotonic registration sequence number for this handler.
     pub fn generation(&self) -> u64 {
         self.descriptor.registration
     }
 
+    /// Unregister the handler immediately and release its owning effect handle.
     pub async fn dispose(self) -> Result<(), String> {
         if let Some(remove) = self
             .remove
@@ -149,68 +184,98 @@ impl PluginPipelineRegistration {
     }
 }
 
+/// Outcome summary from dispatching a [`PluginObservePipeline`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginObserveReport {
+    /// Total number of handlers invoked.
     pub attempted: usize,
+    /// Number of handlers that returned `Ok(())`.
     pub completed: usize,
+    /// Failures returned by handlers that errored or panicked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<PluginPipelineFailure>,
 }
 
+/// Outcome summary from dispatching a [`PluginBailPipeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginBailReport<O> {
+    /// First `Some(value)` returned by a handler, or `None` if none bailed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<O>,
+    /// Failures recorded before bailing or completing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<PluginPipelineFailure>,
 }
 
+/// Outcome summary from dispatching a [`PluginTransformPipeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginTransformReport<T> {
+    /// Final transformed value.
     pub value: T,
+    /// Non-fatal failures recorded under [`PluginPipelineFailurePolicy::Continue`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<PluginPipelineFailure>,
 }
 
+/// Control flow returned by a [`PluginTransformBailPipeline`] handler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginTransformBailControl<T, B> {
+    /// Pass the transformed value to the next handler.
     Continue(T),
+    /// Short-circuit the pipeline immediately with bail value `B`.
     Bail(B),
 }
 
+/// Terminal outcome of a [`PluginTransformBailPipeline`] dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginTransformBailOutcome<T, B> {
+    /// All handlers ran to completion, producing the final value `T`.
     Continue(T),
+    /// A handler short-circuited the pipeline with bail value `B`.
     Bail(B),
 }
 
+/// Outcome summary from dispatching a [`PluginTransformBailPipeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginTransformBailReport<T, B> {
+    /// Whether the pipeline completed with a transformed value or bailed early.
     pub outcome: PluginTransformBailOutcome<T, B>,
+    /// Non-fatal failures recorded under [`PluginPipelineFailurePolicy::Continue`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<PluginPipelineFailure>,
 }
 
+/// Decision returned by a [`PluginGuardPipeline`] handler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum PluginGuardDecision {
+    /// Allow evaluation to proceed to the next guard.
     Abstain,
+    /// Block the guarded operation with a machine-readable `code` and `reason`.
     Deny { code: String, reason: String },
 }
 
+/// Outcome summary from dispatching a [`PluginGuardPipeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginGuardReport {
+    /// First denial emitted by a guard (or error under fail-closed policy), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denial: Option<PluginGuardDenial>,
+    /// Handler errors encountered during evaluation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<PluginPipelineFailure>,
 }
 
+/// Details of a denial produced by a [`PluginGuardPipeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginGuardDenial {
+    /// Canonical key of the plugin whose guard denied the operation.
     pub owner: PluginKey,
+    /// Label of the denying guard handler.
     pub handler_id: String,
+    /// Machine-readable denial code.
     pub code: String,
+    /// Human-readable denial reason.
     pub reason: String,
 }
 
@@ -302,6 +367,7 @@ fn register_owned<Cb: Send + Sync + 'static>(
 
 type ObserveCallback<I> = Arc<dyn Fn(I) -> PluginEventFuture<Result<(), String>> + Send + Sync>;
 
+/// Fan-out observation pipeline running handlers either sequentially or in parallel.
 pub struct PluginObservePipeline<I> {
     handlers: Arc<Mutex<Vec<Handler<ObserveCallback<I>>>>>,
     next: AtomicU64,
@@ -312,6 +378,7 @@ impl<I> PluginObservePipeline<I>
 where
     I: Clone + Send + 'static,
 {
+    /// Create a new observe pipeline; set `parallel = true` for concurrent dispatch.
     pub fn new(parallel: bool) -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
@@ -320,6 +387,7 @@ where
         }
     }
 
+    /// Register an observe handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -341,6 +409,7 @@ where
         )
     }
 
+    /// Dispatch `input` to all registered handlers and return the aggregate report.
     pub async fn dispatch(&self, input: I) -> PluginObserveReport {
         let mut handlers = self
             .handlers
@@ -400,6 +469,7 @@ where
         report
     }
 
+    /// Return descriptors of all currently registered handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         inventory(&self.handlers)
     }
@@ -408,6 +478,7 @@ where
 type BailCallback<I, O> =
     Arc<dyn Fn(I) -> PluginEventFuture<Result<Option<O>, String>> + Send + Sync>;
 
+/// Short-circuiting pipeline that returns the first `Some(O)` produced by a handler.
 pub struct PluginBailPipeline<I, O> {
     handlers: Arc<Mutex<Vec<Handler<BailCallback<I, O>>>>>,
     next: AtomicU64,
@@ -428,6 +499,7 @@ where
     I: Clone + Send + 'static,
     O: Send + 'static,
 {
+    /// Create an empty bail pipeline.
     pub fn new() -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
@@ -435,6 +507,7 @@ where
         }
     }
 
+    /// Register a bail handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -456,6 +529,7 @@ where
         )
     }
 
+    /// Dispatch `input` in priority order until a handler returns `Some(value)` or all finish.
     pub async fn dispatch(&self, input: I) -> PluginBailReport<O> {
         let mut handlers = clone_handlers(&self.handlers);
         sort_handlers(&mut handlers);
@@ -478,6 +552,7 @@ where
         }
     }
 
+    /// Return descriptors of all currently registered handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         inventory(&self.handlers)
     }
@@ -485,6 +560,7 @@ where
 
 type TransformCallback<T> = Arc<dyn Fn(T) -> PluginEventFuture<Result<T, String>> + Send + Sync>;
 
+/// Sequential pipeline threading a value `T` through transforming handlers.
 pub struct PluginTransformPipeline<T> {
     handlers: Arc<Mutex<Vec<Handler<TransformCallback<T>>>>>,
     next: AtomicU64,
@@ -495,6 +571,7 @@ impl<T> PluginTransformPipeline<T>
 where
     T: Clone + Send + 'static,
 {
+    /// Create a transform pipeline with the given `failure_policy`.
     pub fn new(failure_policy: PluginPipelineFailurePolicy) -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
@@ -502,6 +579,7 @@ where
             failure_policy,
         }
     }
+    /// Register a transform handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -522,6 +600,7 @@ where
             Arc::new(move |input| Box::pin(callback(input))),
         )
     }
+    /// Thread `value` sequentially through all registered handlers in priority order.
     pub async fn dispatch(
         &self,
         mut value: T,
@@ -545,6 +624,7 @@ where
         }
         Ok(PluginTransformReport { value, failures })
     }
+    /// Return descriptors of all currently registered handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         inventory(&self.handlers)
     }
@@ -554,6 +634,7 @@ type TransformBailCallback<T, B> = Arc<
     dyn Fn(T) -> PluginEventFuture<Result<PluginTransformBailControl<T, B>, String>> + Send + Sync,
 >;
 
+/// Sequential pipeline allowing handlers to transform `T` or bail early with `B`.
 pub struct PluginTransformBailPipeline<T, B> {
     handlers: Arc<Mutex<Vec<Handler<TransformBailCallback<T, B>>>>>,
     next: AtomicU64,
@@ -564,6 +645,7 @@ where
     T: Clone + Send + 'static,
     B: Send + 'static,
 {
+    /// Create a transform-bail pipeline with the given `failure_policy`.
     pub fn new(failure_policy: PluginPipelineFailurePolicy) -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
@@ -571,6 +653,7 @@ where
             failure_policy,
         }
     }
+    /// Register a transform-bail handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -591,6 +674,7 @@ where
             Arc::new(move |input| Box::pin(callback(input))),
         )
     }
+    /// Thread `value` through handlers in priority order until completion or an early bail.
     pub async fn dispatch(
         &self,
         mut value: T,
@@ -623,6 +707,7 @@ where
             failures,
         })
     }
+    /// Return descriptors of all currently registered handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         inventory(&self.handlers)
     }
@@ -630,6 +715,7 @@ where
 
 type GuardCallback<I> =
     Arc<dyn Fn(I) -> PluginEventFuture<Result<PluginGuardDecision, String>> + Send + Sync>;
+/// Guard pipeline evaluating handlers in priority order until one denies or all abstain.
 pub struct PluginGuardPipeline<I> {
     handlers: Arc<Mutex<Vec<Handler<GuardCallback<I>>>>>,
     next: AtomicU64,
@@ -639,6 +725,7 @@ impl<I> PluginGuardPipeline<I>
 where
     I: Clone + Send + 'static,
 {
+    /// Create a guard pipeline with the given `error_policy`.
     pub fn new(error_policy: PluginGuardErrorPolicy) -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
@@ -646,6 +733,7 @@ where
             error_policy,
         }
     }
+    /// Register a guard handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -666,6 +754,7 @@ where
             Arc::new(move |input| Box::pin(callback(input))),
         )
     }
+    /// Evaluate registered guards against `input`, stopping at the first denial.
     pub async fn dispatch(&self, input: I) -> PluginGuardReport {
         let mut handlers = clone_handlers(&self.handlers);
         sort_handlers(&mut handlers);
@@ -706,11 +795,13 @@ where
             failures,
         }
     }
+    /// Return descriptors of all currently registered handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         inventory(&self.handlers)
     }
 }
 
+/// Boxed future returned by an around-middleware handler or terminal callback.
 pub type PluginAroundFuture<O, E> = Pin<Box<dyn Future<Output = Result<O, E>> + Send + 'static>>;
 type AroundCallback<C, O, E> =
     Arc<dyn Fn(C, PluginAroundNext<C, O, E>) -> PluginAroundFuture<O, E> + Send + Sync>;
@@ -728,6 +819,8 @@ impl<C, O, E> Clone for AroundHandler<C, O, E> {
     }
 }
 
+/// Continuation handle passed to [`PluginAroundPipeline`] middleware to invoke
+/// the next middleware or the terminal action.
 #[derive(Clone)]
 pub struct PluginAroundNext<C, O, E> {
     index: usize,
@@ -740,6 +833,7 @@ where
     O: Send + 'static,
     E: Send + 'static,
 {
+    /// Invoke the remaining middleware chain (or terminal callback) with `context`.
     pub fn run(self, context: C) -> PluginAroundFuture<O, E> {
         Box::pin(async move {
             if let Some(handler) = self.handlers.get(self.index).cloned() {
@@ -756,6 +850,7 @@ where
     }
 }
 
+/// Middleware pipeline wrapping a terminal operation in priority-ordered `around` handlers.
 pub struct PluginAroundPipeline<C, O, E> {
     handlers: Arc<Mutex<Vec<AroundHandler<C, O, E>>>>,
     next: AtomicU64,
@@ -778,12 +873,14 @@ where
     O: Send + 'static,
     E: Send + 'static,
 {
+    /// Create an empty around-middleware pipeline.
     pub fn new() -> Self {
         Self {
             handlers: Arc::new(Mutex::new(Vec::new())),
             next: AtomicU64::new(1),
         }
     }
+    /// Register an around-middleware handler owned by `owner` at the given `priority`.
     pub fn register<F, Fut>(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -854,6 +951,7 @@ where
             }))),
         })
     }
+    /// Execute the middleware chain around `terminal` starting with `context`.
     pub async fn dispatch<F, Fut>(&self, context: C, terminal: F) -> Result<O, E>
     where
         F: Fn(C) -> Fut + Send + Sync + 'static,
@@ -875,6 +973,7 @@ where
         .run(context)
         .await
     }
+    /// Return descriptors of all currently registered middleware handlers in dispatch order.
     pub fn inventory(&self) -> Vec<PluginPipelineHandlerDescriptor> {
         let mut items = self
             .handlers

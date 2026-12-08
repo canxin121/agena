@@ -1,3 +1,5 @@
+//! Session storage accounting, cleanup previews, and database space reclamation ports.
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -5,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{Result, SessionId};
 use crate::backend::kernel::KernelBackend;
 
+/// Categorized byte footprint of a single session across database and filesystem storage.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct SessionStorageBytes {
     pub conversation: u64,
@@ -16,6 +19,7 @@ pub struct SessionStorageBytes {
 }
 
 impl SessionStorageBytes {
+    /// Returns the saturating sum across all storage categories.
     pub fn total(self) -> u64 {
         [
             self.conversation,
@@ -30,6 +34,7 @@ impl SessionStorageBytes {
     }
 }
 
+/// Storage accounting summary for one session in a `SessionStorageList`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStorageSummary {
     pub session_id: SessionId,
@@ -46,6 +51,7 @@ pub struct SessionStorageSummary {
     pub bytes: SessionStorageBytes,
 }
 
+/// Reason a session or file is protected from storage cleanup or purge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageProtection {
@@ -56,6 +62,7 @@ pub enum StorageProtection {
     Reading,
 }
 
+/// Category of a filesystem artifact associated with a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionFileKind {
@@ -65,6 +72,7 @@ pub enum SessionFileKind {
     Plugin,
 }
 
+/// One file entry listed under a session's storage detail view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStorageFile {
     pub id: String,
@@ -74,6 +82,7 @@ pub struct SessionStorageFile {
     pub protection: Option<StorageProtection>,
 }
 
+/// Detailed storage breakdown, paginated files, and active cleanup operation for one session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionStorageDetail {
     #[serde(flatten)]
@@ -85,6 +94,7 @@ pub struct SessionStorageDetail {
     pub operation: Option<StorageOperation>,
 }
 
+/// Filter and pagination parameters for `SessionStorage::list`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SessionStorageQuery {
     pub offset: Option<usize>,
@@ -95,12 +105,14 @@ pub struct SessionStorageQuery {
     pub refresh: Option<bool>,
 }
 
+/// File-list pagination parameters for `SessionStorage::detail`.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct SessionStorageDetailQuery {
     pub file_offset: Option<usize>,
     pub file_limit: Option<usize>,
 }
 
+/// High-level ownership scope filter for session storage listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStorageScope {
@@ -109,6 +121,7 @@ pub enum SessionStorageScope {
     Deleted,
 }
 
+/// Paginated storage inventory across sessions, Bots, shared directories, and the database.
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionStorageList {
     pub items: Vec<SessionStorageSummary>,
@@ -120,6 +133,7 @@ pub struct SessionStorageList {
     pub shared: SharedStorage,
 }
 
+/// Per-Bot storage footprint across sessions, profiles, and channel files.
 #[derive(Debug, Clone, Serialize)]
 pub struct StorageBot {
     pub id: String,
@@ -131,6 +145,7 @@ pub struct StorageBot {
     pub channel_files: u64,
 }
 
+/// Instance-wide shared storage byte totals outside individual sessions.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct SharedStorage {
     pub workspace_files: u64,
@@ -140,6 +155,7 @@ pub struct SharedStorage {
     pub plugins: u64,
 }
 
+/// SQLite database file, WAL, and reclaimable free-page byte counts.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct DatabaseStorage {
     pub file_bytes: u64,
@@ -148,12 +164,14 @@ pub struct DatabaseStorage {
     pub can_reclaim: bool,
 }
 
+/// Updated database storage stats and bytes released by `reclaim_database`.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct DatabaseReclaimResult {
     pub database: DatabaseStorage,
     pub released_bytes: u64,
 }
 
+/// Caller-selected categories and file IDs to remove during a storage cleanup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageSelection {
@@ -163,6 +181,7 @@ pub struct StorageSelection {
     pub files: Vec<String>,
 }
 
+/// Two-phase preview token and estimated reclaimable bytes for a `StorageSelection`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StorageCleanupPreview {
     pub token: String,
@@ -173,12 +192,14 @@ pub struct StorageCleanupPreview {
     pub protection: Option<StorageProtection>,
 }
 
+/// Confirmation payload pairing a preview `token` with the exact `StorageSelection`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConfirmStorageCleanup {
     pub token: String,
     pub selection: StorageSelection,
 }
 
+/// Lifecycle state of an asynchronous session storage cleanup operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageOperationState {
@@ -187,6 +208,7 @@ pub enum StorageOperationState {
     Failed,
 }
 
+/// Status and reclaimed-byte counts of a running or finished storage cleanup operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageOperation {
     pub id: String,
@@ -200,14 +222,18 @@ pub struct StorageOperation {
     pub detail: Option<String>,
 }
 
+/// Capability-scoped port for inspecting session disk usage, running cleanups,
+/// and reclaiming SQLite database space.
 #[derive(Clone)]
 pub struct SessionStorage(pub(crate) Arc<dyn KernelBackend>);
 
 impl SessionStorage {
+    /// Lists session storage summaries along with Bot, shared, and database totals.
     pub async fn list(&self, query: SessionStorageQuery) -> Result<SessionStorageList> {
         self.0.storage_list(query).await
     }
 
+    /// Returns the detailed storage breakdown and paginated files for `session`.
     pub async fn detail(
         &self,
         session: SessionId,
@@ -216,10 +242,12 @@ impl SessionStorage {
         self.0.storage_detail(session, query).await
     }
 
+    /// Returns the latest cleanup operation status for `session`, if any.
     pub async fn operation(&self, session: SessionId) -> Result<Option<StorageOperation>> {
         self.0.storage_operation(session).await
     }
 
+    /// Computes a dry-run cleanup preview and confirmation token for `selection`.
     pub async fn preview(
         &self,
         session: SessionId,
@@ -228,6 +256,7 @@ impl SessionStorage {
         self.0.storage_preview(session, selection).await
     }
 
+    /// Executes a previously previewed storage cleanup after verifying its token.
     pub async fn confirm(
         &self,
         session: SessionId,
@@ -236,6 +265,7 @@ impl SessionStorage {
         self.0.storage_confirm(session, confirmation).await
     }
 
+    /// Runs database-level space reclamation (such as SQLite vacuum/checkpoint) when safe.
     pub async fn reclaim_database(&self) -> Result<DatabaseReclaimResult> {
         self.0.storage_reclaim_database().await
     }

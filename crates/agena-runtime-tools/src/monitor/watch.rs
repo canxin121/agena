@@ -22,6 +22,7 @@ pub(super) struct WatchState {
 }
 
 impl WatchState {
+    /// Compiles an optional `ShellWatchPolicy` into regex matchers starting after `since_seq`.
     pub fn compile(policy: Option<ShellWatchPolicy>, since_seq: u64) -> Result<Self, MonitorError> {
         let pattern = |value: Option<&String>| -> Result<Option<Regex>, MonitorError> {
             value
@@ -186,6 +187,7 @@ pub(super) struct OutputMatcher {
 }
 
 impl OutputMatcher {
+    /// Creates an output matcher initialized after a ring-buffer replay gap.
     pub fn after_replay_gap() -> Self {
         // A retained chunk may begin in the middle of an overflowed record.
         // Its next newline restores a known boundary for this stream.
@@ -195,6 +197,7 @@ impl OutputMatcher {
         }
     }
 
+    /// Feeds a process output event into the matcher and updates watch triggers on `state`.
     pub fn push(&mut self, state: &MonitorState, event: &ProcessEvent) {
         let (revision, enabled, since_seq) = {
             let watch = state.watch.lock();
@@ -266,6 +269,7 @@ impl OutputMatcher {
         }
     }
 
+    /// Flushes any trailing unterminated line buffered in the matcher when the process exits.
     pub fn finish(&mut self, state: &MonitorState) {
         if let Some(last) = &self.last
             && !self.pending.is_empty()

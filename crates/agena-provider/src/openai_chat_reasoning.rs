@@ -1,5 +1,6 @@
 use agena_domain::{ReasoningEffort, ThinkingRequest};
 
+/// Maps an optional `ThinkingRequest` to an OpenAI chat `reasoning_effort` string for `model`.
 pub fn openai_chat_reasoning_effort(
     thinking: Option<&ThinkingRequest>,
     model: &str,
@@ -32,6 +33,7 @@ pub fn openai_chat_reasoning_effort(
     }
 }
 
+/// Returns `true` if `model` supports the OpenAI chat `reasoning_effort` parameter.
 pub fn openai_chat_supports_reasoning_effort(model: &str) -> bool {
     let normalized = model.to_ascii_lowercase();
     normalized.split(['/', ':']).any(|segment| {

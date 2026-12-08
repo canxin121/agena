@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use crate::{ChatDeltaOrMessage, openai_chat_extract_text};
 
+/// Extracts concatenated reasoning text from OpenAI-compatible reasoning payload fields.
 pub fn openai_chat_extract_reasoning_text(
     reasoning_content: Option<&Value>,
     reasoning_details: Option<&Value>,
@@ -17,6 +18,7 @@ pub fn openai_chat_extract_reasoning_text(
     .find(|text| !text.trim().is_empty())
 }
 
+/// Returns the wire field name (`reasoning_content` or `reasoning_details`) carrying reasoning data.
 pub fn openai_chat_reasoning_field(
     reasoning_content: Option<&Value>,
     reasoning_details: Option<&Value>,
@@ -40,6 +42,7 @@ fn reasoning_field_value_is_meaningful(value: &Value) -> bool {
     }
 }
 
+/// Returns the reasoning wire field name present on a `ChatDeltaOrMessage`, if any.
 pub fn openai_chat_reasoning_field_from_delta(value: &ChatDeltaOrMessage) -> Option<&'static str> {
     openai_chat_reasoning_field(
         value.reasoning_content.as_ref(),

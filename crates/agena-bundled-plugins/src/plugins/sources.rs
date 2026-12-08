@@ -17,6 +17,11 @@ fn static_entry(config: serde_json::Value) -> ConfiguredPlugin {
     ConfiguredPlugin::static_settings(config)
 }
 
+/// Returns the default `plugins.list` configuration entries for every bundled
+/// plugin, keyed by canonical plugin ID.
+///
+/// Each entry starts with `null` settings so user configuration can layer
+/// overrides or disable individual built-in plugins cleanly.
 pub fn bundled_plugin_entries() -> BTreeMap<String, ConfiguredPlugin> {
     let mut entries = BTreeMap::from([
         (
@@ -148,6 +153,12 @@ fn localized_static_plugin<P: Plugin>(
     )
 }
 
+/// Builds the complete set of localized `StaticPluginRegistration` instances
+/// for all bundled plugins.
+///
+/// Conditional plugins such as `agena.mcp` are included only when their
+/// required runtime dependency (`mcp_manager`) is provided. Browser and desktop
+/// pools are wired directly into their respective plugin handles.
 pub fn static_plugin_registrations(
     mcp_manager: Option<Arc<agena_mcp_client::McpConnectionManager>>,
     notification_source: Option<crate::tool::NotificationSource>,

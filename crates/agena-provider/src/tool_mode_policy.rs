@@ -28,6 +28,8 @@ pub struct ProviderToolModeViolation {
 }
 
 impl ProviderToolModeViolation {
+    /// Creates a policy violation indicating that a provider returned a tool
+    /// call while tools were disabled.
     pub fn disabled_tool_response(provider_id: &str, model: &ModelId, reason: &str) -> Self {
         Self {
             provider_id: provider_id.to_owned(),
@@ -48,6 +50,9 @@ pub fn apply_configured_tool_request(mode: AgenaToolMode, request: &mut Completi
     }
 }
 
+/// Strips tool declarations, provider-native tools, and raw tool body patches,
+/// projects historical tool calls/results into text, and appends a system
+/// instruction stating that tools are unavailable.
 pub fn prepare_disabled_tool_request(request: &mut CompletionRequest) {
     request.tool_api_functions.clear();
     request.provider_native_tools = Default::default();
@@ -81,6 +86,7 @@ pub fn strip_provider_tool_body_fields(request: &mut CompletionRequest) {
     }
 }
 
+/// Verifies that `response` contains no tool calls when tool mode is disabled.
 pub fn validate_disabled_tool_response(
     provider_id: &str,
     model: &ModelId,
@@ -96,6 +102,8 @@ pub fn validate_disabled_tool_response(
     ))
 }
 
+/// Rewrites any `ToolCall` and `ToolResult` parts in `run` into plain-text
+/// historical records so requests with tools disabled stay replayable.
 pub fn project_disabled_completion_input_history(
     run: CompletionInputRun,
 ) -> Vec<CompletionInputRun> {

@@ -31,6 +31,7 @@ pub struct CatalogedModelsProvider {
 }
 
 impl CatalogedModelsProvider {
+    /// Wraps `target` with `provider` catalog baselines, returning `target` unchanged if the catalog is empty.
     #[allow(clippy::new_ret_no_self)]
     pub fn new(
         target: Arc<dyn ModelRuntime>,

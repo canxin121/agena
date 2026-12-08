@@ -37,12 +37,14 @@ pub type RuntimeBackgroundTaskWork = Box<
 >;
 
 impl RuntimeControlServiceError {
+    /// Creates a control service error with the given diagnostic message.
     pub fn new(message: impl Into<String>) -> Self {
         Self::Operation {
             message: message.into(),
         }
     }
 
+    /// Creates a control service error by formatting an error's full source chain.
     pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::new(agena_failure::diagnostic::format_error_chain(error))
     }

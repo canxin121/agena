@@ -123,6 +123,7 @@ pub struct ProviderProtocolPathsOverlay {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
+/// Overlay patch for provider endpoint base URL and protocol-specific paths.
 pub struct ProviderEndpointOverlay {
     #[merge(strategy = option_override)]
     pub base_url: Option<String>,
@@ -150,6 +151,7 @@ pub struct ProviderAuthOverlay {
 }
 
 impl ProviderAuthOverlay {
+    /// Returns `true` when no auth method, credential ID, or auth config entries are set.
     pub fn is_empty(&self) -> bool {
         self.method.is_none() && self.credential_id.is_none() && self.config.is_empty()
     }

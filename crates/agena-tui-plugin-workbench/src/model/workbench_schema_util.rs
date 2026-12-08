@@ -336,6 +336,7 @@ pub(crate) fn schema_constraints(schema: &JsonValue) -> Vec<String> {
     constraints.into_iter().collect()
 }
 
+/// Formats the summary status line describing active filters and visible plugin counts.
 pub fn plugin_workbench_summary(dialog: &PluginWorkbenchOverlay) -> String {
     let query = if dialog.list.query.text().is_empty() {
         dialog.i18n.text("plugin-workbench-filter-all")
@@ -411,6 +412,7 @@ pub(crate) fn plugin_workbench_selection_highlight_style() -> Style {
     agena_tui_components::theme::selection_style()
 }
 
+/// Quotes and escapes a settings path segment for display or serialization.
 pub fn quote_settings_segment(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -423,6 +425,7 @@ pub(crate) fn plugin_get_json_path(
         .map_err(|error| agena_failure::diagnostic::format_error_chain(&error))
 }
 
+/// Returns the configured JSON record for `plugin`, or a default enabled stub if unset.
 pub fn plugin_config_record_value(plugin: &PluginWorkbenchPlugin) -> JsonValue {
     plugin.configured_plugin_value.clone().unwrap_or_else(|| {
         json!({
@@ -435,6 +438,7 @@ pub fn plugin_config_record_value(plugin: &PluginWorkbenchPlugin) -> JsonValue {
     })
 }
 
+/// Moves the selected row within the active configuration section by `delta`.
 pub fn move_selected_config_node(dialog: &mut PluginWorkbenchOverlay, delta: isize) {
     let item_count = dialog
         .selected_section()
@@ -444,6 +448,7 @@ pub fn move_selected_config_node(dialog: &mut PluginWorkbenchOverlay, delta: isi
     dialog.clamp_selection();
 }
 
+/// Scrolls the active plugin detail tab or moves selection in the diagnostics list by `delta`.
 pub fn move_detail_scroll(dialog: &mut PluginWorkbenchOverlay, delta: isize) {
     if dialog.navigation.detail_tab == PluginDetailTab::Diagnostics {
         move_index(&mut dialog.diagnostics_scroll, usize::MAX / 2, delta);
@@ -452,6 +457,7 @@ pub fn move_detail_scroll(dialog: &mut PluginWorkbenchOverlay, delta: isize) {
     }
 }
 
+/// Moves a list index by `delta`, clamping or wrapping within `item_count`.
 pub fn move_index(index: &mut usize, item_count: usize, delta: isize) {
     if item_count == 0 {
         *index = 0;
@@ -461,6 +467,7 @@ pub fn move_index(index: &mut usize, item_count: usize, delta: isize) {
     *index = (*index as isize + delta).clamp(0, last) as usize;
 }
 
+/// Sanitizes terminal control sequences from `text` for safe TUI display.
 pub fn clean(text: impl AsRef<str>) -> String {
     agena_tui_components::text::sanitize_terminal_text(text.as_ref())
 }

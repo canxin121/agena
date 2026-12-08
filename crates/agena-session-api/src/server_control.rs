@@ -4,18 +4,21 @@ use std::collections::BTreeMap;
 pub use agena_prompt_layers::PromptLayer;
 use serde::{Deserialize, Serialize};
 
+/// Read queries against listener-owned server control planes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ServerQuery {
     Mcp,
 }
 
+/// Write commands targeting listener-owned server control planes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ServerCommand {
     UpdateMcp(UpdateMcpServerControlRequest),
 }
 
+/// Per-plugin MCP exposure status and tool counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerPluginControl {
@@ -34,6 +37,7 @@ pub struct McpServerPluginControl {
     pub exposed_tool_count: usize,
 }
 
+/// Execution permission and sandbox configuration for the built-in MCP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpServerPermissionConfig {
@@ -69,11 +73,13 @@ impl Default for McpServerPermissionConfig {
 }
 
 impl McpServerPermissionConfig {
+    /// Validates that the MCP permission policy contains no interactive `ask` rules.
     pub fn validate(&self) -> Result<(), String> {
         self.permission.validate_no_ask()
     }
 }
 
+/// Current status and configuration of the built-in MCP server control plane.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerControlResponse {
@@ -100,6 +106,7 @@ pub struct McpServerControlResponse {
     pub oauth: McpOAuthControlStatus,
 }
 
+/// OAuth authorization server status and endpoints advertised for MCP clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthControlStatus {
@@ -123,6 +130,7 @@ pub struct McpOAuthControlStatus {
     pub jwks_uri: String,
 }
 
+/// Partial update request for the built-in MCP server configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateMcpServerControlRequest {

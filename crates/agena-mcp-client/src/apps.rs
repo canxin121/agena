@@ -17,9 +17,13 @@ use crate::protocol::{ReadResourceResult, ToolDescriptor};
 use crate::{HttpAuth, ServerSpec};
 
 pub use agena_domain::mcp_connections::{APP_METADATA_KEY, APP_RESULT_METADATA_KEY};
+/// MCP Apps UI extension identifier advertised during client negotiation.
 pub const APP_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+/// Required MIME type for MCP App HTML documents.
 pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+/// Maximum allowed byte size for an MCP App HTML document (1 MiB).
 pub const APP_DOCUMENT_LIMIT: usize = 1024 * 1024;
+/// Maximum allowed byte size for an MCP App guest/host message (1 MiB).
 pub const APP_MESSAGE_LIMIT: usize = 1024 * 1024;
 
 /// An absent visibility declaration defaults to both audiences. An explicit
@@ -35,6 +39,8 @@ pub fn tool_visible_to(tool: &ToolDescriptor, audience: &str) -> bool {
         })
 }
 
+/// Extracts the validated `ui://` resource URI declared in a tool's `_meta`
+/// block, if present.
 pub fn app_resource_uri(tool: &ToolDescriptor) -> Option<&str> {
     let meta = tool.meta.as_ref()?;
     let uri = meta
@@ -44,6 +50,8 @@ pub fn app_resource_uri(tool: &ToolDescriptor) -> Option<&str> {
     is_app_uri(uri).then_some(uri)
 }
 
+/// Returns `true` when `uri` is a well-formed `ui://` MCP App resource URI
+/// without embedded credentials, whitespace, or control characters.
 pub fn is_app_uri(uri: &str) -> bool {
     uri.len() <= 2048
         && uri.starts_with("ui://")
@@ -53,6 +61,8 @@ pub fn is_app_uri(uri: &str) -> bool {
         })
 }
 
+/// Returns `true` when `mime` is `text/html` with a single `profile=mcp-app`
+/// parameter.
 pub fn has_app_mime_type(mime: &str) -> bool {
     let mut parts = mime.split(';').map(str::trim);
     if !parts
@@ -70,11 +80,14 @@ pub fn has_app_mime_type(mime: &str) -> bool {
     matches!(profiles.next(), Some("mcp-app" | "\"mcp-app\"")) && profiles.next().is_none()
 }
 
+/// Extracted HTML document and optional `_meta.ui` payload for an MCP App resource.
 pub struct McpAppResource {
     pub html: String,
     pub ui: Option<Value>,
 }
 
+/// Extracts and validates a single MCP App HTML resource matching `uri` from a
+/// `ReadResourceResult`.
 pub fn app_resource(uri: &str, result: ReadResourceResult) -> Option<McpAppResource> {
     let mut contents = result
         .contents
@@ -119,10 +132,13 @@ pub struct McpAppBinding {
 }
 
 impl McpAppBinding {
+    /// Returns the HMAC signature string acting as this binding's revision token.
     pub fn revision(&self) -> &str {
         &self.signature
     }
 
+    /// Issues an HMAC-signed binding tying an MCP App tool result to a session,
+    /// tool call id, server name, and transport specification.
     pub async fn issue(
         session: i64,
         call: i64,
@@ -185,6 +201,8 @@ impl McpAppBinding {
         Some(binding)
     }
 
+    /// Verifies that this binding's HMAC signature matches the given session,
+    /// tool call id, and server specification.
     pub async fn verifies(&self, session: i64, call: i64, spec: &ServerSpec) -> bool {
         let Some(key) = signing_key().await else {
             return false;

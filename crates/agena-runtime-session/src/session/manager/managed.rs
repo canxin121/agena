@@ -27,6 +27,7 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Returns `true` when a companion notice is ready to be delivered to a managed session.
     pub fn companion_notice_ready(
         &self,
         id: i64,
@@ -49,6 +50,7 @@ impl SessionManager {
             && snapshot.pending_interactions.interactions.is_empty())
     }
 
+    /// Delivers a companion notice into a managed session.
     pub fn deliver_companion_notice<'a>(
         &'a self,
         id: i64,
@@ -70,6 +72,7 @@ impl SessionManager {
             .await
     }
 
+    /// Delivers an external integration notice into a managed session.
     pub fn deliver_integration_notice<'a>(
         &'a self,
         id: i64,

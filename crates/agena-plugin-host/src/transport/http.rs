@@ -50,6 +50,8 @@ pub struct HttpTransport {
 }
 
 impl HttpTransport {
+    /// Create a new HTTP JSON-RPC transport targeting `url` with resolved `auth`
+    /// credentials and optional callback-based streaming support.
     pub fn new(
         url: Url,
         auth: HttpAuth,

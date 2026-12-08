@@ -1,11 +1,61 @@
 //! # agena-runtime-provider
 //!
-//! Provider-facing contracts reserved for the runtime provider layer.
+//! Runtime model-provider registry, execution adapter layer, and authentication runtime.
 //!
-//! Owns the provider adapter contract ([`provider`]), configuration support
-//! ([`config_support`]), SSE handling ([`provider_sse`]), the provider error
-//! type ([`ProviderError`]), request context ([`ProviderRequestContext`]),
-//! and model selection and priorities.
+//! ## Architecture
+//! - **Runtime registry & dispatch (`provider::ProviderRegistry`, `provider::ModelRuntime`)**:
+//!   Maintains registered provider runtimes, resolves `ModelRef` targets, enforces
+//!   per-route circuit breakers, retry budgets, stream prefix replay, Tool API
+//!   validation/repair, and usage cost hydration.
+//! - **Multi-adapter & catalog composition (`provider::MultiAdapterProvider`, `provider::CatalogedModelsProvider`)**:
+//!   Routes model requests across protocol adapters and overlays catalog baselines
+//!   without mutating underlying provider implementations.
+//! - **Authentication & credential vault (`provider::auth`, `provider::credential`)**:
+//!   Hosts `AuthMethodRegistry`, `AuthFlowEngine`, `CredentialVault`, OAuth helpers,
+//!   and `ManagedCredential` for request-time token resolution, refresh, and signing.
+//! - **Streaming & configuration support (`provider_sse`, `config_support`)**:
+//!   Provides bounded SSE/NDJSON decoders, draft/saved model-probe targets, local
+//!   model selection projections, and catalog priority policies.
+//!
+//! ## Architecture Position
+//!
+//! See the workspace overview in [agena_docs](../agena_docs/index.html).
+//!
+//! - **Upstream callers**: Extended with protocol-specific adapters by
+//!   [agena_runtime_provider_adapters](../agena_runtime_provider_adapters/index.html)
+//!   and invoked by [agena_runtime_session](../agena_runtime_session/index.html)
+//!   and [agena_runtime](../agena_runtime/index.html) during model execution
+//!   and runtime composition.
+//! - **Downstream dependencies**: Implements and orchestrates contracts from
+//!   [agena_provider](../agena_provider/index.html) and
+//!   [agena_domain](../agena_domain/index.html), integrating
+//!   [agena_runtime_config](../agena_runtime_config/index.html),
+//!   [agena_secret_store](../agena_secret_store/index.html),
+//!   [agena_plugin_host](../agena_plugin_host/index.html),
+//!   [agena_provider_google_auth](../agena_provider_google_auth/index.html),
+//!   [agena_tool_api](../agena_tool_api/index.html),
+//!   [agena_async](../agena_async/index.html), and
+//!   [agena_failure](../agena_failure/index.html).
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use agena_runtime_provider::{ProviderError, ProviderRegistry, ProviderRequestContext};
+//!
+//! async fn inspect_provider_registry() -> Result<(), ProviderError> {
+//!     let registry = ProviderRegistry::new();
+//!     let _registered = registry.provider_ids();
+//!
+//!     if registry.get("openai").is_some() {
+//!         let _models = registry.list_models("openai").await?;
+//!     }
+//!     let _ctx = ProviderRequestContext {
+//!         provider_id: "openai".into(),
+//!         model_id: "gpt-5".into(),
+//!     };
+//!     Ok(())
+//! }
+//! ```
 
 pub mod config_support;
 pub mod provider;
@@ -35,18 +85,25 @@ use std::time::Duration;
 #[derive(Debug, thiserror::Error)]
 /// Error from the provider runtime.
 pub enum ProviderError {
+    /// Invalid provider, adapter, auth, or model-routing configuration.
     #[error("configuration error: {0}")]
     Config(String),
+    /// Unclassified provider-side failure or protocol error.
     #[error("provider error: {0}")]
     Provider(String),
+    /// Persistence or secret-store failure while managing credentials.
     #[error("database error: {0}")]
     Database(String),
+    /// JSON serialization or deserialization failure.
     #[error("serde json error: {0}")]
     SerdeJson(#[from] serde_json::Error),
+    /// Transport-level HTTP client failure (with URL credentials/query stripped).
     #[error("http client error: {0}")]
     Http(#[source] reqwest::Error),
+    /// Local I/O error during provider or media handling.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// Non-success HTTP response classified into a `ProviderErrorKind`.
     #[error(
         "{provider} api request failed with status {status}: {body} (kind={kind:?}, retryable={retryable})"
     )]
@@ -59,6 +116,7 @@ pub enum ProviderError {
         retry_after: Option<Duration>,
         should_retry: Option<bool>,
     },
+    /// Structured provider error classified outside an HTTP status code.
     #[error("{provider} provider error: {message} (kind={kind:?}, retryable={retryable})")]
     ProviderClassified {
         provider: String,
@@ -68,16 +126,19 @@ pub enum ProviderError {
         retry_after: Option<Duration>,
         should_retry: Option<bool>,
     },
+    /// Inline media attachments exceed the protocol's encoded byte budget.
     #[error("{protocol} inline media exceeds the {limit}-byte encoded payload budget")]
     MediaBudgetExceeded {
         protocol: &'static str,
         limit: usize,
     },
+    /// Unexpected internal runtime or task failure.
     #[error("internal error: {0}")]
     Internal(String),
 }
 
 impl ProviderError {
+    /// Returns the provider-requested retry delay (`Retry-After`), if present.
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::HttpStatus { retry_after, .. } | Self::ProviderClassified { retry_after, .. } => {
@@ -87,6 +148,7 @@ impl ProviderError {
         }
     }
 
+    /// Returns an explicit provider retry hint (`Some(true)` / `Some(false)`), if present.
     pub fn should_retry(&self) -> Option<bool> {
         match self {
             Self::HttpStatus { should_retry, .. }
@@ -95,6 +157,7 @@ impl ProviderError {
         }
     }
 
+    /// Constructs a classified `ProviderError::ProviderClassified` error.
     pub fn classified(
         provider: impl Into<String>,
         kind: ProviderErrorKind,
@@ -111,6 +174,7 @@ impl ProviderError {
         }
     }
 
+    /// Returns `true` if this error is eligible for automatic retry under the registry policy.
     pub fn retryable(&self) -> bool {
         if let Some(should_retry) = self.should_retry() {
             return should_retry
@@ -144,6 +208,7 @@ impl ProviderError {
         }
     }
 
+    /// Maps this error to a normalized `ProviderErrorKind`, when applicable.
     pub fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         match self {
             Self::HttpStatus { kind, .. } | Self::ProviderClassified { kind, .. } => Some(*kind),
@@ -202,6 +267,8 @@ impl From<agena_runtime_config::ConfigError> for ProviderError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Context of a provider request.
 pub struct ProviderRequestContext {
+    /// Target provider identifier.
     pub provider_id: String,
+    /// Target model identifier.
     pub model_id: String,
 }

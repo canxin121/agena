@@ -418,6 +418,7 @@ impl SessionManager {
         }
     }
 
+    /// Computes the Git worktree diff produced by a teammate session in an agent team.
     pub fn session_team_worktree_diff<'a>(
         &'a self,
         session: i64,
@@ -437,6 +438,7 @@ impl SessionManager {
         self.inspect_child_worktree_diff(child, member_name).await
     }
 
+    /// Integrates (merges/applies) a teammate's isolated worktree changes into the main workspace.
     pub fn session_team_worktree_integrate<'a>(
         &'a self,
         session: i64,
@@ -476,6 +478,7 @@ impl SessionManager {
         Ok(result)
     }
 
+    /// Discards a teammate's isolated Git worktree without integrating its changes.
     pub fn session_team_worktree_discard<'a>(
         &'a self,
         session: i64,

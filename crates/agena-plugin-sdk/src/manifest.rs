@@ -30,9 +30,13 @@ pub struct EmptyPluginSettings {}
 #[serde(deny_unknown_fields)]
 /// Declared manifest of a plugin.
 pub struct PluginManifest {
+    /// Manifest wire schema version (currently `1`).
     pub schema_version: u32,
+    /// Plugin namespace segment (before `.` in `namespace.name`).
     pub namespace: String,
+    /// Plugin name segment (after `.` in `namespace.name`).
     pub name: String,
+    /// Semantic version string of the plugin.
     pub version: String,
     /// Human-facing title. The stable plugin identity remains `namespace.name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,17 +56,22 @@ pub struct PluginManifest {
     /// remain the stable default documentation sent to models.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, PluginManifestTranslation>,
+    /// Optional list of plugin author names or contacts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
+    /// Transports supported by this plugin package.
     #[serde(default)]
     pub transports: Vec<TransportKind>,
+    /// Bitset of lifecycle and runtime hooks subscribed to by this plugin.
     #[serde(default)]
     pub hooks: HookSubscription,
     /// Each declared handler is preserved independently of its subscription.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_handlers: Vec<HookHandlerDefinition>,
+    /// Tools exported by this plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolDefinition>,
+    /// Slash and command-palette commands exported by this plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandDefinition>,
     /// Declared service seams. The host resolves imports before initialization
@@ -88,6 +97,7 @@ pub struct PluginManifest {
     /// remain in the manifest's `commands` collection.
     #[serde(default, skip_serializing_if = "PluginSurfaceContributions::is_empty")]
     pub surface: PluginSurfaceContributions,
+    /// Optional closed settings contract describing configurable plugin options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsContract>,
     /// Default exposure policy for this plugin's tools on Agena's stateless MCP
@@ -100,9 +110,13 @@ pub struct PluginManifest {
 #[serde(rename_all = "snake_case")]
 /// Transport used to talk to a plugin.
 pub enum TransportKind {
+    /// Linked statically in-process with the host binary.
     Static,
+    /// Loaded dynamically as a `cdylib` shared library via `abi_stable`.
     Cdylib,
+    /// Spawned as a child process communicating over newline-delimited JSON-RPC on stdio.
     Stdio,
+    /// Connected over HTTP(S) with SSE streaming and bidirectional host callbacks.
     Http,
 }
 
@@ -115,10 +129,12 @@ pub struct PluginSkillDefinition {
     /// Canonical catalog name. It must be unique within the contributing
     /// plugin and is subject to host-wide precedence rules.
     pub name: String,
+    /// Short description displayed in skill discovery catalogs.
     #[serde(default)]
     pub description: String,
     /// Plain-text instructions returned when a caller reads this Skill.
     pub instructions: String,
+    /// Optional alternative names that resolve to this Skill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
 }
@@ -127,8 +143,10 @@ pub struct PluginSkillDefinition {
 #[serde(default, deny_unknown_fields)]
 /// UI translations of a plugin's documentation and settings presentation.
 pub struct PluginManifestTranslation {
+    /// Localized short plugin summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Localized detailed plugin help text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     /// Settings titles and descriptions keyed by their canonical English copy.
@@ -141,12 +159,16 @@ pub struct PluginManifestTranslation {
 #[serde(default, deny_unknown_fields)]
 /// UI translations for one locale of a tool's documentation.
 pub struct ToolDocsTranslation {
+    /// Localized text shown before the tool's argument usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_help: Option<String>,
+    /// Localized text shown after the tool's argument usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_help: Option<String>,
+    /// Localized short one-line tool summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Localized extended tool help text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
 }
@@ -155,8 +177,10 @@ pub struct ToolDocsTranslation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookHandlerTranslation {
+    /// Localized non-empty hook summary.
     #[serde(deserialize_with = "deserialize_required_hook_text")]
     pub summary: String,
+    /// Localized non-empty hook help text.
     #[serde(deserialize_with = "deserialize_required_hook_text")]
     pub help: String,
 }
@@ -165,12 +189,16 @@ pub struct HookHandlerTranslation {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HookHandlerFilters {
+    /// Tool names this handler matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// Command names this handler matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
+    /// Plugin `namespace.name` identifiers this handler matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
+    /// Tool tags this handler matches.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -182,22 +210,30 @@ pub struct HookHandlerFilters {
 pub struct HookHandlerDefinition {
     /// Stable within the plugin, generated from the Rust method name.
     pub id: String,
+    /// Wire hook event name (e.g. `"tool.before"`, `"application.ready"`).
     pub event: String,
+    /// Short one-line description of what this handler does.
     #[serde(deserialize_with = "deserialize_required_hook_text")]
     pub summary: String,
+    /// Extended help text describing when and how this handler acts.
     #[serde(deserialize_with = "deserialize_required_hook_text")]
     pub help: String,
+    /// Optional UI-facing translations keyed by BCP-47 locale.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, HookHandlerTranslation>,
+    /// Dispatch ordering priority (higher values run earlier within the plugin).
     #[serde(default)]
     pub priority: i32,
+    /// Optional matcher filters narrowing which events trigger this handler.
     #[serde(default)]
     pub filters: HookHandlerFilters,
+    /// Whether the underlying Rust handler method is `async`.
     #[serde(default)]
     pub is_async: bool,
 }
 
 impl HookHandlerDefinition {
+    /// Resolve the best-matching localized summary for `locale`, falling back to `summary`.
     pub fn summary_for_locale(&self, locale: &str) -> &str {
         translated_field(&self.translations, locale, |translation| {
             Some(translation.summary.as_str())
@@ -205,6 +241,7 @@ impl HookHandlerDefinition {
         .unwrap_or(&self.summary)
     }
 
+    /// Resolve the best-matching localized help text for `locale`, falling back to `help`.
     pub fn help_for_locale(&self, locale: &str) -> &str {
         translated_field(&self.translations, locale, |translation| {
             Some(translation.help.as_str())
@@ -314,11 +351,13 @@ impl ToolTag {
 }
 
 impl ToolTag {
+    /// Construct a normalized [`ToolTag::Custom`] variant, returning `None` if empty.
     pub fn custom(tag: impl AsRef<str>) -> Option<Self> {
         let normalized = normalize_tool_tag_name(tag)?;
         Some(Self::Custom(normalized))
     }
 
+    /// Parse a tag string into a built-in [`ToolTag`] variant or [`ToolTag::Custom`].
     pub fn from_tag(tag: impl AsRef<str>) -> Option<Self> {
         let normalized = normalize_tool_tag_name(tag)?;
         Some(match normalized.as_str() {
@@ -406,11 +445,15 @@ impl From<&ToolTag> for ToolTag {
 #[serde(deny_unknown_fields)]
 /// Definition of a plugin tool.
 pub struct ToolDefinition {
+    /// Tool name unique within its owning plugin.
     pub name: String,
+    /// JSON input and optional output schemas for the tool.
     #[serde(default)]
     pub contract: ToolContract,
+    /// Model-facing and UI-facing documentation for the tool.
     #[serde(default)]
     pub docs: ToolDocs,
+    /// Runtime execution and streaming policy.
     #[serde(default)]
     pub runtime: ToolRuntimePolicy,
     /// What this tool is, as declared by the plugin.
@@ -446,8 +489,10 @@ pub struct ToolDefinition {
 #[serde(deny_unknown_fields)]
 /// Input and output contract of a tool.
 pub struct ToolContract {
+    /// JSON Schema describing valid tool arguments.
     #[serde(default)]
     pub input_schema: serde_json::Value,
+    /// Optional JSON Schema describing the tool's structured output payload.
     #[serde(
         default,
         skip_serializing_if = "crate::manifest_support::serde_json_value_is_empty_schema"
@@ -459,12 +504,16 @@ pub struct ToolContract {
 #[serde(default, deny_unknown_fields)]
 /// Documentation of a tool.
 pub struct ToolDocs {
+    /// Optional text prepended before usage/parameter documentation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_help: Option<String>,
+    /// Optional text appended after usage/parameter documentation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_help: Option<String>,
+    /// Concise one-line summary of the tool's purpose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Detailed usage guidance and examples for models and users.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     /// UI-facing translations keyed by BCP-47 locale. Model-facing tool
@@ -481,6 +530,7 @@ pub struct ToolDocs {
 /// bounds total concurrency independently of provider protocol capabilities.
 /// Output length is bounded by the session layer.
 pub struct ToolRuntimePolicy {
+    /// Whether the tool buffers its output or streams chunks incrementally.
     #[serde(default)]
     pub streaming: ToolStreamingMode,
 }
@@ -504,14 +554,19 @@ impl Default for ToolRuntimePolicy {
 
 /// Types that can be used as tool input.
 pub trait ToolInput: Sized {
+    /// Return the JSON Schema describing valid inputs for this type.
     fn input_schema() -> serde_json::Value;
+    /// Validate, normalize, and deserialize a raw JSON value into `Self`.
     fn parse_input(input: serde_json::Value) -> crate::Result<Self>;
+    /// Optional extra [`ToolTag`] values implied by this input type.
     fn input_tags() -> Vec<ToolTag> {
         Vec::new()
     }
+    /// Optional example JSON value used to derive help and usage text.
     fn input_example() -> Option<serde_json::Value> {
         None
     }
+    /// Derive a concise command-style usage signature from the input schema and example.
     fn input_usage() -> Option<String> {
         let schema = Self::input_schema();
         Self::input_example()
@@ -521,6 +576,7 @@ pub trait ToolInput: Sized {
             })
             .or_else(|| crate::macro_support::command_usage_text_from_schema(&schema))
     }
+    /// Parse a JSON string into a value and run [`ToolInput::parse_input`].
     fn parse_json_str(input: &str) -> crate::Result<Self> {
         let value = crate::macro_support::parse_json_value_str(input)?;
         Self::parse_input(value)
@@ -598,6 +654,7 @@ impl ToolInput for serde_json::Value {
 }
 
 impl ToolDefinition {
+    /// Return the trimmed non-empty summary text, if present.
     pub fn summary_text(&self) -> Option<&str> {
         self.docs
             .summary
@@ -606,6 +663,7 @@ impl ToolDefinition {
             .filter(|value| !value.is_empty())
     }
 
+    /// Return the trimmed non-empty help text, if present.
     pub fn help_text(&self) -> Option<&str> {
         self.docs
             .help
@@ -614,6 +672,7 @@ impl ToolDefinition {
             .filter(|value| !value.is_empty())
     }
 
+    /// Return the trimmed non-empty `before_help` text, if present.
     pub fn before_help_text(&self) -> Option<&str> {
         self.docs
             .before_help
@@ -622,6 +681,7 @@ impl ToolDefinition {
             .filter(|value| !value.is_empty())
     }
 
+    /// Return the trimmed non-empty `after_help` text, if present.
     pub fn after_help_text(&self) -> Option<&str> {
         self.docs
             .after_help
@@ -630,14 +690,17 @@ impl ToolDefinition {
             .filter(|value| !value.is_empty())
     }
 
+    /// Resolve the best-matching localized summary for `locale`.
     pub fn summary_for_locale(&self, locale: &str) -> Option<&str> {
         self.docs.summary_for_locale(locale)
     }
 
+    /// Resolve the best-matching localized help text for `locale`.
     pub fn help_for_locale(&self, locale: &str) -> Option<&str> {
         self.docs.help_for_locale(locale)
     }
 
+    /// Return the normalized JSON input schema, defaulting null schemas to an empty object.
     pub fn input_schema(&self) -> serde_json::Value {
         let schema = normalize_schema_json(self.contract.input_schema.clone());
         if schema.is_null() {
@@ -650,6 +713,7 @@ impl ToolDefinition {
         }
     }
 
+    /// Return the normalized JSON output schema.
     pub fn output_schema(&self) -> serde_json::Value {
         normalize_schema_json(self.contract.output_schema.clone())
     }
@@ -664,6 +728,7 @@ impl ToolDefinition {
         normalize_tags(self.tags.iter().cloned())
     }
 
+    /// Return `true` if `tag` is present in [`ToolDefinition::effective_tags`].
     pub fn has_tag(&self, tag: ToolTag) -> bool {
         self.effective_tags()
             .iter()
@@ -678,6 +743,7 @@ impl ToolDefinition {
 }
 
 impl ToolDocs {
+    /// Resolve the best-matching localized summary for `locale`, falling back to `summary`.
     pub fn summary_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.summary.as_deref()
@@ -685,6 +751,7 @@ impl ToolDocs {
         .or_else(|| non_empty_text(self.summary.as_deref()))
     }
 
+    /// Resolve the best-matching localized help text for `locale`, falling back to `help`.
     pub fn help_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.help.as_deref()
@@ -692,6 +759,7 @@ impl ToolDocs {
         .or_else(|| non_empty_text(self.help.as_deref()))
     }
 
+    /// Resolve the best-matching localized `before_help` text for `locale`.
     pub fn before_help_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.before_help.as_deref()
@@ -699,6 +767,7 @@ impl ToolDocs {
         .or_else(|| non_empty_text(self.before_help.as_deref()))
     }
 
+    /// Resolve the best-matching localized `after_help` text for `locale`.
     pub fn after_help_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.after_help.as_deref()
@@ -737,8 +806,10 @@ fn translated_field<'a, T>(
 #[serde(rename_all = "snake_case")]
 /// Streaming mode of a tool.
 pub enum ToolStreamingMode {
+    /// Tool returns a single complete result via `tool_invoke`.
     #[default]
     Buffered,
+    /// Tool emits incremental chunks via `tool_invoke_stream`.
     Streaming,
 }
 
@@ -750,13 +821,16 @@ pub struct PluginSurfaceContributions {
     /// no location/color. The host decides placement and priority.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub display: Vec<PluginDisplayContribution>,
+    /// Terminal-specific contributions such as TUI color themes.
     #[serde(default, skip_serializing_if = "PluginTerminalContributions::is_empty")]
     pub terminal: PluginTerminalContributions,
+    /// Optional Web UI pages and bundled static assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<crate::web::PluginWebContributions>,
 }
 
 impl PluginSurfaceContributions {
+    /// Return `true` if the plugin declares no display, terminal, or web contributions.
     pub fn is_empty(&self) -> bool {
         self.display.is_empty() && self.terminal.is_empty() && self.web.is_none()
     }
@@ -766,11 +840,13 @@ impl PluginSurfaceContributions {
 #[serde(deny_unknown_fields)]
 /// Terminal-only presentation contributions of a plugin.
 pub struct PluginTerminalContributions {
+    /// TUI theme palettes contributed by the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<PluginTerminalThemePalette>,
 }
 
 impl PluginTerminalContributions {
+    /// Return `true` if no terminal themes are declared.
     pub fn is_empty(&self) -> bool {
         self.themes.is_empty()
     }
@@ -780,10 +856,14 @@ impl PluginTerminalContributions {
 #[serde(deny_unknown_fields)]
 /// A display contribution of a plugin.
 pub struct PluginDisplayContribution {
+    /// Stable identifier unique within the contributing plugin.
     pub id: String,
+    /// Semantic display slot requested by the plugin.
     pub kind: ContributionKind,
+    /// Relative ordering priority within the host's slot layout.
     #[serde(default)]
     pub priority: i32,
+    /// Typed payload rendered by the host surface.
     pub content: PluginDisplayContent,
 }
 
@@ -791,11 +871,17 @@ pub struct PluginDisplayContribution {
 #[serde(rename_all = "snake_case")]
 /// Kind of a plugin display contribution.
 pub enum ContributionKind {
+    /// Compact text segment for the status bar.
     StatusLineText,
+    /// Determinate progress indicator.
     Progress,
+    /// Terminal window title override.
     TerminalTitle,
+    /// Terminal desktop/bell notification.
     TerminalNotify,
+    /// Terminal activity/busy indicator.
     TerminalActivity,
+    /// Multi-line block rendered in the UI footer.
     FooterBlock,
 }
 
@@ -803,17 +889,24 @@ pub enum ContributionKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 /// Content of a plugin display contribution.
 pub enum PluginDisplayContent {
+    /// Plain text content.
     Text { text: String },
+    /// Determinate progress counter (`current` out of `total`).
     Progress { current: u32, total: u32 },
+    /// Terminal activity label.
     TerminalActivity { value: String },
+    /// Terminal notification message.
     TerminalNotify { value: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 /// A plugin theme palette.
 pub struct PluginTerminalThemePalette {
+    /// Stable theme identifier unique within the plugin.
     pub id: String,
+    /// Human-readable theme name shown in theme selectors.
     pub display_name: String,
+    /// Semantic color overrides for the terminal UI.
     #[serde(default)]
     pub colors: PluginTerminalThemeColors,
 }
@@ -824,6 +917,7 @@ pub struct PluginTerminalThemePalette {
 pub struct PluginTerminalColor(String);
 
 impl PluginTerminalColor {
+    /// Validate and wrap a named ANSI color or `#RRGGBB` hex string.
     pub fn new(value: impl Into<String>) -> Result<Self, String> {
         let value = value.into();
         if is_tui_color(&value) {
@@ -833,6 +927,7 @@ impl PluginTerminalColor {
         }
     }
 
+    /// Return the underlying color specification string.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -885,22 +980,31 @@ fn is_tui_color(value: &str) -> bool {
 #[serde(default, deny_unknown_fields)]
 /// Colors of a plugin TUI theme.
 pub struct PluginTerminalThemeColors {
+    /// Secondary or dimmed text color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<PluginTerminalColor>,
+    /// Primary accent color for highlights and interactive elements.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<PluginTerminalColor>,
+    /// Informational status color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub info: Option<PluginTerminalColor>,
+    /// Success status color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub success: Option<PluginTerminalColor>,
+    /// Warning status color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<PluginTerminalColor>,
+    /// Error or destructive action color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub danger: Option<PluginTerminalColor>,
+    /// Special emphasis color for badges or distinct UI elements.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub special: Option<PluginTerminalColor>,
+    /// Foreground color for selected list/text rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_fg: Option<PluginTerminalColor>,
+    /// Background color for selected list/text rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_bg: Option<PluginTerminalColor>,
 }
@@ -955,6 +1059,7 @@ impl Default for HookSubscription {
 }
 
 impl HookSubscription {
+    /// Return the wire hook names corresponding to all set bits in `self`.
     pub fn names(self) -> Vec<&'static str> {
         HOOK_NAMES
             .iter()
@@ -962,10 +1067,12 @@ impl HookSubscription {
             .collect()
     }
 
+    /// Return the full table of `(wire_name, flag)` pairs for every known hook.
     pub fn all_named() -> &'static [(&'static str, HookSubscription)] {
         HOOK_NAMES
     }
 
+    /// Look up a single [`HookSubscription`] flag by its wire hook name.
     pub fn for_name(name: &str) -> Option<HookSubscription> {
         hook_subscription_for_name(name)
     }
@@ -1046,6 +1153,7 @@ fn hook_subscription_for_name(name: &str) -> Option<HookSubscription> {
 }
 
 impl PluginManifest {
+    /// Create a minimal manifest for `namespace.name` at `version` with `INIT | SHUTDOWN` hooks.
     pub fn new(
         namespace: impl Into<String>,
         name: impl Into<String>,
@@ -1077,6 +1185,7 @@ impl PluginManifest {
         }
     }
 
+    /// Return the trimmed non-empty summary text, if present.
     pub fn summary_text(&self) -> Option<&str> {
         self.summary
             .as_deref()
@@ -1084,6 +1193,7 @@ impl PluginManifest {
             .filter(|value| !value.is_empty())
     }
 
+    /// Return the trimmed non-empty help text, if present.
     pub fn help_text(&self) -> Option<&str> {
         self.help
             .as_deref()
@@ -1091,6 +1201,7 @@ impl PluginManifest {
             .filter(|value| !value.is_empty())
     }
 
+    /// Resolve the best-matching localized summary for `locale`, falling back to `summary`.
     pub fn summary_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.summary.as_deref()
@@ -1098,6 +1209,7 @@ impl PluginManifest {
         .or_else(|| self.summary_text())
     }
 
+    /// Resolve the best-matching localized help text for `locale`, falling back to `help`.
     pub fn help_for_locale(&self, locale: &str) -> Option<&str> {
         translated_field(&self.translations, locale, |translation| {
             translation.help.as_deref()

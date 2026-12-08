@@ -20,6 +20,7 @@ pub struct ModelCatalogListQuery {
     pub limit: Option<usize>,
 }
 
+/// HTTP handler returning the full model catalog and source metadata.
 pub async fn get_model_catalog(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<ModelCatalogListQuery>,
@@ -36,6 +37,7 @@ pub async fn get_model_catalog(
     )))
 }
 
+/// HTTP handler looking up specific model catalog entries by id.
 pub async fn lookup_model_catalog(
     State(state): State<AppState>,
     Json(request): Json<ModelCatalogLookupRequest>,
@@ -45,6 +47,7 @@ pub async fn lookup_model_catalog(
     ))
 }
 
+/// HTTP handler matching provider model ids against catalog entries.
 pub async fn match_model_catalog(
     State(state): State<AppState>,
     Json(request): Json<ModelCatalogLookupRequest>,
@@ -54,6 +57,7 @@ pub async fn match_model_catalog(
     ))
 }
 
+/// HTTP handler refreshing the local model catalog from upstream sources.
 pub async fn refresh_model_catalog(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {

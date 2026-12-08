@@ -38,6 +38,7 @@ pub struct PromptScopeConfig {
 }
 
 impl PromptScopeConfig {
+    /// Returns `true` when this scope defines no prompt mode override, ordering, fragments, categories, or model layers.
     pub fn is_empty(&self) -> bool {
         self.mode == LayerMode::Append
             && self.order.is_empty()
@@ -48,6 +49,7 @@ impl PromptScopeConfig {
             && self.models.is_empty()
     }
 
+    /// Projects this scope's base prompt-layer settings into a `PromptLayer`.
     pub fn layer(&self) -> PromptLayer {
         PromptLayer {
             mode: self.mode,
@@ -57,6 +59,7 @@ impl PromptScopeConfig {
         }
     }
 
+    /// Validates this scope's prompt layer, category names, saved library entries, and model-scoped layers.
     pub fn validate(&self) -> Result<(), String> {
         self.layer().validate().map_err(|error| error.to_string())?;
         let mut categories = BTreeSet::new();
@@ -105,6 +108,7 @@ pub struct ModelPromptConfig {
 }
 
 impl ModelPromptConfig {
+    /// Projects this model-scoped entry into a `PromptLayer`.
     pub fn layer(&self) -> PromptLayer {
         PromptLayer {
             mode: self.mode,
@@ -114,6 +118,7 @@ impl ModelPromptConfig {
         }
     }
 
+    /// Validates the `match` pattern and underlying prompt layer of this model-scoped entry.
     pub fn validate(&self) -> Result<(), String> {
         if self.match_pattern.trim().is_empty() {
             return Err("model prompt layer requires a non-empty `match` pattern".to_owned());
@@ -163,6 +168,7 @@ impl PromptLayersConfig {
         Ok(library)
     }
 
+    /// Returns the scope configuration for `PromptScope::Global` or `PromptScope::Workspace`.
     pub fn scope(&self, scope: PromptScope) -> Option<&PromptScopeConfig> {
         match scope {
             PromptScope::Global => Some(&self.global),
@@ -171,6 +177,7 @@ impl PromptLayersConfig {
         }
     }
 
+    /// Returns `true` when neither global nor workspace prompt configurations or directories are set.
     pub fn is_empty(&self) -> bool {
         self.global.is_empty()
             && self.workspace.is_empty()
@@ -178,6 +185,7 @@ impl PromptLayersConfig {
             && self.workspace_dir.as_os_str().is_empty()
     }
 
+    /// Validates both global and workspace prompt scope configurations.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.global.validate().map_err(ConfigError::Validation)?;
         self.workspace.validate().map_err(ConfigError::Validation)

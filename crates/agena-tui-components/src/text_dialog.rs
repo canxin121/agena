@@ -39,6 +39,7 @@ pub struct TextDialogLine<'a> {
 }
 
 impl<'a> TextDialogLine<'a> {
+    /// Creates a `TextDialogLine` with default styling.
     pub fn plain(text: impl Into<Cow<'a, str>>) -> Self {
         Self {
             text: text.into(),
@@ -46,6 +47,7 @@ impl<'a> TextDialogLine<'a> {
         }
     }
 
+    /// Creates a `TextDialogLine` with an explicit `Style`.
     pub fn styled(text: impl Into<Cow<'a, str>>, style: Style) -> Self {
         Self {
             text: text.into(),
@@ -71,6 +73,7 @@ pub struct LineTextDialogSpec<'a> {
 
 impl<'a> LineTextDialogSpec<'a> {
     #[allow(clippy::too_many_arguments)]
+    /// Creates a `LineTextDialogSpec` configuring a scrollable text modal dialog.
     pub fn new(
         title: Cow<'a, str>,
         lines: &'a [TextDialogLine<'a>],
@@ -100,6 +103,7 @@ impl<'a> LineTextDialogSpec<'a> {
     }
 }
 
+/// Renders a scrollable line-text modal dialog into `area`.
 pub fn render_line_text_dialog(
     frame: &mut Frame,
     area: Rect,

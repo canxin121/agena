@@ -33,6 +33,7 @@ pub struct InlineVerticalLayout {
 }
 
 impl InlineVerticalLayout {
+    /// Creates an `InlineVerticalLayout` with at least one row of height.
     pub const fn new(height: u16) -> Self {
         let height = if height == 0 { 1 } else { height };
         Self {
@@ -41,20 +42,24 @@ impl InlineVerticalLayout {
         }
     }
 
+    /// Returns the total row height reserved for this inline vertical layout.
     pub const fn height(self) -> u16 {
         self.height
     }
 
+    /// Returns the zero-based row offset where fallback text is anchored.
     pub fn text_row(self) -> usize {
         usize::from(self.anchor_row)
     }
 
+    /// Computes the top row offset for centering a graphic of `graphic_height`.
     pub fn graphic_top_row(self, graphic_height: u16) -> usize {
         let graphic_height = graphic_height.max(1).min(self.height);
         usize::from(self.anchor_row.saturating_sub(graphic_height / 2))
     }
 }
 
+/// Returns `true` if `line` opens a fenced code block with a math language tag.
 pub fn fenced_math_language(line: &str) -> bool {
     let trimmed = line.trim_start();
     let Some(marker) = trimmed.chars().next() else {
@@ -77,6 +82,7 @@ pub fn fenced_math_language(line: &str) -> bool {
     matches!(language.as_str(), "math" | "tex" | "latex" | "katex")
 }
 
+/// Extracts the inner formula source from a display math block, if valid.
 pub fn display_math_source(source: &str) -> Option<String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -633,6 +639,7 @@ fn next_math_char_boundary(source: &str, index: usize) -> usize {
         .min(source.len())
 }
 
+/// Splits `source` into alternating plain text and inline math segments.
 pub fn inline_math_segments(source: &str) -> Vec<InlineMathSegment> {
     let bytes = source.as_bytes();
     let mut segments = Vec::new();
@@ -707,6 +714,7 @@ pub fn inline_math_segments(source: &str) -> Vec<InlineMathSegment> {
     segments
 }
 
+/// Replaces inline LaTeX math segments in `source` with Unicode approximations.
 pub fn inline_math_unicode_text(source: &str) -> String {
     inline_math_segments(source)
         .into_iter()
@@ -759,6 +767,7 @@ fn is_escaped(bytes: &[u8], index: usize) -> bool {
     slash_count % 2 == 1
 }
 
+/// Renders a display math block into `out` at the specified `width`.
 pub fn push_math_block(out: &mut Vec<RenderedLine>, prefix: &str, source: &str, width: u16) {
     let formula = display_math_source(source).unwrap_or_else(|| source.trim().to_string());
     let semantic_rows = display_math_semantic_rows(&formula);
@@ -927,6 +936,7 @@ fn allocate_math_navigation_ranges(
     (start == total_height).then_some(ranges)
 }
 
+/// Renders text containing inline math into `out` with math styling and fallbacks.
 pub fn push_inline_math(
     out: &mut Vec<RenderedLine>,
     prefix: &str,

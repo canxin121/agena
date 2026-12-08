@@ -4,6 +4,7 @@ use super::{
     quote_settings_segment, recompute_plugin_config_state,
 };
 
+/// Builds a `PluginWorkbenchPlugin` presentation model from config sources and inspection status.
 pub fn build_plugin_workbench_plugin(
     sources: &agena_api::resource::ConfigJsonSources,
     locale: &str,

@@ -47,6 +47,7 @@ pub fn api_page_from_application<T, U>(
     }
 }
 
+/// Serializes and base64url-encodes a pagination cursor payload.
 pub fn encode_cursor<T>(value: &T) -> Result<String, ApplicationError>
 where
     T: Serialize,
@@ -56,6 +57,7 @@ where
     Ok(URL_SAFE_NO_PAD.encode(json))
 }
 
+/// Base64url-decodes and deserializes a pagination cursor payload.
 pub fn decode_cursor<T>(value: &str) -> Result<T, ApplicationError>
 where
     T: DeserializeOwned,

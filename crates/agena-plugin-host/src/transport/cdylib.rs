@@ -45,6 +45,8 @@ enum ActorCommand {
 }
 
 impl CdylibTransport {
+    /// Load an `abi_stable` plugin shared library from `path`, verify its ABI
+    /// version, and spawn its dedicated actor thread.
     pub fn load(path: &Path) -> Result<Self, TransportError> {
         let module = AgenaPluginCdylib_Ref::load_from_file(path).map_err(|error| {
             TransportError::Io(format!("load cdylib `{}`: {error}", path.display()))

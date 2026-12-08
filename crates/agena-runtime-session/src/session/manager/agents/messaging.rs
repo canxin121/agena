@@ -130,6 +130,7 @@ impl SessionManager {
         }))
     }
 
+    /// Sends a structured message to a delegated subagent session.
     pub fn message_agent(
         &self,
         caller: i64,
@@ -169,6 +170,7 @@ impl SessionManager {
         })
     }
 
+    /// Waits for one or more delegated subagent sessions to complete or emit an update.
     pub fn wait_agent(
         &self,
         caller: i64,
@@ -298,6 +300,7 @@ impl SessionManager {
         }
     }
 
+    /// Submits a follow-up prompt to an existing delegated subagent session.
     pub fn followup_agent(
         &self,
         caller: i64,
@@ -408,6 +411,7 @@ impl SessionManager {
         }
     }
 
+    /// Cancels an active delegated subagent session.
     pub fn cancel_agent(
         &self,
         caller: i64,

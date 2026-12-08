@@ -164,6 +164,7 @@ impl ToolExecutor {
             .await
     }
 
+    /// Collects all permission checks required to authorize a prepared tool invocation.
     pub async fn collect_permission_checks_for_prepared_invocation(
         &self,
         invocation: &ToolInvocation,
@@ -242,6 +243,7 @@ impl ToolExecutor {
         .then_some(agena_domain::ContentKind::Document))
     }
 
+    /// Executes a tool invocation using an optional pre-validated `PreparedShellCommand`, returning full output and view details.
     pub async fn execute_invocation_detailed_with_prepared_shell(
         &self,
         invocation: &ToolInvocation,
@@ -780,6 +782,7 @@ impl ToolExecutor {
         Ok(())
     }
 
+    /// Executes a tool invocation end to end, running hooks, dispatch, and presentation formatting.
     pub async fn execute_invocation_detailed(
         &self,
         invocation: &ToolInvocation,

@@ -5,6 +5,7 @@ use agena_api::management::{PluginCommand, PluginQuery};
 use serde_json::Value;
 
 impl Application {
+    /// Dispatches a read-only plugin management query.
     pub async fn query_plugin_management(
         &self,
         query: PluginQuery,
@@ -91,6 +92,7 @@ impl Application {
         }
     }
 
+    /// Dispatches a side-effectful plugin management command.
     pub async fn command_plugin_management(
         &self,
         command: PluginCommand,
@@ -180,6 +182,7 @@ impl Application {
         }
     }
 
+    /// Resolves the workspace root directory for a plugin command invocation.
     pub async fn plugin_command_workspace_root(
         &self,
         session_id: Option<i64>,

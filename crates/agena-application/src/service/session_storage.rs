@@ -7,6 +7,7 @@ use agena_storage::kernel::{
 use super::{ApplicationResult, ApplicationService};
 
 impl ApplicationService {
+    /// Lists storage usage summaries across sessions.
     pub async fn list_session_storage(
         &self,
         query: SessionStorageQuery,
@@ -18,6 +19,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Fetches storage usage details for a single session.
     pub async fn session_storage(
         &self,
         session: i64,
@@ -30,6 +32,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Fetches the status of an in-flight or completed session storage operation.
     pub async fn session_storage_operation(
         &self,
         session: i64,
@@ -41,6 +44,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Previews the impact of a session storage cleanup operation without mutating data.
     pub async fn preview_session_storage(
         &self,
         session: i64,
@@ -53,6 +57,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Confirms and executes a previewed session storage cleanup operation.
     pub async fn confirm_session_storage(
         &self,
         session: i64,
@@ -65,6 +70,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Runs SQLite storage reclamation (`VACUUM` / freelist compaction) and reports bytes freed.
     pub async fn reclaim_database_storage(&self) -> ApplicationResult<DatabaseReclaimResult> {
         self.session_kernel()
             .storage()

@@ -1,3 +1,5 @@
+//! MCP App resource catalog generation tracking and scoped HTTP connections.
+
 use futures::StreamExt;
 use rmcp::model::ServerJsonRpcMessage;
 use tokio::time::Instant;
@@ -59,6 +61,7 @@ impl McpConnectionManager {
         }))
     }
 
+    /// Returns the current resource-catalog generation and subscription flag for `name`.
     pub async fn app_resource_catalog_generation(
         &self,
         name: &str,
@@ -260,6 +263,7 @@ impl McpConnectionManager {
         }
     }
 
+    /// Opens or reuses a workspace-scoped HTTP connection bound to an MCP App call.
     pub async fn app_http_connection(
         &self,
         session: i64,

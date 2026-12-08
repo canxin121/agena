@@ -14,6 +14,7 @@ pub struct ToolManagedOutput {
 }
 
 impl ToolManagedOutput {
+    /// Creates a managed output descriptor referencing `path`.
     pub fn new(path: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -38,6 +39,7 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
+    /// Returns `true` when no payload, managed outputs, or truncation flag are present.
     pub fn is_empty(&self) -> bool {
         self.payload.is_empty()
             && self.non_object_payload.is_none()
@@ -45,6 +47,7 @@ impl ToolOutput {
             && !self.truncated
     }
 
+    /// Constructs a `ToolOutput` by cloning an optional JSON payload.
     pub fn from_json_payload(payload: Option<&serde_json::Value>) -> Result<Self, String> {
         Self::from_owned_json_payload(payload.cloned())
     }
@@ -63,6 +66,7 @@ impl ToolOutput {
         }
     }
 
+    /// Converts the structured payload back into a `serde_json::Value` by cloning.
     pub fn to_json_payload(&self) -> Option<serde_json::Value> {
         self.non_object_payload
             .as_ref()
@@ -77,11 +81,13 @@ impl ToolOutput {
             .or_else(|| (!self.payload.is_empty()).then(|| self.payload.into()))
     }
 
+    /// Records a spilled output file `path` and sets `truncated = true`.
     pub fn mark_truncated(&mut self, path: impl Into<String>) {
         self.managed_outputs.push(ToolManagedOutput::new(path));
         self.truncated = true;
     }
 
+    /// Returns `true` if the model-visible output was truncated or spilled to managed outputs.
     pub fn is_model_truncated(&self) -> bool {
         self.truncated || !self.managed_outputs.is_empty()
     }

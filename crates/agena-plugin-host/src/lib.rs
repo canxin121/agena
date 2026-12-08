@@ -6,15 +6,38 @@
 //! (in-process, cdylib, stdio, HTTP), dispatches hooks, multiplexes
 //! plugin→host callbacks, enforces quotas, and records logs and status.
 //!
-//! ## Key items
+//! ## Architecture and Module Boundaries
 //!
+//! - `host` — core runtime facade (`PluginHost`), build/hot-reload assembly
+//!   (`PluginHostBuildConfig`, `StaticPluginRegistration`), bidirectional
+//!   callback router (`HostHandle`, `PluginCallbackDispatcher`), and typed
+//!   lifecycle hook dispatch pipelines.
+//! - `config` & `profiles` — plugin configuration schema (`PluginsConfig`,
+//!   `ConfiguredPlugin`, `PluginPackage`), profile overlay resolution, and
+//!   secret-setting sentinel helpers (`secret_settings`).
+//! - `activation` & `services` — dependency graph planning, reload reuse
+//!   decisions (`plan_plugin_activation`, `plan_plugin_reload`), and
+//!   inter-plugin service export/import binding (`resolve_plugin_services`).
+//! - `effect_scope` & `event_pipeline` — generation-owned resource disposal
+//!   (`PluginEffectScope`) and typed async hook pipelines (guard, observe,
+//!   bail, transform, transform-bail, and around).
+//! - `registry` & `scoped_registry` — canonical tool lookup
+//!   (`PluginToolRegistry`) and layered scope-aware registrations
+//!   (`ScopedRegistry`).
+//! - `loader` & `transport` — artifact verification, manifest loading, and
+//!   transport implementations (in-process, stdio, HTTP, cdylib, wasm).
+//! - `dispatcher`, `quota`, `logs`, `status`, `schema`, & `web` — timeout-aware
+//!   RPC dispatch, per-plugin rate/call quotas, ring-buffered logs, runtime
+//!   health/status tracking, JSON Schema helpers, and plugin web asset serving.
+//!
+//! ## Key Entrypoints
+//!
+//! - [`PluginHost`] — main async facade for invoking tools, commands, services,
+//!   and lifecycle hooks across all active plugins.
 //! - [`HostError`] / [`TransportError`] — host and transport failures.
 //! - [`PluginToolRegistry`] — registry of tools published by loaded plugins.
 //! - [`sdk`] — re-export of the [`agena_plugin_sdk`] types used by the host.
 //! - [`HostThemePalette`] — theme palette provided to plugins by the host.
-//!
-//! The `host`, `loader`, `dispatcher`, `transport`, `quota`, `logs`, and
-//! `status` modules hold the concrete implementations.
 
 pub mod activation;
 pub mod config;

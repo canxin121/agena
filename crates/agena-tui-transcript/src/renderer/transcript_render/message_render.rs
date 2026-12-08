@@ -43,6 +43,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// both terminal pagers and text editors.
 pub(crate) const TRANSCRIPT_EXPORT_WIDTH: u16 = 120;
 
+/// Renders a `TranscriptEntry` as markdown text suitable for transcript export.
 pub fn render_entry_export(
     message: &TranscriptEntry,
     i18n: &I18n,
@@ -977,6 +978,7 @@ pub(crate) fn render_transcript_entries_export_markdown(
     out.join("\n")
 }
 
+/// Builds a concise single-line preview of a `TranscriptRun` for rewind dialogs.
 pub fn rewind_message_preview(message: &TranscriptRun, i18n: &I18n) -> String {
     entry_preview(&TranscriptEntry::from(message), i18n)
 }

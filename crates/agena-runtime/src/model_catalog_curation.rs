@@ -369,12 +369,14 @@ struct CatalogCandidate {
     definition: CatalogModelDefinition,
 }
 
+/// Applies public-catalog curation rules (filtering, normalization, and capability defaults) to `document`.
 pub fn curate_catalog_document(
     document: ModelCatalogDocument,
 ) -> Result<ModelCatalogDocument, ModelCatalogCurationError> {
     curate_catalog_document_with_mode(document, CatalogCurationMode::Public)
 }
 
+/// Applies live-provider curation rules to a dynamically discovered model catalog `document`.
 pub fn curate_live_catalog_document(
     document: ModelCatalogDocument,
 ) -> Result<ModelCatalogDocument, ModelCatalogCurationError> {

@@ -26,6 +26,9 @@ pub struct SeaPermissionRuleRepository {
 pub struct SeaPermissionRuleTransactionWriter;
 
 impl SeaPermissionRuleTransactionWriter {
+    /// Atomically inserts or updates `rule` within an existing SQLite
+    /// transaction, returning the resulting record and whether a new row was
+    /// created.
     pub async fn upsert_in_transaction(
         txn: &DatabaseTransaction,
         rule: &PersistedPermissionRule,
@@ -46,10 +49,12 @@ impl PermissionRuleTransactionWriter<DatabaseTransaction> for SeaPermissionRuleT
 }
 
 impl SeaPermissionRuleRepository {
+    /// Creates a repository using the same connection pool for reads and writes.
     pub fn new(db: Arc<DatabaseConnection>) -> Self {
         Self::with_reader(db.clone(), db)
     }
 
+    /// Creates a repository with separate writer and `query_only` reader pools.
     pub fn with_reader(db: Arc<DatabaseConnection>, reader: Arc<DatabaseConnection>) -> Self {
         Self { db, reader }
     }

@@ -1177,6 +1177,7 @@ impl PartDocumentCache {
 }
 
 impl Application {
+    /// Reads a structured document projection for a transcript part.
     pub async fn part_document(
         &self,
         part: &agena_api::part::PartResource,
@@ -1446,6 +1447,7 @@ impl Application {
         }
     }
 
+    /// Lists all registered operator-level tools.
     pub async fn list_operator_tools(&self) -> Vec<OperatorToolResource> {
         self.runtime_tools()
             .available_runtime_tools()
@@ -1472,6 +1474,7 @@ impl Application {
             .collect()
     }
 
+    /// Invokes an operator tool under the default sandbox policy.
     pub async fn invoke_operator_tool(
         &self,
         workspace_id: i64,
@@ -1483,6 +1486,7 @@ impl Application {
             .await
     }
 
+    /// Invokes an operator tool with explicit sandbox policy overrides.
     pub async fn invoke_operator_tool_with_sandbox(
         &self,
         workspace_id: i64,
@@ -1508,6 +1512,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    /// Invokes an operator tool without sandbox restrictions.
     pub async fn invoke_operator_tool_unrestricted(
         &self,
         workspace_id: i64,
@@ -1525,6 +1530,7 @@ impl Application {
         .await
     }
 
+    /// Invokes an operator tool with MCP permission overrides.
     pub async fn invoke_operator_tool_with_mcp_permissions(
         &self,
         workspace_id: i64,
@@ -1570,6 +1576,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    /// Lists tools available to CLI/operator callers inside a session.
     pub async fn session_tool_catalog(
         &self,
         session_id: i64,
@@ -1581,6 +1588,7 @@ impl Application {
             .map_err(runtime_tool_error_to_application)
     }
 
+    /// Invokes a session-scoped tool from a CLI or operator caller.
     pub async fn invoke_session_cli_tool(
         &self,
         session_id: i64,

@@ -21,8 +21,11 @@
 /// A command class a class default applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandClass {
+    /// Exact no-op shell commands (`true`, `:`, `false`) that cannot modify state.
     NoOp,
+    /// Routine development and inspection commands without shell metacharacters.
     Routine,
+    /// Destructive, privileged, or remote-code-execution shell commands.
     Dangerous,
 }
 

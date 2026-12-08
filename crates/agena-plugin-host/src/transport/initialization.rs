@@ -12,17 +12,26 @@ use crate::sdk::host_api::HostCallbackContext;
 use crate::sdk::rpc::method;
 use crate::sdk::{InitContext, InitOutcome, PluginKey, PluginManifest};
 
+/// Replayable inputs used to execute or re-execute `meta/init` on a transport.
 #[derive(Clone)]
 pub struct PluginInitialization {
+    /// Weak reference to the owning [`HostHandle`] for minting fresh callback tokens.
     pub host: Weak<HostHandle>,
+    /// Canonical key of the plugin being initialized.
     pub plugin_id: PluginKey,
+    /// Immutable manifest prefetched from `meta/manifest` for consistency checks.
     pub manifest: PluginManifest,
+    /// Host Agena version string advertised in `InitContext`.
     pub agena_version: String,
+    /// Workspace root path exposed to the plugin during initialization.
     pub workspace_root: PathBuf,
+    /// Validated plugin settings payload passed in `InitContext`.
     pub settings: serde_json::Value,
 }
 
 impl PluginInitialization {
+    /// Execute `meta/init` over `transport` using the workspace root callback context
+    /// and verify that the returned manifest and protocol version match.
     pub async fn initialize<T: PluginTransport + ?Sized>(
         &self,
         transport: &T,

@@ -6,6 +6,7 @@ use axum::{
 };
 use uuid::Uuid;
 
+/// HTTP handler listing external integration bindings for a source session.
 pub async fn list_integrations(
     State(state): State<AppState>,
     Path(source): Path<i64>,
@@ -18,6 +19,7 @@ pub async fn list_integrations(
         .map_err(Into::into)
 }
 
+/// HTTP handler creating a new external integration binding.
 pub async fn create_integration(
     State(state): State<AppState>,
     Path(source): Path<i64>,
@@ -31,6 +33,7 @@ pub async fn create_integration(
         .map_err(Into::into)
 }
 
+/// HTTP handler fetching detailed configuration and status for an integration binding.
 pub async fn integration_detail(
     State(state): State<AppState>,
     Path((source, id)): Path<(i64, Uuid)>,
@@ -43,6 +46,7 @@ pub async fn integration_detail(
         .map_err(Into::into)
 }
 
+/// HTTP handler executing a lifecycle control action on an integration binding.
 pub async fn control_integration(
     State(state): State<AppState>,
     Path((source, id)): Path<(i64, Uuid)>,
@@ -56,6 +60,7 @@ pub async fn control_integration(
         .map_err(Into::into)
 }
 
+/// HTTP handler updating the channel access policy for an integration binding.
 pub async fn update_channel_access(
     State(state): State<AppState>,
     Path((source, id)): Path<(i64, Uuid)>,
@@ -82,6 +87,7 @@ pub async fn platform_inventory(
         .map_err(Into::into)
 }
 
+/// HTTP handler listing participants in a channel resource associated with an integration.
 pub async fn channel_participants(
     State(state): State<AppState>,
     Path((source, id)): Path<(i64, Uuid)>,

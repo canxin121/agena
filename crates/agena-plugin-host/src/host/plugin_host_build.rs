@@ -101,6 +101,8 @@ type HostBuildFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<PluginHost>, HostError>> + Send>>;
 
 impl PluginHost {
+    /// Builds and initializes a new `PluginHost` from `build`, reusing the
+    /// previous host's callback dispatcher lineage when hot-reloading.
     pub fn new(build: PluginHostBuildConfig) -> HostBuildFuture {
         let dispatcher = build
             .previous

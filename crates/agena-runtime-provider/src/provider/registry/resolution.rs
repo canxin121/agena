@@ -31,6 +31,7 @@ impl ProviderRegistry {
         ))
     }
 
+    /// Resolves an `ExecutionSelection` into a validated `ModelRef`, or `None` if no provider is selected.
     pub fn resolve_default_model_selection(
         &self,
         selection: &agena_domain::ExecutionSelection,
@@ -47,18 +48,21 @@ impl ProviderRegistry {
         .map(Some)
     }
 
+    /// Returns `true` if `model` supports prompt continuation across turns.
     pub fn supports_prompt_continuation(&self, model: &ModelRef) -> Result<bool, ProviderError> {
         self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
             provider.supports_prompt_continuation_for_adapter(adapter_id, model_id)
         })
     }
 
+    /// Returns `true` if provider-native conversation compaction is enabled for `model`.
     pub fn native_compaction_enabled(&self, model: &ModelRef) -> Result<bool, ProviderError> {
         self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
             provider.native_compaction_enabled_for_adapter(adapter_id, model_id)
         })
     }
 
+    /// Returns the compaction configuration for `model`.
     pub fn compaction_config(
         &self,
         model: &ModelRef,
@@ -68,6 +72,7 @@ impl ProviderRegistry {
         })
     }
 
+    /// Returns the prompt-cache identity shape for `model`, if supported by the route.
     pub fn prompt_cache_shape(
         &self,
         model: &ModelRef,
@@ -95,6 +100,7 @@ impl ProviderRegistry {
             })
     }
 
+    /// Returns direct image capabilities for `model` when the provider-hosted `image_generation` route is enabled.
     pub fn image_capabilities(
         &self,
         model: &ModelRef,
@@ -111,10 +117,12 @@ impl ProviderRegistry {
         })
     }
 
+    /// Returns the identifiers of all currently registered providers.
     pub fn provider_ids(&self) -> Vec<String> {
         self.providers.keys().cloned().collect()
     }
 
+    /// Parses and validates a CLI/API target string (`provider/model` or `provider` + `--model`) into a `ModelRef`.
     pub fn resolve_model_target(
         &self,
         target: &str,
@@ -160,6 +168,7 @@ impl ProviderRegistry {
         })
     }
 
+    /// Validates explicit provider, optional adapter, and model identifiers into a `ModelRef`.
     pub fn resolve_model_selection(
         &self,
         provider_id: &str,

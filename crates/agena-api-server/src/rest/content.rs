@@ -10,6 +10,7 @@ use crate::error::ServerError;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters for cursor-paginated content reads.
 pub struct ContentReadQuery {
     pub epoch: Option<uuid::Uuid>,
     pub after: Option<u64>,
@@ -32,6 +33,7 @@ impl ContentReadQuery {
     }
 }
 
+/// HTTP handler reading a single `ContentPage` from a content resource.
 pub async fn read_content(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, ContentId)>,
@@ -46,6 +48,7 @@ pub async fn read_content(
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters for reading a content resource as plain UTF-8 text.
 pub struct ContentTextReadQuery {
     pub epoch: Option<uuid::Uuid>,
     pub after: Option<u64>,
@@ -54,6 +57,7 @@ pub struct ContentTextReadQuery {
     pub offset: usize,
 }
 
+/// HTTP handler returning a content resource's UTF-8 text payload.
 pub async fn read_content_text(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, resource_id)): Path<(i64, ContentId)>,
@@ -85,6 +89,7 @@ pub async fn read_content_text(
     crate::json_codec::response(page).await
 }
 
+/// HTTP handler opening an SSE stream of live `ContentPage` updates.
 pub async fn stream_content(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, ContentId)>,
@@ -133,6 +138,7 @@ pub async fn read_inline_ui_reference(
     Ok(response)
 }
 
+/// HTTP handler reading the latest validated `InlineSnapshot` for an inline UI reference.
 pub async fn read_inline_ui_snapshot(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, reference)): Path<(i64, String)>,
@@ -149,6 +155,7 @@ pub async fn read_inline_ui_snapshot(
     Ok(response)
 }
 
+/// HTTP handler opening an SSE stream of live `InlineSnapshot` updates.
 pub async fn stream_inline_ui(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, reference)): Path<(i64, String)>,

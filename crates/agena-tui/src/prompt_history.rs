@@ -52,6 +52,7 @@ impl SearchPickerItem for PromptHistorySearchResult {
     }
 }
 
+/// Search picker overlay specialized for searching previous prompt history entries.
 pub type PromptHistorySearchState =
     SearchPicker<PromptHistorySearchResult, SearchPickerNoCustom, (), Editor>;
 

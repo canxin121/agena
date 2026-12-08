@@ -113,12 +113,14 @@ impl Drop for CancelGuestOnDrop {
 }
 
 impl WasmTransport {
+    /// Read a `.wasm` module from `path` and instantiate a [`WasmTransport`].
     pub fn load(path: &Path) -> Result<Self, TransportError> {
         let bytes = std::fs::read(path)
             .map_err(|e| TransportError::Io(format!("read wasm `{}`: {e}", path.display())))?;
         Self::from_bytes(&bytes)
     }
 
+    /// Compile and instantiate a [`WasmTransport`] from raw WebAssembly module bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TransportError> {
         let mut config = Config::new();
         config.consume_fuel(true);

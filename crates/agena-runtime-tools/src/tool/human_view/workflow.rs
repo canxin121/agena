@@ -1385,6 +1385,7 @@ impl BuiltinHumanRenderer {
         }
     }
 
+    /// Projects an external-agent tool output into compact human-view presentation blocks.
     pub fn external_agent_blocks(raw: &RawOutput) -> Option<Vec<ViewBlock>> {
         Some(Self::compact_blocks(Self::project_external_agent(
             raw,

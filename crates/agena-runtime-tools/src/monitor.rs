@@ -143,6 +143,7 @@ pub enum ShellWakeReason {
 }
 
 impl ShellWakeReason {
+    /// Returns the stable snake_case wire label for this wake reason.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Exited => "exited",
@@ -330,6 +331,7 @@ pub trait MonitorListener: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// Summary returned when stopping a monitored background process or terminal.
 #[derive(Debug, Clone)]
 pub struct MonitorStopOutcome {
     pub summary: ProcessSummary,
@@ -548,6 +550,7 @@ impl Default for MonitorRegistry {
 }
 
 impl MonitorRegistry {
+    /// Creates a `MonitorRegistry` bound to the given Tokio runtime `handle`.
     pub fn from_handle(handle: Handle) -> Self {
         Self {
             terminals: crate::TerminalRegistry::from_handle(handle.clone()),

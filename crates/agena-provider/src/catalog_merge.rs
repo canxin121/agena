@@ -346,6 +346,7 @@ pub fn merge_speed_mode_request_override_fill_missing(
     merge_json_patch_maps_fill_missing(&mut current.body_patch, &next.body_patch);
 }
 
+/// Merges missing entries from `next` into `current` across a map of JSON patch values.
 pub fn merge_json_patch_maps_fill_missing(
     current: &mut BTreeMap<String, serde_json::Value>,
     next: &BTreeMap<String, serde_json::Value>,
@@ -360,6 +361,7 @@ pub fn merge_json_patch_maps_fill_missing(
     }
 }
 
+/// Recursively fills missing JSON object fields in `current` from `next`.
 pub fn merge_json_value_fill_missing(current: &mut serde_json::Value, next: &serde_json::Value) {
     if let (serde_json::Value::Object(current), serde_json::Value::Object(next)) = (current, next) {
         for (key, value) in next {
@@ -373,11 +375,13 @@ pub fn merge_json_value_fill_missing(current: &mut serde_json::Value, next: &ser
     }
 }
 
+/// Merges input and feature capability patches from `next` into `current`.
 pub fn merge_capability_patch(current: &mut ModelCapabilityPatch, next: &ModelCapabilityPatch) {
     merge_selection_patch(&mut current.input, next.input.as_ref());
     merge_selection_patch(&mut current.features, next.features.as_ref());
 }
 
+/// Merges an optional `CapabilitySelectionPatch` from `next` into `current`.
 pub fn merge_selection_patch<T: Clone + PartialEq>(
     current: &mut Option<CapabilitySelectionPatch<T>>,
     next: Option<&CapabilitySelectionPatch<T>>,
@@ -395,6 +399,7 @@ pub fn merge_selection_patch<T: Clone + PartialEq>(
         CapabilitySelectionPatch::optional_from_supported_unsupported(supported, unsupported);
 }
 
+/// Appends elements from `next` into `current` that are not already present.
 pub fn merge_unique<T: Clone + PartialEq>(current: &mut Vec<T>, next: &[T]) {
     for value in next {
         if !current.contains(value) {
@@ -415,6 +420,7 @@ fn merge_unique_without_conflicts<T: Clone + PartialEq>(
     }
 }
 
+/// Merges missing `ModelPricing` fields from `next` into `current`.
 pub fn merge_model_pricing(current: &mut Option<ModelPricing>, next: Option<&ModelPricing>) {
     match (current.as_mut(), next) {
         (None, Some(next)) => *current = Some(next.clone()),

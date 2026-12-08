@@ -9,15 +9,21 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 /// Lifecycle state of an activity: pending, in progress, or terminal.
 pub enum ActivityState {
+    /// Created and queued, not yet running.
     #[default]
     Pending,
+    /// Actively executing.
     InProgress,
+    /// Finished successfully.
     Completed,
+    /// Terminated with an error.
     Failed,
+    /// Cancelled before completion.
     Cancelled,
 }
 
 impl ActivityState {
+    /// Returns `true` for `Completed`, `Failed`, or `Cancelled`.
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
@@ -41,14 +47,22 @@ pub struct ActivityProvenance {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "activity_type", rename_all = "snake_case")]
 pub enum ActivityPayload {
+    /// Attached or referenced external/workspace resource.
     Resource(ResourceActivity),
+    /// User-selected skill reference scoped to a turn.
     #[serde(alias = "command_reference")]
     SkillReference(SkillReferenceActivity),
+    /// Inline text or code snippet artifact.
     TextArtifact(TextArtifactActivity),
+    /// Model reasoning trace.
     Reasoning(ReasoningActivity),
+    /// Collapsible assistant reply text segment between or after tool calls.
     TextSegment(TextSegmentActivity),
+    /// Interactive user prompt and reply.
     Interaction(InteractionActivity),
+    /// User-facing execution error or retry status.
     Error(ErrorActivity),
+    /// Runtime-originated human-facing notice.
     Notice(NoticeActivity),
 }
 
@@ -87,14 +101,18 @@ pub enum ResourceReference {
     },
 }
 
+/// How a `ResourceActivity` is delivered to the model.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceDelivery {
+    /// Passed as a reference only (not inlined as model media input).
     #[default]
     Reference,
+    /// Inlined or uploaded as direct model input.
     ModelInput,
 }
 impl ResourceDelivery {
+    /// Returns `true` when delivery is `ResourceDelivery::Reference`.
     pub fn is_reference(&self) -> bool {
         matches!(self, Self::Reference)
     }
@@ -143,6 +161,7 @@ pub struct SkillReferenceActivity {
 }
 
 impl SkillReferenceActivity {
+    /// Constructs a skill reference advertised by an external ACP agent.
     pub fn external(agent: crate::ExternalAgent, name: String, description: String) -> Self {
         Self {
             name,
@@ -230,10 +249,12 @@ pub struct OperationAuthorization {
 }
 
 impl OperationAuthorization {
+    /// Returns `true` when no permission records have been attached.
     pub fn is_empty(&self) -> bool {
         self.permissions.is_empty()
     }
 
+    /// Creates an authorization history seeded with a single pending `request`.
     pub fn pending(request: PermissionRequest) -> Self {
         Self {
             permissions: vec![OperationPermission {
@@ -244,24 +265,28 @@ impl OperationAuthorization {
         }
     }
 
+    /// Iterates over permission requests that have not yet received a reply.
     pub fn awaiting(&self) -> impl Iterator<Item = &OperationPermission> {
         self.permissions
             .iter()
             .filter(|permission| permission.reply.is_none())
     }
 
+    /// Looks up a permission record by `request_id`.
     pub fn find(&self, request_id: &str) -> Option<&OperationPermission> {
         self.permissions
             .iter()
             .find(|permission| permission.request.request_id == request_id)
     }
 
+    /// Looks up a mutable permission record by `request_id`.
     pub fn find_mut(&mut self, request_id: &str) -> Option<&mut OperationPermission> {
         self.permissions
             .iter_mut()
             .find(|permission| permission.request.request_id == request_id)
     }
 
+    /// Appends a pending `request` if its `request_id` is not already recorded.
     pub fn push_pending(&mut self, request: PermissionRequest) -> bool {
         if self.find(request.request_id.as_str()).is_some() {
             return false;
@@ -274,6 +299,7 @@ impl OperationAuthorization {
         true
     }
 
+    /// Records `reply` for an unanswered permission request, returning `false` if unknown or already answered.
     pub fn record_reply(&mut self, reply: PermissionReply, replied_at_ms: i64) -> bool {
         let Some(permission) = self.find_mut(reply.request_id.as_str()) else {
             return false;
@@ -364,6 +390,7 @@ pub enum ComposerNode {
 }
 
 impl ComposerNode {
+    /// Wraps a `ComposerActivity` as a `ComposerNode::Activity`.
     pub fn activity(activity: ComposerActivity) -> Self {
         Self::Activity {
             activity: Box::new(activity),
@@ -387,6 +414,7 @@ pub struct ComposerActivity {
 pub struct ComposerDocument(pub Vec<ComposerNode>);
 
 impl ComposerDocument {
+    /// Returns `true` when the document has no activities and only whitespace text.
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|node| match node {
             ComposerNode::Text { text } => text.trim().is_empty(),
@@ -394,6 +422,7 @@ impl ComposerDocument {
         })
     }
 
+    /// Concatenates all plain-text nodes in the document.
     pub fn text(&self) -> String {
         self.0
             .iter()
@@ -404,6 +433,7 @@ impl ComposerDocument {
             .collect()
     }
 
+    /// Iterates over the `ActivityId`s of all embedded activity nodes.
     pub fn activity_ids(&self) -> impl Iterator<Item = ActivityId> + '_ {
         self.0.iter().filter_map(|node| match node {
             ComposerNode::Activity { activity } => Some(activity.id),
@@ -416,9 +446,13 @@ impl ComposerDocument {
 #[serde(rename_all = "snake_case")]
 /// Outcome of requesting cancellation of an execution.
 pub enum CancellationResult {
+    /// Cancellation signal was delivered to the running execution.
     CancellationRequested,
+    /// Execution had already reached a terminal state.
     AlreadyTerminal,
+    /// No active execution was found for the target.
     NotFound,
+    /// Target execution ID did not match the session's active execution.
     ExecutionMismatch,
 }
 

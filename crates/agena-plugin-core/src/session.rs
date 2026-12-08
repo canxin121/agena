@@ -1,3 +1,5 @@
+//! Built-in session inspection, search, and executable-discovery plugin (`agena.session`).
+
 use agena_macros::ToolInput;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,8 +19,11 @@ use agena_plugin_host::sdk::{
 };
 use agena_plugin_host::{PluginError, PluginHost};
 
+/// Canonical plugin ID for the bundled session plugin (`agena.session`).
 pub const SESSION_PLUGIN_ID: &str = "agena.session";
 
+/// Built-in plugin exposing tools to inspect and manage the current session,
+/// search conversation history, and discover workspace executables.
 pub struct SessionPlugin {
     inner: WorkflowPlugin,
     catalog_digest: Mutex<Option<ToolCatalogDigest>>,
@@ -193,6 +198,7 @@ fn git_facts(
     ),
 )]
 impl SessionPlugin {
+    /// Creates a new `SessionPlugin` instance.
     pub fn new() -> Self {
         Self {
             inner: WorkflowPlugin::new(),

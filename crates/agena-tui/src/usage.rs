@@ -40,6 +40,7 @@ impl UsageDashboardView {
         Self::Sessions,
     ];
 
+    /// Cycles to another `UsageDashboardView` offset by `delta` with wrap-around.
     pub fn cycle(self, delta: isize) -> Self {
         let index = Self::ALL
             .iter()
@@ -60,6 +61,7 @@ pub enum UsageDashboardSort {
 }
 
 impl UsageDashboardSort {
+    /// Advances to the next `UsageDashboardSort` criterion.
     pub fn next(self) -> Self {
         match self {
             Self::Cost => Self::Tokens,
@@ -161,10 +163,12 @@ pub struct UsageDashboardData {
 }
 
 impl UsageDashboardData {
+    /// Returns the number of breakdown rows available for `view`.
     pub fn row_count(&self, view: UsageDashboardView) -> usize {
         self.rows_for_view(view).len()
     }
 
+    /// Returns the rows for `view` sorted according to `sort`.
     pub fn sorted_rows(
         &self,
         view: UsageDashboardView,
@@ -175,6 +179,7 @@ impl UsageDashboardData {
         rows
     }
 
+    /// Returns the `UsageDashboardSessionLink` for the currently selected row, if applicable.
     pub fn selected_session(
         &self,
         presentation: &UsageDashboardPresentation,
@@ -195,6 +200,7 @@ impl UsageDashboardData {
     }
 }
 
+/// Compares two `UsageDashboardTotals` records according to `sort`.
 pub fn usage_dashboard_sort_order(
     sort: UsageDashboardSort,
     left: &UsageDashboardTotals,
@@ -212,6 +218,7 @@ pub fn usage_dashboard_sort_order(
 }
 
 impl UsageDashboardPresentation {
+    /// Creates a `UsageDashboardPresentation` with subagent usage included by default.
     pub fn new() -> Self {
         Self {
             include_subagents: true,
@@ -256,6 +263,7 @@ impl UsageDashboardPresentation {
         effect
     }
 
+    /// Moves the selected row index by `delta` within `row_count`.
     pub fn move_selection(&mut self, row_count: usize, delta: isize) {
         if row_count == 0 {
             self.selected = 0;
@@ -264,10 +272,12 @@ impl UsageDashboardPresentation {
         self.selected = (self.selected as isize + delta).clamp(0, row_count as isize - 1) as usize;
     }
 
+    /// Clamps the selected row index to remain within `row_count`.
     pub fn clamp_selection(&mut self, row_count: usize) {
         self.selected = self.selected.min(row_count.saturating_sub(1));
     }
 
+    /// Resets row selection and scroll offset back to zero.
     pub fn reset_selection(&mut self) {
         self.selected = 0;
         self.scroll = 0;
@@ -319,6 +329,7 @@ fn cycle_model_filter(
     presentation.model_filter = choices[next].clone();
 }
 
+/// Returns the localized label for a `UsageDashboardView`.
 pub fn usage_dashboard_view_label(i18n: &I18n, view: UsageDashboardView) -> String {
     i18n.text(match view {
         UsageDashboardView::Overview => "usage-view-overview",
@@ -329,6 +340,7 @@ pub fn usage_dashboard_view_label(i18n: &I18n, view: UsageDashboardView) -> Stri
     })
 }
 
+/// Returns the localized label for a `UsageDashboardSort`.
 pub fn usage_dashboard_sort_label(i18n: &I18n, sort: UsageDashboardSort) -> String {
     i18n.text(match sort {
         UsageDashboardSort::Cost => "usage-sort-cost",

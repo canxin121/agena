@@ -6,6 +6,7 @@ use crate::provider_studio::save::{default_speed_mode_name, default_thinking_mod
 use crate::{Application, ApplicationError};
 
 impl Application {
+    /// Resolves the effective provider and model configuration for a set of run options.
     pub fn resolved_model_for_run_options(
         &self,
         request: &agena_api::resource::RunOptions,

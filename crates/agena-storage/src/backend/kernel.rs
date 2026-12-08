@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::kernel::watch::ChangeFeed;
 use crate::kernel::*;
 
+/// Execution attempt ownership scope binding session, execution, generation, and server epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub session: SessionId,
@@ -30,13 +31,17 @@ pub struct ActivityScope {
     pub epoch: KernelEpoch,
 }
 
+/// Writer authority for a content stream, owned either by an execution attempt or a background activity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputScope {
+    /// Stream owned by a claimed execution attempt.
     Attempt(Scope),
+    /// Stream owned by an independent background activity.
     Activity(ActivityScope),
 }
 
 impl OutputScope {
+    /// Returns the owning session ID for either scope variant.
     pub fn session(self) -> SessionId {
         match self {
             Self::Attempt(scope) => scope.session,
@@ -44,6 +49,8 @@ impl OutputScope {
         }
     }
 
+    /// Verifies that `self` matches `other`, returning `StaleAttempt` on generation
+    /// mismatch and `Ownership` on any other scope mismatch.
     pub fn check(self, other: Self) -> Result<()> {
         if let (Self::Attempt(a), Self::Attempt(b)) = (self, other)
             && a.generation != b.generation
@@ -57,6 +64,7 @@ impl OutputScope {
     }
 }
 
+/// Target context for writing a native assistant document update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AssistantDocumentTarget {
     Round { scope: Scope, round: RoundId },
@@ -64,6 +72,7 @@ pub enum AssistantDocumentTarget {
 }
 
 impl AssistantDocumentTarget {
+    /// Returns the session ID targeted by this document update.
     pub fn session(&self) -> SessionId {
         match self {
             Self::Round { scope, .. } => scope.session,
@@ -72,6 +81,8 @@ impl AssistantDocumentTarget {
     }
 }
 
+/// Serialized command envelope submitted to `KernelBackend::commit` with an
+/// idempotent `RequestId`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     RecordCompaction {
@@ -485,6 +496,7 @@ mod native_history_turns {
     }
 }
 
+/// Lease pinning an uploaded or readable managed blob against garbage collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobLease {
     pub id: BlobId,
@@ -493,6 +505,7 @@ pub struct BlobLease {
     pub epoch: KernelEpoch,
 }
 
+/// Stored metadata for a managed blob, before or after finalization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobRecord {
     pub id: BlobId,
@@ -500,12 +513,14 @@ pub struct BlobRecord {
     pub sha256: Option<[u8; 32]>,
 }
 
+/// Active GC pin paired with its blob metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobPin {
     pub lease: BlobLease,
     pub record: BlobRecord,
 }
 
+/// Counts of retired pins, chunks, and blobs reclaimed by a blob GC pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlobGc {
     pub retired: u64,
@@ -513,6 +528,7 @@ pub struct BlobGc {
     pub blobs: u64,
 }
 
+/// Lease pinning an immutable history membership snapshot for forward pagination or export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistorySnapshotLease {
     pub token: CommandId,
@@ -521,11 +537,13 @@ pub struct HistorySnapshotLease {
     pub epoch: KernelEpoch,
 }
 
+/// Opened history snapshot lease and its initial metadata view.
 pub struct HistorySnapshotOpened {
     pub lease: HistorySnapshotLease,
     pub info: ReadView<HistorySnapshotInfo>,
 }
 
+/// Counts of snapshot roots, references, and segments reclaimed by a snapshot GC pass.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HistorySnapshotGc {
     pub roots: usize,
@@ -538,15 +556,19 @@ pub struct HistorySnapshotGc {
 #[derive(Clone)]
 pub struct KernelMaintenance(Arc<dyn KernelBackend>);
 impl KernelMaintenance {
+    /// Reclaims released history snapshot pins and unreferenced membership segments.
     pub async fn collect_history_snapshots(&self) -> Result<HistorySnapshotGc> {
         self.0.collect_history_snapshots().await
     }
+    /// Clears the backend's in-memory read cache.
     pub fn invalidate_read_cache(&self) {
         self.0.invalidate_read_cache();
     }
+    /// Wraps a `KernelBackend` in an infrastructure maintenance handle.
     pub fn new(backend: Arc<dyn KernelBackend>) -> Self {
         Self(backend)
     }
+    /// Reclaims unreferenced blob pins, chunks, and descriptors.
     pub async fn collect_blobs(&self) -> Result<BlobGc> {
         self.0.collect_blobs().await
     }
@@ -581,6 +603,7 @@ impl KernelMaintenance {
     }
 }
 
+/// Typed mutation payload returned inside a `CommitReceipt` from `KernelBackend::commit`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum Mutation {
@@ -624,6 +647,7 @@ pub enum Mutation {
     Retention(ContentRetention),
 }
 
+/// Producer-supplied event payload passed to `KernelBackend::append_event`.
 pub enum EventInput {
     Mixed(Box<agena_domain::ContentInput>),
     Log {
@@ -639,6 +663,9 @@ pub enum EventInput {
     },
 }
 
+/// Infrastructure SPI implemented by concrete session-kernel storage backends
+/// (such as `SqliteKernel` in `agena-storage-sqlite`). Application code consumes
+/// the capability-scoped wrappers in `KernelPorts` rather than this trait directly.
 #[async_trait]
 pub trait KernelBackend: Send + Sync {
     async fn storage_list(&self, query: SessionStorageQuery) -> Result<SessionStorageList>;
@@ -1022,6 +1049,7 @@ pub trait KernelBackend: Send + Sync {
     ) -> Result<ReadView<HistoryPage>>;
 }
 
+/// Bundle of capability-scoped session-kernel ports created by `session_kernel`.
 #[derive(Clone)]
 pub struct KernelPorts {
     pub sessions: SessionCommands,
@@ -1030,6 +1058,7 @@ pub struct KernelPorts {
 }
 
 impl KernelPorts {
+    /// Returns a `SessionStorage` management handle backed by the same kernel.
     pub fn storage(&self) -> SessionStorage {
         SessionStorage(self.reader.0.backend.clone())
     }
@@ -1041,6 +1070,8 @@ impl KernelPorts {
     }
 }
 
+/// Composes capability-scoped `KernelPorts` (`SessionCommands`, `ExecutorCommands`,
+/// and `KernelReader`) over a concrete `KernelBackend` and process `KernelEpoch`.
 pub fn session_kernel(backend: Arc<dyn KernelBackend>, epoch: KernelEpoch) -> KernelPorts {
     let inner = Arc::new(crate::kernel::KernelInner { backend, epoch });
     KernelPorts {

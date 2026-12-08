@@ -1,3 +1,5 @@
+//! Bot profile and bot-session HTTP endpoints on `AgenaClient`.
+
 use super::{AgenaClient, ClientError};
 use agena_api::bot::*;
 use uuid::Uuid;
@@ -15,6 +17,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Lists configured bot profiles, optionally including archived bots.
     pub async fn list_bots(&self, include_archived: bool) -> Result<BotList, ClientError> {
         let response = self
             .send_request(
@@ -26,6 +29,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Creates a new bot profile.
     pub async fn create_bot(&self, request: &BotCreate) -> Result<BotProfile, ClientError> {
         let body = serde_json::json!(request);
         let response = self
@@ -38,6 +42,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Fetches a single bot profile by its UUID.
     pub async fn get_bot(&self, id: Uuid) -> Result<BotProfile, ClientError> {
         let response = self
             .send_request(
@@ -49,6 +54,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Updates an existing bot profile by its UUID.
     pub async fn update_bot(
         &self,
         id: Uuid,
@@ -65,6 +71,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Archives or unarchives a bot profile by its UUID.
     pub async fn archive_bot(
         &self,
         id: Uuid,
@@ -101,6 +108,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Ensures the named bot's local session exists and returns its binding.
     pub async fn ensure_named_bot_session(&self, id: Uuid) -> Result<BotSession, ClientError> {
         let response = self
             .send_request(

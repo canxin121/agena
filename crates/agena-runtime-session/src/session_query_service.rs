@@ -72,6 +72,7 @@ pub struct SessionQueryError {
 }
 
 impl SessionQueryError {
+    /// Creates an internal session-query error from a diagnostic value.
     pub fn internal(diagnostic: impl std::fmt::Display) -> Self {
         Self {
             failure: Box::new(crate::service_failure::unexpected_service_failure(
@@ -82,6 +83,7 @@ impl SessionQueryError {
         }
     }
 
+    /// Creates an internal session-query error from an error's formatted source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::internal(agena_failure::diagnostic::format_error_chain(error))
     }

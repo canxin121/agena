@@ -11,6 +11,7 @@ use serde_json::Value;
 pub use agena_runtime_provider::AuthFlowContinueInput as RuntimeAuthFlowContinue;
 pub use agena_session_api::management::provider::ProviderAvailabilityStatus;
 
+/// Error returned by `RuntimeProviderAuthService` credential and login-flow operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeProviderAuthError {
     #[error("{0}")]
@@ -83,6 +84,7 @@ pub struct RuntimeCredentialRecord {
     pub updated_at_ms: i64,
 }
 
+/// Parameters required to start an interactive provider authentication flow.
 #[derive(Clone)]
 pub struct RuntimeAuthFlowStart {
     pub method_id: AuthMethodId,
@@ -106,6 +108,7 @@ impl fmt::Debug for RuntimeAuthFlowStart {
     }
 }
 
+/// Result of starting or advancing an interactive provider authentication flow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeAuthFlowResult {
     /// ID of the running flow, used to continue or cancel it.

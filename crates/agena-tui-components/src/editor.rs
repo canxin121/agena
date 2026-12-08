@@ -57,6 +57,7 @@ struct EditorElement {
 }
 
 impl Editor {
+    /// Creates an `Editor` initialized with sanitized `text` and cursor at the end.
     pub fn from_text(text: String) -> Self {
         let text = sanitize_editor_text(&text);
         let cursor = text.len();
@@ -70,10 +71,12 @@ impl Editor {
         }
     }
 
+    /// Returns the current editor buffer text.
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// Returns the current cursor byte offset within the buffer.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -88,6 +91,7 @@ impl Editor {
         self.preferred_column = None;
     }
 
+    /// Replaces the editor text with sanitized `text` and resets layout and cursor.
     pub fn set_text(&mut self, text: String) {
         self.text = sanitize_editor_text(&text);
         self.layout = Default::default();
@@ -96,6 +100,7 @@ impl Editor {
         self.elements.clear();
     }
 
+    /// Registers atomic element byte ranges tracked within the editor buffer.
     pub fn set_elements(&mut self, elements: Vec<Range<usize>>) {
         let mut normalized = elements
             .into_iter()
@@ -111,6 +116,7 @@ impl Editor {
         self.cursor = self.clamp_pos_to_nearest_boundary(self.cursor);
     }
 
+    /// Returns the current atomic element byte ranges in the buffer.
     pub fn draft_elements(&self) -> Vec<Range<usize>> {
         self.elements
             .iter()
@@ -118,6 +124,7 @@ impl Editor {
             .collect()
     }
 
+    /// Returns the text slices corresponding to each tracked atomic element.
     pub fn element_texts(&self) -> Vec<String> {
         self.elements
             .iter()
@@ -125,6 +132,7 @@ impl Editor {
             .collect()
     }
 
+    /// Clears the editor buffer, elements, and cursor state.
     pub fn clear(&mut self) {
         self.text.clear();
         self.layout = Default::default();
@@ -133,11 +141,13 @@ impl Editor {
         self.elements.clear();
     }
 
+    /// Inserts a single character at the current cursor position.
     pub fn insert_char(&mut self, ch: char) {
         let mut buffer = [0_u8; 4];
         self.insert_str(ch.encode_utf8(&mut buffer));
     }
 
+    /// Inserts sanitized `text` at the current cursor position.
     pub fn insert_str(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -146,6 +156,7 @@ impl Editor {
         self.insert_str_at(at, text);
     }
 
+    /// Inserts sanitized `text` as an atomic element token at the cursor position.
     pub fn insert_element(&mut self, text: &str) {
         let text = sanitize_editor_text(text);
         if text.is_empty() {
@@ -160,6 +171,7 @@ impl Editor {
         self.preferred_column = None;
     }
 
+    /// Returns the number of newline-separated logical lines in the buffer.
     pub fn logical_line_count(&self) -> usize {
         self.logical_lines().len()
     }
@@ -208,14 +220,17 @@ impl Editor {
         lines
     }
 
+    /// Handles a single-line editing `KeyEvent`.
     pub fn handle_line_input_key(&mut self, key: KeyEvent) {
         self.handle_input_key(key, false);
     }
 
+    /// Handles a multiline editing `KeyEvent`.
     pub fn handle_multiline_input_key(&mut self, key: KeyEvent) {
         self.handle_input_key(key, true);
     }
 
+    /// Computes a wrapped `EditorView` viewport for the given `width` and `height`.
     pub fn render_view(&self, width: u16, height: u16) -> EditorView {
         let width = max(width as usize, 1);
         let height = max(height as usize, 1);
@@ -348,6 +363,7 @@ impl Editor {
         }
     }
 
+    /// Inserts a newline character at the current cursor position.
     pub fn insert_explicit_newline(&mut self) {
         self.insert_newline();
     }
@@ -427,6 +443,7 @@ impl Editor {
         self.preferred_column = Some(target_col);
     }
 
+    /// Returns `true` if the cursor is currently on the first logical line.
     pub fn cursor_on_first_line(&self) -> bool {
         self.current_line_index() == 0
     }
@@ -884,6 +901,7 @@ impl Editor {
         }
     }
 
+    /// Removes the byte range `[start, end)` (expanding across atomic elements) and returns the removed text.
     pub fn remove_range(&mut self, start: usize, end: usize) -> String {
         let range = self.expand_range_to_element_boundaries(
             min(start, self.text.len())..min(end, self.text.len()),
@@ -996,6 +1014,7 @@ impl Editor {
         self.adjust_pos_out_of_elements(pos, false)
     }
 
+    /// Inserts sanitized `text` at byte offset `at`, clamping to a valid character boundary.
     pub fn insert_str_at(&mut self, at: usize, text: &str) {
         let at = self.clamp_pos_for_insertion(at);
         let text = sanitize_editor_text(text);

@@ -17,6 +17,8 @@ impl Default for ContextPolicy {
 }
 
 impl ContextPolicy {
+    /// Computes the character count at which proactive compaction should begin
+    /// given `max_prompt_chars` and `prompt_budget_headroom_pct`.
     pub fn proactive_char_threshold(&self, max_prompt_chars: usize) -> usize {
         if self.prompt_budget_headroom_pct == 0 || self.prompt_budget_headroom_pct >= 100 {
             return max_prompt_chars;

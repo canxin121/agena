@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+/// Merges incoming OpenAI-compatible `reasoning_details` JSON into `target`.
 pub fn merge_openai_chat_reasoning_details(target: &mut Option<Value>, incoming: &Value) {
     if !reasoning_detail_value_is_meaningful(incoming) {
         return;

@@ -26,14 +26,19 @@ use crate::ProviderError;
 const PENDING_FLOW_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_PENDING_FLOWS: usize = 256;
 
+/// Errors returned by `AuthFlowEngine` when starting or continuing a login flow.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthFlowError {
+    /// The requested flow or existing credential was not found, expired, or cancelled.
     #[error("{0}")]
     NotFound(String),
+    /// Invalid method ID, flow ID, config schema, or owner mismatch.
     #[error("{0}")]
     InvalidInput(String),
+    /// The concurrent pending login flow limit has been reached.
     #[error("{0}")]
     TooManyFlows(String),
+    /// Underlying provider or vault error.
     #[error(transparent)]
     Provider(#[from] ProviderError),
 }
@@ -47,16 +52,22 @@ impl AuthFlowError {
     }
 }
 
+/// Input parameters for starting a provider authentication login flow.
 #[derive(Clone)]
 pub struct AuthFlowStartInput {
+    /// Registered authentication method identifier.
     pub method_id: AuthMethodId,
     /// ID of the login flow declared on the method descriptor.
     pub flow_id: String,
+    /// Non-secret authentication method configuration values.
     pub config: BTreeMap<String, Value>,
+    /// Initial form field values supplied by the caller.
     pub form_values: BTreeMap<String, Value>,
+    /// OAuth redirect URI allocated by the host, if applicable.
     pub redirect_uri: Option<String>,
     /// Selected by the host when restarting authentication for a credential.
     pub existing_credential_id: Option<CredentialId>,
+    /// Whether a completed credential should be stored as staged (with TTL) instead of active.
     pub staged: bool,
 }
 
@@ -70,12 +81,18 @@ impl fmt::Debug for AuthFlowStartInput {
     }
 }
 
+/// Input parameters for advancing an in-progress provider authentication login flow.
 #[derive(Clone, Default)]
 pub struct AuthFlowContinueInput {
+    /// Form field values submitted for the current step.
     pub form_values: BTreeMap<String, Value>,
+    /// Full OAuth callback URL received by the host, if applicable.
     pub callback_url: Option<String>,
+    /// Authorization code extracted from an OAuth callback, if applicable.
     pub code: Option<String>,
+    /// OAuth state token extracted from a callback, if applicable.
     pub state: Option<String>,
+    /// Whether this call is a polling tick (for example, device-code flow polling).
     pub poll: bool,
 }
 
@@ -87,12 +104,16 @@ impl fmt::Debug for AuthFlowContinueInput {
     }
 }
 
+/// Public result returned after starting or continuing a provider authentication flow.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AuthFlowExecutionResult {
     /// Opaque ID of this execution, used to continue or cancel it.
     pub flow_id: String,
+    /// Authentication method identifier associated with this flow.
     pub method_id: AuthMethodId,
+    /// Public, redacted step representation safe to return to UI/API clients.
     pub step: PublicAuthFlowStep,
+    /// Stored credential metadata when the flow has completed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<StoredCredentialMetadata>,
 }
@@ -125,6 +146,7 @@ impl Default for AuthFlowEngine {
 }
 
 impl AuthFlowEngine {
+    /// Creates a new `AuthFlowEngine` with bounded concurrent flow slots.
     pub fn new() -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
@@ -132,6 +154,7 @@ impl AuthFlowEngine {
         }
     }
 
+    /// Validates inputs, starts a login flow, and stores any private flow state until completion.
     pub async fn start_flow(
         &self,
         registry: &AuthMethodRegistry,
@@ -222,6 +245,7 @@ impl AuthFlowEngine {
         }
     }
 
+    /// Advances a pending login flow identified by `flow_id` and persists credentials upon completion.
     pub async fn continue_flow(
         &self,
         registry: &AuthMethodRegistry,
@@ -291,6 +315,7 @@ impl AuthFlowEngine {
         project_step(flow_id, context, step, vault).await
     }
 
+    /// Cancels and removes a pending login flow, returning `true` if it was present.
     pub async fn cancel_flow(&self, flow_id: &str) -> bool {
         self.current_flows().remove(flow_id).is_some()
     }

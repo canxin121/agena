@@ -3,9 +3,13 @@ use crate::{DecisionTraceStep, PermissionMode, PermissionScope};
 /// The outcome of evaluating a permission policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionDecision {
+    /// Action is permitted immediately.
     Allow,
+    /// Action should be evaluated by the automatic-approval classifier.
     Auto { reason: String },
+    /// Action requires interactive user confirmation.
     Ask { reason: String },
+    /// Action is denied by policy.
     Deny { reason: String },
 }
 
@@ -29,6 +33,7 @@ pub fn decide_from_mode(mode: PermissionMode, reason: impl Into<String>) -> Perm
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// How a permission request was resolved.
 pub enum PermissionResolutionSource {
+    /// Matched a persisted allow or deny rule.
     PersistedRule {
         rule_id: Option<i64>,
         revision_ms: Option<i64>,
@@ -37,6 +42,7 @@ pub enum PermissionResolutionSource {
         reason: Option<String>,
         operator: Option<String>,
     },
+    /// Resolved from static configuration policy.
     StaticPolicy,
 }
 

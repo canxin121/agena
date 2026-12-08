@@ -65,6 +65,7 @@ pub struct KernelRoundRequest {
 }
 
 impl KernelRoundRequest {
+    /// Creates a new kernel round processor bound to a session run and tool executor.
     pub fn new(
         round: RoundHandle,
         mut prompt: KernelPrompt,
@@ -91,6 +92,7 @@ impl KernelRoundRequest {
 }
 
 #[derive(Clone)]
+/// Tool API call emitted by a model round and recorded by the kernel processor.
 pub struct KernelToolApiCall {
     pub tool: ToolHandle,
     pub call: agena_domain::ToolApiCall,
@@ -365,6 +367,7 @@ impl SessionProcessor {
 }
 
 impl KernelRoundRun {
+    /// Returns the durable `RoundId` assigned to this kernel execution round.
     pub fn round_id(&self) -> RoundId {
         self.round.id()
     }
@@ -378,6 +381,7 @@ impl KernelRoundRun {
             && self.native.is_empty()
             && self.hosted.is_empty()
     }
+    /// Returns the terminal `KernelRoundOutcome` once the round completes, if available.
     pub fn outcome(&self) -> Option<&KernelRoundOutcome> {
         self.outcome.as_ref()
     }

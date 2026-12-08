@@ -17,12 +17,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// Wraps a domain `Failure` into a public wire `ApiError`.
     pub fn from_failure(problem: Failure) -> Self {
         Self {
             problem: problem.into(),
         }
     }
 
+    /// Builds a caller-input validation error (`request.invalid`).
     pub fn bad_request(message: &'static str) -> Self {
         Self::new(
             "request.invalid",
@@ -34,6 +36,7 @@ impl ApiError {
         )
     }
 
+    /// Builds a missing-resource error (`resource.not_found`).
     pub fn not_found(message: &'static str) -> Self {
         Self::new(
             "resource.not_found",
@@ -45,6 +48,7 @@ impl ApiError {
         )
     }
 
+    /// Builds a resource state/revision conflict error (`resource.conflict`).
     pub fn conflict(message: &'static str) -> Self {
         Self::new(
             "resource.conflict",
@@ -59,7 +63,7 @@ impl ApiError {
     /// Creates an unexpected public failure. The diagnostic is reduced to a
     /// scrubbed root cause so the client receives a real, human-readable
     /// message instead of a generic fallback. Callers should also log the full
-    /// diagnostic in the diagnostic channel for correlation via [`FailureId`].
+    /// diagnostic in the diagnostic channel for correlation via `FailureId`.
     pub fn internal(diagnostic: impl Into<String>) -> Self {
         let diagnostic = diagnostic.into();
         let user = UserPresentation::validated_with_context("internal-unexpected", &diagnostic);
@@ -73,6 +77,7 @@ impl ApiError {
         )
     }
 
+    /// Builds a malformed protocol frame error (`protocol.invalid_message`).
     pub fn protocol(_diagnostic: impl Into<String>) -> Self {
         Self::new(
             "protocol.invalid_message",
@@ -87,6 +92,7 @@ impl ApiError {
         )
     }
 
+    /// Builds a transient availability error (`service.unavailable`).
     pub fn service_unavailable(_diagnostic: impl Into<String>) -> Self {
         Self::new(
             "service.unavailable",
@@ -101,6 +107,7 @@ impl ApiError {
         )
     }
 
+    /// Builds an authentication-required error (`auth.required`).
     pub fn authentication_required(message: impl AsRef<str>) -> Self {
         Self::new(
             "auth.required",
@@ -112,6 +119,7 @@ impl ApiError {
         )
     }
 
+    /// Builds an invalid-credentials error (`auth.invalid_credentials`).
     pub fn invalid_credentials(message: impl AsRef<str>) -> Self {
         Self::new(
             "auth.invalid_credentials",
@@ -123,6 +131,7 @@ impl ApiError {
         )
     }
 
+    /// Builds a rate-limit error (`auth.rate_limited`).
     pub fn rate_limited(message: impl AsRef<str>) -> Self {
         Self::new(
             "auth.rate_limited",

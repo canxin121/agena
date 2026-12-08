@@ -1,10 +1,39 @@
-//! Presentation navigation for the plugin workbench.
+//! # agena-tui-plugin-workbench
 //!
-//! The application projects plugin manifests, configuration state, and runtime
-//! diagnostics into the workbench, but this module owns the display-only page
-//! and tab navigation policy. Configuration editing, schema validation,
-//! persistence, reload, and process control deliberately remain application
-//! effects.
+//! Plugin workbench presentation state, schema-driven configuration editing,
+//! and interaction protocol for the Agena terminal UI.
+//!
+//! ## Architecture Position
+//!
+//! Built on top of [`agena_tui`](../agena_tui/index.html) and
+//! [`agena_tui_components`](../agena_tui_components/index.html), this crate owns
+//! the plugin workbench UI model consumed by [`agena_tui_app`](../agena_tui_app/index.html).
+//! The application projects plugin manifests, configuration JSON sources, and
+//! runtime diagnostics into this crate; this crate handles list filtering,
+//! detail tab navigation, JSON Schema introspection, staged config edits,
+//! drilldown stacks, and rendering while leaving persistence, reload, and
+//! process control as application effects.
+//!
+//! ## Module Index
+//!
+//! - Root exports (`PluginWorkbenchMode`, `PluginDetailTab`, `PluginTransportFilter`,
+//!   `PluginConfigFilter`, `PluginWorkbenchListPresentation`, `PluginWorkbenchState`,
+//!   `PluginWorkbenchNavigation`): List/detail navigation, filters, and key handling.
+//! - `api` (re-exported from internal `model`): Curated workbench helpers for
+//!   config actions, schema resolution, validation, state updates, and rendering.
+//! - Re-exported model types (`PluginWorkbenchOverlay`, `PluginWorkbenchPlugin`,
+//!   `ConfigSectionView`, `ConfigRowView`, `ConfigDiagnostic`, etc.): Complete
+//!   presentation data structures for plugin inspection and configuration editing.
+//!
+//! ## Related Crates
+//!
+//! - [agena_docs](../agena_docs/index.html) — Workspace architecture and documentation index.
+//! - [agena_tui](../agena_tui/index.html) — Core terminal presentation primitives, keymap, and i18n.
+//! - [agena_tui_components](../agena_tui_components/index.html) — Reusable ratatui widgets, editors, and pickers.
+//! - [agena_tui_transcript](../agena_tui_transcript/index.html) — Transcript rendering and viewport state.
+//! - [agena_tui_session](../agena_tui_session/index.html) — Session hub, list, and navigation views.
+//! - [agena_tui_app](../agena_tui_app/index.html) — Top-level TUI application shell and event loop.
+//! - [agena_client](../agena_client/index.html) — Runtime client transport and RPC bindings.
 
 mod model;
 pub use model::api;
@@ -55,6 +84,7 @@ pub enum PluginTransportFilter {
 }
 
 impl PluginTransportFilter {
+    /// Returns the localized display label for this transport filter.
     pub fn label(self, i18n: &I18n) -> String {
         match self {
             Self::All => i18n.text("plugin-workbench-filter-all"),
@@ -67,6 +97,7 @@ impl PluginTransportFilter {
         }
     }
 
+    /// Advances to the next `PluginTransportFilter` variant in cycle order.
     pub fn next(self) -> Self {
         match self {
             Self::All => Self::Static,
@@ -79,6 +110,7 @@ impl PluginTransportFilter {
         }
     }
 
+    /// Returns `true` if the given plugin transport name satisfies this filter.
     pub fn matches(self, transport: &str) -> bool {
         match self {
             Self::All => true,
@@ -108,6 +140,7 @@ pub enum PluginConfigFilter {
 }
 
 impl PluginConfigFilter {
+    /// Returns the localized display label for this configuration status filter.
     pub fn label(self, i18n: &I18n) -> String {
         match self {
             Self::All => i18n.text("plugin-workbench-filter-all"),
@@ -120,6 +153,7 @@ impl PluginConfigFilter {
         }
     }
 
+    /// Advances to the next `PluginConfigFilter` variant in cycle order.
     pub fn next(self) -> Self {
         match self {
             Self::All => Self::Valid,
@@ -189,9 +223,11 @@ impl SearchPickerItem for PluginConfigPickerItem {
     }
 }
 
+/// Search picker overlay type specialized for selecting plugin configuration options.
 pub type PluginConfigPickerPresentation =
     SearchPicker<PluginConfigPickerItem, SearchPickerNoCustom, (), Editor>;
 
+/// Creates a configured `PluginConfigPickerPresentation` overlay.
 pub fn new_plugin_config_picker(
     title: String,
     prompt: String,
@@ -252,6 +288,7 @@ pub enum PluginConfigPickerEffect {
     KeepOpen,
 }
 
+/// Applies a `PluginConfigPickerAction` and returns the resulting effect.
 pub fn reduce_plugin_config_picker(
     presentation: &mut PluginConfigPickerPresentation,
     action: PluginConfigPickerAction,
@@ -288,6 +325,7 @@ pub fn reduce_plugin_config_picker(
 }
 
 impl PluginWorkbenchListPresentation {
+    /// Creates a plugin workbench list presentation initialized with items and a query.
     pub fn new(items: Vec<PluginWorkbenchListItem>, query: impl Into<String>) -> Self {
         let mut presentation = Self {
             query: Editor::from_text(query.into()),
@@ -301,6 +339,7 @@ impl PluginWorkbenchListPresentation {
         presentation
     }
 
+    /// Replaces the list items while preserving selection on the same plugin key if possible.
     pub fn replace_items(&mut self, items: Vec<PluginWorkbenchListItem>) {
         let selected_key = self.selected_key().map(str::to_owned);
         self.items = items;
@@ -310,10 +349,12 @@ impl PluginWorkbenchListPresentation {
         }
     }
 
+    /// Returns the number of plugins currently visible after filtering.
     pub fn visible_len(&self) -> usize {
         self.visible_indices.len()
     }
 
+    /// Returns the plugin key at `visible_index`, if within bounds.
     pub fn visible_key(&self, visible_index: usize) -> Option<&str> {
         self.visible_indices
             .get(visible_index)
@@ -321,14 +362,17 @@ impl PluginWorkbenchListPresentation {
             .map(|item| item.key.as_str())
     }
 
+    /// Returns the plugin key of the currently selected visible row, if any.
     pub fn selected_key(&self) -> Option<&str> {
         self.visible_key(self.selected_visible_index)
     }
 
+    /// Returns the index of the currently selected visible row.
     pub fn selected_visible_index(&self) -> usize {
         self.selected_visible_index
     }
 
+    /// Selects the visible row matching `key`, if present.
     pub fn select_key(&mut self, key: &str) {
         if let Some(index) =
             (0..self.visible_indices.len()).find(|index| self.visible_key(*index) == Some(key))
@@ -338,6 +382,7 @@ impl PluginWorkbenchListPresentation {
         self.clamp_selection();
     }
 
+    /// Appends text to the filter query and rebuilds the visible plugin list.
     pub fn append_query_text(&mut self, text: &str) {
         self.query.insert_str(text);
         self.rebuild_visible_indices();
@@ -407,6 +452,7 @@ pub enum PluginWorkbenchListEffect {
     Refresh,
 }
 
+/// Handles a key event on the plugin list view and returns the resulting effect.
 pub fn handle_list_key(
     presentation: &mut PluginWorkbenchListPresentation,
     key: KeyEvent,
@@ -475,6 +521,7 @@ pub struct PluginWorkbenchState {
 }
 
 impl PluginWorkbenchState {
+    /// Applies a `PluginWorkbenchAction` to the workbench state and returns an optional effect.
     pub fn reduce(&mut self, action: PluginWorkbenchAction) -> Option<PluginWorkbenchEffect> {
         match action {
             PluginWorkbenchAction::SelectPlugin(plugin_id) => {
@@ -542,6 +589,7 @@ impl PluginDetailTab {
         Self::Diagnostics,
     ];
 
+    /// Returns the localized display label for this plugin detail tab.
     pub fn label(self, i18n: &I18n) -> String {
         match self {
             Self::Config => i18n.text("plugin-workbench-tab-config"),
@@ -563,6 +611,7 @@ impl PluginDetailTab {
         Self::ALL[next]
     }
 
+    /// Parses a `PluginDetailTab` from a case-insensitive tab identifier string.
     pub fn from_id(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "config" => Some(Self::Config),
@@ -591,6 +640,7 @@ impl Default for PluginWorkbenchNavigation {
 }
 
 impl PluginWorkbenchNavigation {
+    /// Creates default navigation state positioned on the list view and config tab.
     pub const fn new() -> Self {
         Self {
             mode: PluginWorkbenchMode::List,
@@ -598,6 +648,7 @@ impl PluginWorkbenchNavigation {
         }
     }
 
+    /// Switches navigation mode back to `PluginWorkbenchMode::List`.
     pub fn return_to_list(&mut self) {
         self.mode = PluginWorkbenchMode::List;
     }

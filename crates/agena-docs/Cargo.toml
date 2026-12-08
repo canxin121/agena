@@ -1,0 +1,11 @@
+[package]
+name = "agena-docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Unified architecture portal and guides for Agena cargo doc"
+
+[lints]
+workspace = true

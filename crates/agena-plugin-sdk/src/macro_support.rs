@@ -62,6 +62,7 @@ pub use schema_text::{
     example_value_from_schema, merge_example_with_schema, schema_usage_text,
 };
 
+/// Generates and normalizes the JSON Schema for type `T`.
 pub fn json_schema_for<T>() -> Value
 where
     T: JsonSchema,
@@ -91,6 +92,7 @@ where
     )
 }
 
+/// Generates and normalizes the JSON Schema for type `T`, embedding `default` as the schema default.
 pub fn json_schema_for_default<T>(default: T) -> Value
 where
     T: JsonSchema + Serialize,
@@ -117,6 +119,7 @@ pub fn settings_contract_from_schema(
     crate::settings_contract::settings_contract_from_schema(&schema)
 }
 
+/// Builds a `SettingsContract` from the JSON Schema of type `T`.
 pub fn settings_contract_for<T>() -> SettingsContract
 where
     T: JsonSchema,
@@ -125,6 +128,7 @@ where
         .expect("typed plugin settings must compile to the constrained settings contract")
 }
 
+/// Builds a `SettingsContract` from the JSON Schema of type `T` with an explicit `default` value.
 pub fn settings_contract_for_default<T>(default: T) -> SettingsContract
 where
     T: JsonSchema + Serialize,
@@ -168,6 +172,7 @@ pub fn json_settings_contract() -> SettingsContract {
     })
 }
 
+/// Serializes `value` into a structured `ToolInvokeOutput`.
 pub fn typed_tool_output<T>(value: T) -> Result<crate::ToolInvokeOutput>
 where
     T: Serialize,
@@ -228,6 +233,7 @@ pub fn typed_tool_summary(value: &Value) -> String {
     }
 }
 
+/// Removes duplicate `ToolTag` entries in place while preserving their original order.
 pub fn dedupe_tool_tags(tags: &mut Vec<ToolTag>) {
     let mut deduped = Vec::with_capacity(tags.len());
     for tag in tags.drain(..) {
@@ -238,10 +244,12 @@ pub fn dedupe_tool_tags(tags: &mut Vec<ToolTag>) {
     *tags = deduped;
 }
 
+/// Parses a JSON string into a `serde_json::Value`, returning a structured syntax error on failure.
 pub fn parse_json_value_str(input: &str) -> Result<Value> {
     serde_json::from_str(input).map_err(|err| invalid_json_syntax_error(err, "string"))
 }
 
+/// Deserializes a `serde_json::Value` into type `T`, returning a structured plugin error on failure.
 pub fn parse_typed_json_value<T>(input: Value) -> Result<T>
 where
     T: DeserializeOwned,
@@ -256,6 +264,7 @@ where
     }
 }
 
+/// Deserializes `input` into `T`, enriching unknown-field errors with suggestions derived from `schema`.
 pub fn parse_typed_json_value_with_field_suggestions<T>(
     input: Value,
     schema: &Value,
@@ -296,6 +305,7 @@ where
     }
 }
 
+/// Parses and deserializes a JSON string into type `T`.
 pub fn parse_typed_json_str<T>(input: &str) -> Result<T>
 where
     T: DeserializeOwned,
@@ -304,6 +314,7 @@ where
     parse_typed_json_value(value)
 }
 
+/// Deserializes plugin settings from `input`, falling back to `T::default()` when `input` is null.
 pub fn parse_defaulted_settings<T>(input: Value, invalid: &str) -> Result<T>
 where
     T: Default + DeserializeOwned,
@@ -316,11 +327,13 @@ where
     }
 }
 
+/// Stores `value` into `cell` once, returning an internal error with `already` if already initialized.
 pub fn store_once<T>(cell: &OnceLock<T>, value: T, already: &str) -> Result<()> {
     cell.set(value)
         .map_err(|_| PluginError::internal(already.to_string()))
 }
 
+/// Stores `value` into an `RwLock<Option<T>>`, returning an internal error with `poisoned` if poisoned.
 pub fn store_rwlock_option<T>(cell: &RwLock<Option<T>>, value: T, poisoned: &str) -> Result<()> {
     *cell
         .write()
@@ -339,6 +352,7 @@ pub(crate) fn normalize_settings_schema_json(value: Value) -> Value {
     crate::manifest_support::normalize_schema_json_value(value, false)
 }
 
+/// Round-trips `value` through JSON, applying `normalize` to the JSON representation before deserializing.
 pub fn normalize_typed_json_value<T, F>(value: &T, normalize: F) -> Result<T>
 where
     T: Serialize + DeserializeOwned,

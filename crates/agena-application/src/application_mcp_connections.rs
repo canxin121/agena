@@ -38,6 +38,7 @@ impl Application {
             })
     }
 
+    /// Lists persisted async MCP tasks across connected servers.
     pub async fn mcp_tasks(&self) -> Result<McpTaskListResponse, ApplicationError> {
         let Some(manager) = self.runtime_control().mcp_connection_manager() else {
             return Ok(McpTaskListResponse::default());
@@ -49,6 +50,7 @@ impl Application {
         Ok(McpTaskListResponse { tasks })
     }
 
+    /// Resumes a persisted async MCP task by local identifier.
     pub async fn resume_mcp_task(
         &self,
         local_id: String,
@@ -60,6 +62,7 @@ impl Application {
             .map_err(mcp_transport_error)
     }
 
+    /// Cancels a persisted async MCP task by local identifier.
     pub async fn cancel_mcp_task(
         &self,
         local_id: String,
@@ -71,6 +74,7 @@ impl Application {
             .map_err(mcp_transport_error)
     }
 
+    /// Lists configured MCP connections with projected live runtime status.
     pub async fn mcp_connections(&self) -> Result<McpConnectionCatalog, ApplicationError> {
         let store = self.mcp_connection_store()?;
         let mut catalog = self
@@ -85,6 +89,7 @@ impl Application {
         Ok(catalog)
     }
 
+    /// Fetches detailed configuration, capabilities, and OAuth health for one MCP connection.
     pub async fn mcp_connection(
         &self,
         id: String,
@@ -137,6 +142,7 @@ impl Application {
         })
     }
 
+    /// Creates a new MCP connection configuration and reloads the MCP bridge.
     pub async fn create_mcp_connection(
         &self,
         input: McpConnectionCreateRequest,
@@ -149,6 +155,7 @@ impl Application {
         self.mcp_saved(Some(id)).await
     }
 
+    /// Updates an existing MCP connection configuration and reloads the MCP bridge.
     pub async fn update_mcp_connection(
         &self,
         id: String,
@@ -162,6 +169,7 @@ impl Application {
         self.mcp_saved(Some(id)).await
     }
 
+    /// Removes an MCP connection configuration and tears down its transport.
     pub async fn remove_mcp_connection(
         &self,
         id: String,
@@ -174,6 +182,7 @@ impl Application {
         self.mcp_saved(None).await
     }
 
+    /// Enables or disables a single MCP connection by identifier.
     pub async fn set_mcp_connection_enabled(
         &self,
         id: String,
@@ -187,6 +196,7 @@ impl Application {
         self.mcp_saved(Some(id)).await
     }
 
+    /// Enables or disables the global MCP bridge.
     pub async fn set_mcp_bridge_enabled(
         &self,
         input: McpBridgeEnabledRequest,
@@ -203,6 +213,7 @@ impl Application {
         self.mcp_connections().await
     }
 
+    /// Parses and previews MCP connection definitions from an import payload without saving.
     pub async fn preview_mcp_import(
         &self,
         input: McpImportPreviewRequest,
@@ -213,6 +224,7 @@ impl Application {
             .map_err(mcp_management_error)
     }
 
+    /// Imports one or more MCP connection definitions and reloads the MCP bridge.
     pub async fn import_mcp_connections(
         &self,
         input: McpImportRequest,
@@ -267,6 +279,7 @@ impl Application {
         .map_err(mcp_management_error)
     }
 
+    /// Reconnects a configured MCP server transport.
     pub async fn reconnect_mcp_connection(
         &self,
         id: String,
@@ -279,6 +292,7 @@ impl Application {
         self.mcp_connection(id).await
     }
 
+    /// Probes an MCP connection in isolation and returns diagnostic results.
     pub async fn test_mcp_connection(&self, id: String) -> Result<McpTestResult, ApplicationError> {
         let (name, config) = self.mcp_configured_connection(id, false).await?;
         let workspace = self.workspace_root().to_path_buf();
@@ -301,6 +315,7 @@ impl Application {
         .await)
     }
 
+    /// Lists a paginated slice of tools, resources, templates, or prompts for an MCP connection.
     pub async fn mcp_connection_capabilities(
         &self,
         id: String,
@@ -313,6 +328,7 @@ impl Application {
             .map_err(mcp_transport_error)
     }
 
+    /// Reads a resource by URI from a connected MCP server.
     pub async fn read_mcp_connection_resource(
         &self,
         id: String,
@@ -327,6 +343,7 @@ impl Application {
         serde_json::to_value(result).map_err(|e| ApplicationError::internal_error(&e))
     }
 
+    /// Renders a prompt with arguments from a connected MCP server.
     pub async fn get_mcp_connection_prompt(
         &self,
         id: String,
@@ -357,6 +374,7 @@ impl Application {
         Ok((name, url, config))
     }
 
+    /// Persists a manual bearer credential for an MCP connection.
     pub async fn set_mcp_connection_credential(
         &self,
         id: String,
@@ -403,6 +421,7 @@ impl Application {
         self.mcp_connection(id).await
     }
 
+    /// Starts an interactive browser PKCE OAuth flow for an MCP connection.
     pub async fn start_mcp_connection_auth(
         &self,
         id: String,
@@ -457,6 +476,7 @@ impl Application {
         })
     }
 
+    /// Starts an OAuth 2.0 device-code authorization flow for an MCP connection.
     pub async fn start_mcp_connection_device_auth(
         &self,
         id: String,
@@ -503,6 +523,7 @@ impl Application {
             .map_err(mcp_transport_error)
     }
 
+    /// Polls an active OAuth 2.0 device-code authorization flow.
     pub async fn poll_mcp_connection_device_auth(
         &self,
         id: String,
@@ -540,6 +561,7 @@ impl Application {
         })
     }
 
+    /// Completes a pending browser PKCE OAuth flow with callback parameters.
     pub async fn complete_mcp_connection_auth(
         &self,
         id: String,
@@ -568,6 +590,7 @@ impl Application {
         self.mcp_connection(id).await
     }
 
+    /// Clears stored credentials and cancels pending OAuth flows for an MCP connection.
     pub async fn clear_mcp_connection_auth(
         &self,
         id: String,

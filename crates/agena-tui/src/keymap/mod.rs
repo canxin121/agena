@@ -248,6 +248,7 @@ pub enum KeyAction {
     PermissionSave,
 }
 
+/// Resolves a `KeyEvent` in `context` to a semantic `KeyAction`, if bound.
 pub fn resolve(context: KeyContext, key: KeyEvent) -> Option<KeyAction> {
     match context {
         KeyContext::Global

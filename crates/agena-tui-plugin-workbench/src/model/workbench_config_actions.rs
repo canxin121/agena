@@ -92,6 +92,7 @@ pub(crate) fn action_priority_for_focus(
     (rank, base)
 }
 
+/// Orders candidate config actions so the focused cell and primary action appear first.
 pub fn prioritize_config_actions(
     actions: &mut [PluginConfigActionCandidate],
     focused_cell: ConfigRowCell,
@@ -102,6 +103,7 @@ pub fn prioritize_config_actions(
     0
 }
 
+/// Formats the footer hint text for the config actions picker overlay.
 pub fn config_actions_overlay_footer(primary_action: Option<ConfigRowPrimaryAction>) -> String {
     primary_action
         .map(|action| format!("Primary: {}", action.plain_label()))
@@ -119,6 +121,7 @@ pub(crate) fn schema_unique_items(schema: &JsonValue) -> bool {
     schema_bool_keyword_any(schema, "uniqueItems")
 }
 
+/// Clears cached schema-branch drafts after a structural config edit.
 pub fn clear_branch_drafts_for_structural_change(plugin: &mut PluginWorkbenchPlugin) {
     plugin.branch_drafts.clear();
 }
@@ -138,6 +141,7 @@ pub(crate) fn schema_allows_dynamic_object_keys(schema: &JsonValue) -> bool {
     }
 }
 
+/// Returns a reason string if adding a new key to the object at `object_path` is disallowed by schema.
 pub fn object_add_field_block_reason(
     root_schema: Option<&JsonValue>,
     config: &JsonValue,
@@ -207,6 +211,7 @@ pub(crate) fn write_path_block_reason(
     None
 }
 
+/// Applies staged path-value updates to a config JSON document and validates against the schema.
 pub fn apply_staged_config_value_updates(
     root_schema: Option<&JsonValue>,
     current_config: &JsonValue,
@@ -376,6 +381,7 @@ pub(crate) fn can_remove_array_item(
     }
 }
 
+/// Validates a JSON value at `path` against its resolved JSON Schema.
 pub fn validate_schema_value_for_path(
     root_schema: &JsonValue,
     schema: &JsonValue,
@@ -462,6 +468,7 @@ pub(crate) fn normalized_reset_paths(paths: &[ConfigPath]) -> Vec<ConfigPath> {
     paths
 }
 
+/// Resets the specified config paths back to their default values when permitted.
 pub fn apply_reset_paths(
     value: &mut JsonValue,
     default_root: &JsonValue,
@@ -480,6 +487,7 @@ pub fn apply_reset_paths(
     ResetPathsOutcome { changed, blocked }
 }
 
+/// Formats a warning message summarizing any config paths that could not be reset.
 pub fn reset_paths_warning_message(blocked: &[String]) -> Option<String> {
     let first = blocked.first()?;
     Some(if blocked.len() == 1 {
@@ -500,6 +508,7 @@ pub(crate) fn generic_array_item_action_info(index: usize, len: usize) -> ArrayI
     }
 }
 
+/// Duplicates the array element at `path` and returns the new element's path.
 pub fn duplicate_array_item_at_path(
     root: &mut JsonValue,
     path: &[PathSegment],
@@ -515,6 +524,7 @@ pub fn duplicate_array_item_at_path(
     Some(replace_last_index(path, next_index))
 }
 
+/// Moves the array element at `path` by `direction` and returns its updated path.
 pub fn move_array_item_at_path(
     root: &mut JsonValue,
     path: &[PathSegment],
@@ -531,6 +541,7 @@ pub fn move_array_item_at_path(
     Some(replace_last_index(path, target_index))
 }
 
+/// Removes the array element at `path` and returns the next focusable path.
 pub fn remove_array_item_at_path(root: &mut JsonValue, path: &[PathSegment]) -> Option<ConfigPath> {
     let (parent_path, index, len) = array_item_path_info(root, path)?;
     let array = get_value_mut_at_path(root, &parent_path)?.as_array_mut()?;
@@ -547,6 +558,7 @@ pub fn remove_array_item_at_path(root: &mut JsonValue, path: &[PathSegment]) -> 
     }
 }
 
+/// Renames an object property at `path` to `new_key` and returns its new path.
 pub fn rename_object_field_at_path(
     root: &mut JsonValue,
     path: &[PathSegment],
@@ -561,6 +573,7 @@ pub fn rename_object_field_at_path(
     Some(next_path)
 }
 
+/// Validates whether `new_key` can be added or renamed on the object at `object_path`.
 pub fn validate_new_object_field_key(
     root_schema: Option<&JsonValue>,
     config: &JsonValue,
@@ -601,6 +614,7 @@ pub fn validate_new_object_field_key(
     Ok(child_schema)
 }
 
+/// Computes which array-item mutations (insert, duplicate, move, remove) are allowed at `path`.
 pub fn array_item_action_info(
     plugin: &PluginWorkbenchPlugin,
     path: &[PathSegment],
@@ -647,6 +661,7 @@ pub fn array_item_action_info(
     })
 }
 
+/// Returns `true` if a new element can be appended to the array at `path`.
 pub fn can_append_array_item(plugin: &PluginWorkbenchPlugin, path: &[PathSegment]) -> bool {
     let path = path.to_vec();
     let Some(len) = get_value_at_path(&plugin.draft_config, &path)
@@ -659,6 +674,7 @@ pub fn can_append_array_item(plugin: &PluginWorkbenchPlugin, path: &[PathSegment
         .is_some()
 }
 
+/// Appends a schema-default item to the array at `path` and returns the new item's path.
 pub fn append_default_array_item_at_path(
     root: &mut JsonValue,
     root_schema: Option<&JsonValue>,
@@ -674,6 +690,7 @@ pub fn append_default_array_item_at_path(
     Some(focus_path)
 }
 
+/// Inserts a schema-default item relative to an array element at `path` and returns its path.
 pub fn insert_default_array_item_at_path(
     root: &mut JsonValue,
     root_schema: Option<&JsonValue>,
@@ -696,6 +713,7 @@ pub fn insert_default_array_item_at_path(
     Some(focus_path)
 }
 
+/// Formats a `ConfigPath` into a human-readable slash-separated display string.
 pub fn path_display(path: &ConfigPath) -> String {
     if path.is_empty() {
         return "/".to_owned();
@@ -723,6 +741,7 @@ pub(crate) fn title_for_property(root: &JsonValue, schema: &JsonValue, key: &str
         .unwrap_or_else(|| title_from_key(key))
 }
 
+/// Returns the schema `title` if present, otherwise derives a display title from `key`.
 pub fn title_for_schema_or_key(schema: &JsonValue, key: &str) -> String {
     schema
         .get("title")
@@ -731,6 +750,7 @@ pub fn title_for_schema_or_key(schema: &JsonValue, key: &str) -> String {
         .unwrap_or_else(|| title_from_key(key))
 }
 
+/// Converts a snake_case, kebab-case, or dotted key into a capitalized display title.
 pub fn title_from_key(key: &str) -> String {
     let mut out = String::new();
     for (index, part) in key
@@ -758,6 +778,7 @@ pub(crate) fn title_from_path(path: &[PathSegment]) -> String {
         .unwrap_or_else(|| "Value".to_owned())
 }
 
+/// Formats a compact single-line preview string for a JSON configuration value.
 pub fn preview_value(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => "null".to_owned(),
@@ -793,6 +814,7 @@ pub(crate) fn diff_summary(before: &JsonValue, after: &JsonValue) -> String {
     }
 }
 
+/// Parses raw editor text into a `JsonValue` according to `ScalarEditKind`.
 pub fn parse_scalar_editor_value(kind: ScalarEditKind, input: &str) -> UiResult<JsonValue> {
     match kind {
         ScalarEditKind::String => Ok(JsonValue::String(input.to_owned())),
@@ -816,6 +838,7 @@ pub fn parse_scalar_editor_value(kind: ScalarEditKind, input: &str) -> UiResult<
     }
 }
 
+/// Parses a two-integer pair from comma- or newline-separated editor text.
 pub fn parse_pair_integer_editor_values(input: &str) -> UiResult<(i64, i64)> {
     let parts = input
         .lines()
@@ -835,6 +858,7 @@ pub fn parse_pair_integer_editor_values(input: &str) -> UiResult<(i64, i64)> {
     Ok((left, right))
 }
 
+/// Builds the descriptive prompt header for editing a `ConfigRowView`.
 pub fn field_prompt_for_row(schema: Option<&JsonValue>, row: &ConfigRowView) -> String {
     let mut parts = vec![format!("Path: {}", path_display(&row.primary_path))];
     if let Some(description) = row.description.as_deref() {
@@ -853,6 +877,7 @@ pub fn field_prompt_for_row(schema: Option<&JsonValue>, row: &ConfigRowView) -> 
     parts.join("\n")
 }
 
+/// Builds the descriptive prompt header for editing the config field at `path`.
 pub fn field_prompt_for_path(plugin: &PluginWorkbenchPlugin, path: &ConfigPath) -> String {
     let schema = plugin
         .schema
@@ -875,6 +900,7 @@ pub fn field_prompt_for_path(plugin: &PluginWorkbenchPlugin, path: &ConfigPath) 
     parts.join("\n")
 }
 
+/// Returns `true` if the string schema format indicates multiline text editing.
 pub fn schema_string_is_multiline(schema: &JsonValue) -> bool {
     schema_first_string_keyword(schema, "format")
         .is_some_and(|format| matches!(format, "markdown" | "multiline" | "textarea"))

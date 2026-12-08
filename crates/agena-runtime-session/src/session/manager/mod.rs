@@ -186,6 +186,8 @@ impl RunControl {
 }
 
 #[derive(Clone)]
+/// Central session-layer orchestrator coordinating transactional kernel commands,
+/// provider runs, tool execution, ACP external agents, plugin hooks, and multi-agent delegation.
 pub struct SessionManager {
     kernel_runtime: Arc<agena_storage_sqlite::SqliteKernel>,
     acp_scope: Arc<tokio::sync::OnceCell<Arc<Self>>>,
@@ -314,6 +316,7 @@ impl SessionManager {
             .root()
             .join("global")
     }
+    /// Constructs a `SessionManager` wired to the session kernel, provider adapters, plugin host, and runtime config.
     pub fn new(
         kernel: Arc<agena_storage_sqlite::SqliteKernel>,
         providers: Arc<ProviderRegistry>,
@@ -369,6 +372,7 @@ impl SessionManager {
             shutdown: CancellationToken::new(),
         }
     }
+    /// Installs an external channel-session ownership verifier callback.
     pub fn install_channel_verifier(
         &self,
         verifier: Arc<dyn agena_runtime_contracts::ChannelAccessVerifier>,
@@ -384,6 +388,7 @@ impl SessionManager {
     pub fn global_tool_executor(&self) -> ToolExecutor {
         self.global_state.load().executor.clone()
     }
+    /// Verifies that `session_id` is authorized for access by the given channel integration context.
     pub fn verify_channel_session(
         &self,
         id: i64,
@@ -482,6 +487,7 @@ impl SessionManager {
         );
     }
 
+    /// Applies a hot-reloaded `SessionScopeReconfiguration` to this manager's active configuration and providers.
     pub fn reconfigure(
         &self,
         providers: Arc<ProviderRegistry>,
@@ -500,13 +506,16 @@ impl SessionManager {
         }));
         self.mcp_app_views.reset();
     }
+    /// Returns a reference to the underlying transactional `KernelPorts`.
     pub fn kernel(&self) -> &KernelPorts {
         &self.kernel_runtime.ports
     }
+    /// Returns a cloned `KernelPorts` handle for submitting typed session kernel commands.
     pub fn session_kernel(&self) -> KernelPorts {
         self.kernel().clone()
     }
 
+    /// Enables and initializes the scoped ACP (Agent Client Protocol) external-agent runtime on this manager.
     pub fn enable_acp_scope(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
         Box::pin(self.enable_acp_scope_boxed())
     }
@@ -540,10 +549,12 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Returns the active ACP-scoped `SessionManager` handle, if ACP scope has been enabled.
     pub fn acp_scope(&self) -> Option<Arc<Self>> {
         self.acp_scope.get().cloned()
     }
 
+    /// Returns the permission-rule repository used to evaluate and persist ACP external-agent approvals.
     pub fn acp_permission_rules(&self) -> Arc<dyn agena_storage::PermissionRuleRepository> {
         if self.is_acp_scope() {
             Arc::new(acp_permissions::AcpSyncedPermissionRuleRepository::new(
@@ -591,6 +602,7 @@ impl SessionManager {
         rules.extend(local_rules);
         Ok(rules)
     }
+    /// Builds a `ToolExecutor` configured with this manager's current workspace, principal, plugins, and MCP/LSP state.
     pub fn tool_executor(&self) -> ToolExecutor {
         self.state.load().executor.clone()
     }
@@ -623,6 +635,7 @@ impl SessionManager {
             }
         }
     }
+    /// Runs one periodic maintenance tick (pruning idle external agents and reconciling background state).
     pub fn maintenance_tick(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
         Box::pin(self.maintenance_tick_boxed())
     }
@@ -648,6 +661,7 @@ impl SessionManager {
         }
         Ok(())
     }
+    /// Broadcasts a `session.end` plugin hook notification for every currently active session.
     pub fn broadcast_active_session_end(
         &self,
         reason: agena_plugin_host::SessionEndReason,
@@ -672,6 +686,7 @@ impl SessionManager {
             }
         }
     }
+    /// Broadcasts a `session.end` plugin hook notification for a single session.
     pub fn broadcast_session_end(
         &self,
         session_id: i64,
@@ -705,6 +720,7 @@ impl SessionManager {
         }
     }
 
+    /// Gracefully shuts down active executions, external ACP agents, MCP sessions, and background tasks.
     pub fn shutdown(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
         Box::pin(self.shutdown_boxed())
     }

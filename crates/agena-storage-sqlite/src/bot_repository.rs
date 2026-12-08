@@ -14,16 +14,20 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// SQLite-backed implementation of `BotRepository` for durable Bot identities
+/// and idempotency receipts.
 pub struct SqliteBotRepository {
     database: Arc<DatabaseConnection>,
     reader: Arc<DatabaseConnection>,
 }
 
 impl SqliteBotRepository {
+    /// Creates a repository using the same connection pool for reads and writes.
     pub fn new(database: Arc<DatabaseConnection>) -> Self {
         Self::with_reader(database.clone(), database)
     }
 
+    /// Creates a repository with separate writer and `query_only` reader pools.
     pub fn with_reader(database: Arc<DatabaseConnection>, reader: Arc<DatabaseConnection>) -> Self {
         Self { database, reader }
     }

@@ -15,6 +15,7 @@ use crate::{
 };
 
 impl Application {
+    /// Loads the editable Provider Studio draft for a provider.
     pub fn get_provider_studio_draft(
         &self,
         provider_id: Option<&str>,
@@ -34,6 +35,7 @@ impl Application {
         Ok(ProviderConfigDraft::from_configured_editor(provider))
     }
 
+    /// Validates and persists a Provider Studio provider draft.
     pub async fn save_provider_studio_draft(
         &self,
         req: ProviderStudioSaveDraftRequest,
@@ -41,6 +43,7 @@ impl Application {
         save::save_provider_draft(self, req).await
     }
 
+    /// Validates and persists a Provider Studio adapter draft.
     pub async fn save_provider_studio_adapter(
         &self,
         req: ProviderStudioSaveAdapterRequest,
@@ -48,6 +51,7 @@ impl Application {
         save::save_provider_adapter(self, req).await
     }
 
+    /// Validates and persists a Provider Studio model route draft.
     pub async fn save_provider_studio_model(
         &self,
         req: ProviderStudioSaveModelRequest,
@@ -55,6 +59,7 @@ impl Application {
         save::save_provider_model(self, req).await
     }
 
+    /// Deletes a configured provider via Provider Studio.
     pub async fn delete_provider_studio_provider(
         &self,
         req: ProviderStudioDeleteProviderRequest,
@@ -62,6 +67,7 @@ impl Application {
         save::delete_provider(self, req).await
     }
 
+    /// Deletes a configured provider adapter via Provider Studio.
     pub async fn delete_provider_studio_adapter(
         &self,
         req: ProviderStudioDeleteAdapterRequest,
@@ -69,6 +75,7 @@ impl Application {
         save::delete_provider_adapter(self, req).await
     }
 
+    /// Deletes a configured model route via Provider Studio.
     pub async fn delete_provider_studio_model(
         &self,
         req: ProviderStudioDeleteModelRequest,
@@ -76,6 +83,7 @@ impl Application {
         save::delete_provider_model(self, req).await
     }
 
+    /// Loads the editable Provider Studio draft for a single model route.
     pub async fn get_provider_studio_model_draft(
         &self,
         req: ProviderStudioModelDraftRequest,
@@ -84,6 +92,7 @@ impl Application {
             .await?
     }
 
+    /// Applies a catalog template entry to a Provider Studio model draft.
     pub fn apply_provider_studio_catalog_template(
         &self,
         req: ProviderStudioCatalogTemplateRequest,

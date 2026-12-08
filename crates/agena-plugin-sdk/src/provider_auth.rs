@@ -16,12 +16,19 @@ use crate::{
     encode_service_output, service_method_for,
 };
 
+/// Service method name for describing supported provider authentication methods.
 pub const METHOD_DESCRIBE: &str = "describe";
+/// Service method name for starting an interactive or non-interactive auth flow.
 pub const METHOD_FLOW_START: &str = "flow_start";
+/// Service method name for advancing an in-progress auth flow.
 pub const METHOD_FLOW_CONTINUE: &str = "flow_continue";
+/// Service method name for resolving active credentials before a provider request.
 pub const METHOD_RESOLVE: &str = "resolve";
+/// Service method name for signing an outbound HTTP request (optional capability).
 pub const METHOD_SIGN_REQUEST: &str = "sign_request";
+/// Service method name for discovering provider models using stored credentials (optional capability).
 pub const METHOD_DISCOVER_MODELS: &str = "discover_models";
+/// Service method name for revoking stored credentials (optional capability).
 pub const METHOD_REVOKE: &str = "revoke";
 
 /// Declare the required provider-auth methods and any optional methods the plugin implements.
@@ -67,21 +74,27 @@ pub fn provider_auth_export(
 /// Typed operations for a plugin exporting [`PROVIDER_AUTH_SERVICE`] v1.
 #[async_trait]
 pub trait ProviderAuthPluginHandler: Send + Sync {
+    /// Return metadata describing the auth methods and flows supported by this provider.
     async fn describe(
         &self,
         input: ProviderAuthDescribeRequest,
     ) -> PluginResult<ProviderAuthDescribeResponse>;
 
+    /// Begin an authentication flow and return its initial step.
     async fn flow_start(&self, input: AuthFlowStartRequest) -> PluginResult<AuthFlowStep>;
 
+    /// Continue an in-progress authentication flow with user/callback input.
     async fn flow_continue(&self, input: AuthFlowContinueRequest) -> PluginResult<AuthFlowStep>;
 
+    /// Resolve usable credentials or headers for a provider request.
     async fn resolve(&self, input: AuthResolveRequest) -> PluginResult<AuthResolveResponse>;
 
+    /// Optionally sign an outbound HTTP request when `supports_signing` is advertised.
     async fn sign_request(&self, _input: AuthSignRequest) -> PluginResult<AuthSignResponse> {
         Err(PluginError::not_implemented(METHOD_SIGN_REQUEST))
     }
 
+    /// Optionally discover available models when `supports_discovery` is advertised.
     async fn discover_models(
         &self,
         _input: AuthDiscoverModelsRequest,
@@ -89,6 +102,7 @@ pub trait ProviderAuthPluginHandler: Send + Sync {
         Err(PluginError::not_implemented(METHOD_DISCOVER_MODELS))
     }
 
+    /// Optionally revoke credentials when `supports_revoke` is advertised.
     async fn revoke(&self, _input: AuthRevokeRequest) -> PluginResult<AuthRevokeResponse> {
         Err(PluginError::not_implemented(METHOD_REVOKE))
     }

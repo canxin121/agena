@@ -14,6 +14,7 @@ pub struct PluginToolRegistryChangesQuery {
     pub limit: Option<usize>,
 }
 
+/// HTTP handler listing loaded plugins and their summary metadata.
 pub async fn list_plugins(State(state): State<AppState>) -> Result<impl IntoResponse, ServerError> {
     json_http(
         state
@@ -23,6 +24,7 @@ pub async fn list_plugins(State(state): State<AppState>) -> Result<impl IntoResp
     .await
 }
 
+/// HTTP handler returning the plugin architecture and service catalog.
 pub async fn get_plugin_architecture_catalog(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -34,6 +36,7 @@ pub async fn get_plugin_architecture_catalog(
     .await
 }
 
+/// HTTP handler returning the neutral plugin surface catalog and tool registry generation.
 pub async fn get_plugin_surface_catalog(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -45,6 +48,7 @@ pub async fn get_plugin_surface_catalog(
     .await
 }
 
+/// HTTP handler listing recent plugin tool-registry change events.
 pub async fn list_plugin_tool_registry_changes(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<PluginToolRegistryChangesQuery>,
@@ -60,6 +64,7 @@ pub async fn list_plugin_tool_registry_changes(
     .await
 }
 
+/// HTTP handler returning detailed inspection data for a single plugin.
 pub async fn get_plugin(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,
@@ -72,6 +77,7 @@ pub async fn get_plugin(
     .await
 }
 
+/// HTTP handler returning the settings contract and values for a plugin.
 pub async fn get_plugin_settings(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,
@@ -84,6 +90,7 @@ pub async fn get_plugin_settings(
     .await
 }
 
+/// HTTP handler replacing the persisted settings for a plugin.
 pub async fn update_plugin_settings(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,
@@ -100,6 +107,7 @@ pub async fn update_plugin_settings(
     .await
 }
 
+/// HTTP handler executing a plugin-declared slash command.
 pub async fn run_plugin_command(
     State(state): State<AppState>,
     Path((plugin_id, command_id)): Path<(String, String)>,
@@ -120,6 +128,7 @@ pub async fn run_plugin_command(
     .await
 }
 
+/// HTTP handler listing recent log records emitted by a plugin.
 pub async fn list_plugin_logs(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,
@@ -137,6 +146,7 @@ pub async fn list_plugin_logs(
     .await
 }
 
+/// HTTP handler explicitly invoking a registered plugin tool.
 pub async fn invoke_plugin_tool(
     State(state): State<AppState>,
     Json(request): Json<PluginToolInvokeRequest>,

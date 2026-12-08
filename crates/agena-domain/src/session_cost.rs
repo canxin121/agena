@@ -97,10 +97,12 @@ impl SessionCostSummary {
         self.cache_hit_rate = ratio(self.cache_read_tokens, self.cache_input_tokens);
     }
 
+    /// Returns `true` when no requests or external agent costs have been recorded.
     pub fn is_empty(&self) -> bool {
         self.requests == 0 && self.external_agent_cost.is_none()
     }
 
+    /// Formats a compact single-line human summary of tokens, cache hit rate, and cost.
     pub fn one_line(&self) -> String {
         if self.requests == 0 {
             return match &self.external_agent_cost {

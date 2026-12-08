@@ -1,3 +1,7 @@
+//! Tool interception, rendering, definition, and invocation hook contracts
+//! (`tool.before`, `tool.after`, `tool.render`, `tool.failure`,
+//! `tool.definition`, `tool.invoke`, and `tool.invoke.stream`).
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -27,10 +31,12 @@ pub struct ToolBeforeInput {
 }
 
 impl ToolBeforeInput {
+    /// Returns the plugin-local tool name.
     pub fn tool_name(&self) -> &str {
         self.tool.name()
     }
 
+    /// Returns the owning plugin's canonical key.
     pub fn plugin_key(&self) -> &PluginKey {
         self.tool.plugin()
     }
@@ -57,6 +63,11 @@ pub struct ToolBeforePatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Input of the tool-after hook.
+///
+/// In ACP sessions, Agena MCP tools and `client_tools` run the full
+/// `tool.before`/`tool.after`/`tool.failure` lifecycle, while external agent
+/// native tools emit read-only `tool.after`/`tool.failure` observations tagged
+/// with `external_agent` and `external_native_tool` metadata.
 pub struct ToolAfterInput {
     pub tool: ToolKey,
     pub session_id: i64,
@@ -72,10 +83,12 @@ pub struct ToolAfterInput {
 }
 
 impl ToolAfterInput {
+    /// Returns the plugin-local tool name.
     pub fn tool_name(&self) -> &str {
         self.tool.name()
     }
 
+    /// Returns the owning plugin's canonical key.
     pub fn plugin_key(&self) -> &PluginKey {
         self.tool.plugin()
     }
@@ -135,6 +148,10 @@ pub struct ToolRenderOutput {
 // ── tool.failure ───────────────────────────────────────────────────
 
 /// Fired when a tool execution fails. Notification — no patch.
+///
+/// In ACP sessions, fires for failed Agena MCP tools, `client_tools`, and
+/// external agent native tools (as a read-only observation on terminal
+/// failure).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolFailureInput {
     pub tool: ToolKey,
@@ -148,10 +165,12 @@ pub struct ToolFailureInput {
 }
 
 impl ToolFailureInput {
+    /// Returns the plugin-local tool name.
     pub fn tool_name(&self) -> &str {
         self.tool.name()
     }
 
+    /// Returns the owning plugin's canonical key.
     pub fn plugin_key(&self) -> &PluginKey {
         self.tool.plugin()
     }
@@ -171,10 +190,12 @@ pub struct ToolDefinitionInput {
 }
 
 impl ToolDefinitionInput {
+    /// Returns the plugin-local tool name.
     pub fn tool_name(&self) -> &str {
         self.tool.name()
     }
 
+    /// Returns the owning plugin's canonical key.
     pub fn plugin_key(&self) -> &PluginKey {
         self.tool.plugin()
     }
@@ -256,6 +277,8 @@ impl ToolInvokeContext<'_> {
 }
 
 impl ToolInvokeInput {
+    /// Builds a borrowed [`ToolInvokeContext`] bound to the current task-local
+    /// cancellation token.
     pub fn context(&self) -> ToolInvokeContext<'_> {
         ToolInvokeContext {
             tool_name: self.tool_name.as_str(),
@@ -283,6 +306,7 @@ pub struct ToolInvokeOutput {
 }
 
 impl ToolInvokeOutput {
+    /// Creates a plain-text tool output with a normalized summary derived from `s`.
     pub fn text(s: impl Into<String>) -> Self {
         let s = s.into();
         Self {
@@ -295,6 +319,7 @@ impl ToolInvokeOutput {
         }
     }
 
+    /// Creates a tool output from explicit fields, normalizing `title` and `summary`.
     pub fn from_parts(
         title: impl Into<String>,
         summary: impl Into<String>,
@@ -316,6 +341,7 @@ impl ToolInvokeOutput {
 
 /// Conversion into a tool invocation output.
 pub trait IntoToolInvokeOutput {
+    /// Converts `self` into a [`ToolInvokeOutput`].
     fn into_tool_invoke_output(self) -> crate::Result<ToolInvokeOutput>;
 }
 
@@ -409,6 +435,7 @@ pub struct ToolStreamEnd {
 }
 
 impl ToolStreamEnd {
+    /// Creates a plain-text terminal stream frame with a normalized summary.
     pub fn text(stream_id: impl Into<String>, output_text: impl Into<String>) -> Self {
         let output_text = output_text.into();
         Self {
@@ -422,6 +449,7 @@ impl ToolStreamEnd {
         }
     }
 
+    /// Converts a unary [`ToolInvokeOutput`] into a terminal stream frame for `stream_id`.
     pub fn from_output(stream_id: impl Into<String>, output: ToolInvokeOutput) -> Self {
         Self {
             stream_id: stream_id.into(),
@@ -434,6 +462,7 @@ impl ToolStreamEnd {
         }
     }
 
+    /// Creates a terminal stream frame from explicit parts, normalizing `title` and `summary`.
     pub fn from_parts(
         stream_id: impl Into<String>,
         title: impl Into<String>,
@@ -457,6 +486,7 @@ impl ToolStreamEnd {
 
 /// Conversion into a tool stream end.
 pub trait IntoToolStreamEnd {
+    /// Converts `self` into a [`ToolStreamEnd`] for `stream_id`.
     fn into_tool_stream_end(self, stream_id: String) -> crate::Result<ToolStreamEnd>;
 }
 

@@ -17,10 +17,12 @@ pub struct ServerError {
 }
 
 impl ServerError {
+    /// Wraps a domain/runtime `Failure` into a server error.
     pub fn from_failure(failure: agena_failure::Failure) -> Self {
         ApplicationError::from_failure(failure).into()
     }
 
+    /// Wraps a `Failure` with an additional internal diagnostic string for server logging.
     pub fn from_failure_with_diagnostic(
         failure: agena_failure::Failure,
         diagnostic: impl std::fmt::Display,
@@ -28,10 +30,12 @@ impl ServerError {
         ApplicationError::from_failure_with_diagnostic(failure, diagnostic).into()
     }
 
+    /// Creates a `400 Bad Request` error with a user-facing static message.
     pub fn bad_request(message: &'static str) -> Self {
         ApplicationError::bad_request(message).into()
     }
 
+    /// Creates a `400 Bad Request` error with a static message and internal diagnostic detail.
     pub fn bad_request_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -39,14 +43,17 @@ impl ServerError {
         ApplicationError::bad_request_with_diagnostic(message, diagnostic).into()
     }
 
+    /// Creates a `400 Bad Request` error capturing the supplied source error as diagnostics.
     pub fn bad_request_error(error: &(dyn std::error::Error + 'static)) -> Self {
         ApplicationError::bad_request_error(error).into()
     }
 
+    /// Creates a `404 Not Found` error with a user-facing static message.
     pub fn not_found(message: &'static str) -> Self {
         ApplicationError::not_found(message).into()
     }
 
+    /// Creates a `404 Not Found` error with a static message and internal diagnostic detail.
     pub fn not_found_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -54,10 +61,12 @@ impl ServerError {
         ApplicationError::not_found_with_diagnostic(message, diagnostic).into()
     }
 
+    /// Creates a `409 Conflict` error with a user-facing static message.
     pub fn conflict(message: &'static str) -> Self {
         ApplicationError::conflict(message).into()
     }
 
+    /// Creates a `409 Conflict` error with a static message and internal diagnostic detail.
     pub fn conflict_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -65,18 +74,22 @@ impl ServerError {
         ApplicationError::conflict_with_diagnostic(message, diagnostic).into()
     }
 
+    /// Creates a `503 Service Unavailable` error with an internal diagnostic message.
     pub fn service_unavailable(diagnostic: impl std::fmt::Display) -> Self {
         ApplicationError::service_unavailable(diagnostic).into()
     }
 
+    /// Creates a `500 Internal Server Error` with an internal diagnostic message.
     pub fn internal(diagnostic: impl std::fmt::Display) -> Self {
         ApplicationError::internal(diagnostic).into()
     }
 
+    /// Creates a `500 Internal Server Error` capturing the supplied source error as diagnostics.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         ApplicationError::internal_error(error).into()
     }
 
+    /// Logs any attached internal diagnostic and converts this error into a wire `ApiError`.
     pub fn into_api(self) -> ApiError {
         if let Some(diagnostic) = self.application.diagnostic_message() {
             tracing::error!(
@@ -89,6 +102,7 @@ impl ServerError {
         ApiError::from_failure(*self.application.failure)
     }
 
+    /// Maps the underlying `FailureCategory` to its HTTP status code.
     pub fn status(&self) -> StatusCode {
         match self.application.failure.category {
             FailureCategory::InvalidInput | FailureCategory::ProtocolFailure => {

@@ -11,6 +11,7 @@ use super::{
 
 const MAX_VARIANT_EXAMPLES: usize = 6;
 
+/// Generates compact JSON example strings illustrating valid inputs for `schema`.
 pub fn schema_example_texts(schema: &serde_json::Value) -> Vec<String> {
     if let Some(variants) = top_level_discriminated_variants(schema) {
         return variants
@@ -926,6 +927,7 @@ fn schema_property_input_keys(name: &str, property_schema: &Value) -> Vec<String
     keys
 }
 
+/// Returns flattened property keys in `schema` corresponding to a nested parse `path`.
 pub fn flattened_input_keys_for_parse_path(schema: &Value, path: &str) -> Vec<String> {
     let schema = resolve_schema_value(schema, schema);
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
@@ -954,6 +956,7 @@ pub fn flattened_input_keys_for_parse_path(schema: &Value, path: &str) -> Vec<St
     Vec::new()
 }
 
+/// Resolves an input constraint `path` against `schema`, accounting for flattened struct fields.
 pub fn resolve_input_constraint_path(schema: &Value, path: &str) -> String {
     let schema = resolve_schema_value(schema, schema);
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
@@ -981,6 +984,7 @@ pub fn resolve_input_constraint_path(schema: &Value, path: &str) -> String {
     path.to_string()
 }
 
+/// Normalizes flattened object keys in `input` according to the structure declared in `schema`.
 pub fn normalize_flattened_input_object(input: &mut Value, schema: &Value) {
     let Some(object) = input.as_object_mut() else {
         return;

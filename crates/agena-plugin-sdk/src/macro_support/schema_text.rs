@@ -13,6 +13,7 @@ use super::{
     top_level_discriminated_variants, top_level_union_variants,
 };
 
+/// Formats human-readable usage documentation for a JSON Schema.
 pub fn schema_usage_text(schema: &serde_json::Value) -> Option<String> {
     if let Some(text) = append_schema_discriminated_variants(schema, schema, "Actions:", "") {
         return Some(text);
@@ -237,10 +238,12 @@ fn render_schema_arguments(
     }
 }
 
+/// Formats a shorthand command usage string from a sample JSON `value`.
 pub fn command_usage_text(value: &serde_json::Value) -> Option<String> {
     command_usage_shorthand_text(value).or_else(|| serde_json::to_string(value).ok())
 }
 
+/// Formats a command usage string for `value` guided by `schema`.
 pub fn command_usage_text_for_schema(
     schema: &serde_json::Value,
     value: &serde_json::Value,
@@ -250,16 +253,19 @@ pub fn command_usage_text_for_schema(
         .or_else(|| command_usage_text(value))
 }
 
+/// Derives a command usage string directly from a JSON Schema's generated example.
 pub fn command_usage_text_from_schema(schema: &serde_json::Value) -> Option<String> {
     let example = example_value_from_schema(schema)?;
     let merged = merge_example_with_schema(schema, &example);
     command_usage_text_for_schema(schema, &merged)
 }
 
+/// Synthesizes a representative example JSON value conforming to `schema`.
 pub fn example_value_from_schema(schema: &serde_json::Value) -> Option<serde_json::Value> {
     schema_example_value("value", schema)
 }
 
+/// Merges a synthesized `example` value with schema defaults and required properties.
 pub fn merge_example_with_schema(
     schema: &serde_json::Value,
     example: &serde_json::Value,

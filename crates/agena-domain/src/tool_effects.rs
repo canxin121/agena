@@ -7,14 +7,19 @@ use strum::Display;
 #[strum(serialize_all = "snake_case")]
 /// Filesystem access level of an effect.
 pub enum FilesystemAccess {
+    /// Read-only filesystem access.
     Read,
+    /// Write-only filesystem access.
     Write,
+    /// Both read and write filesystem access.
     ReadWrite,
 }
 impl FilesystemAccess {
+    /// Returns `true` for `Read` or `ReadWrite`.
     pub const fn includes_read(self) -> bool {
         matches!(self, Self::Read | Self::ReadWrite)
     }
+    /// Returns `true` for `Write` or `ReadWrite`.
     pub const fn includes_write(self) -> bool {
         matches!(self, Self::Write | Self::ReadWrite)
     }
@@ -53,6 +58,7 @@ fn example_write_paths() -> Vec<String> {
 }
 
 impl FilesystemEffects {
+    /// Returns `true` when neither read nor write paths are declared.
     pub fn is_empty(&self) -> bool {
         self.read.is_empty() && self.write.is_empty()
     }

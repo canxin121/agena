@@ -10,6 +10,7 @@ use agena_storage::kernel::{ChangeKind, KernelError, KernelWatch, WatchError};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
+/// Item yielded by a `LiveSubscription` (notification, lag marker, or closure).
 pub enum LiveItem {
     SessionChanged(SessionChangeResource),
     RuntimeSignal(RuntimeSignalResource),
@@ -22,6 +23,7 @@ pub struct LiveSubscription {
     projection_task: tokio::task::JoinHandle<()>,
 }
 impl LiveSubscription {
+    /// Awaits the next `LiveItem` from this subscription, or `None` when closed.
     pub async fn recv(&mut self) -> Option<LiveItem> {
         self.rx.recv().await
     }
@@ -33,10 +35,12 @@ impl Drop for LiveSubscription {
 }
 
 impl Application {
+    /// Opens a live change subscription scoped to `scope`.
     pub fn watch_changes(&self, scope: Scope) -> Result<LiveSubscription, ApplicationError> {
         subscribe_with_queue_capacity(self, scope, 256)
     }
 
+    /// Reads the ordered transcript parts snapshot for a session.
     pub async fn session_parts(
         &self,
         session_id: i64,

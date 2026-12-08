@@ -87,6 +87,7 @@ impl fmt::Debug for AgenaClient {
 }
 
 impl AgenaClient {
+    /// Creates a new `AgenaClient` targeting `base_url` without verifying connectivity yet.
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, ClientError> {
         let base_url = url::Url::parse(base_url.as_ref())
             .map_err(|e| ClientError::Transport(format!("invalid base url: {e}")))?;
@@ -107,6 +108,7 @@ impl AgenaClient {
         })
     }
 
+    /// Attaches a bearer token used to authenticate subsequent HTTP requests.
     pub fn with_bearer_token(mut self, token: impl AsRef<str>) -> Result<Self, ClientError> {
         self.authentication = Arc::new(ClientAuthentication::static_bearer(token.as_ref())?);
         self.reads = Arc::new(tokio::sync::Mutex::new(ResourceReads::default()));
@@ -278,6 +280,7 @@ impl AgenaClient {
             .await?)
     }
 
+    /// Returns the parsed base URL of the target Agena server.
     pub fn base_url(&self) -> &url::Url {
         &self.base_url
     }
@@ -662,6 +665,7 @@ impl AgenaClient {
 
     // ─── high-level conveniences ───
 
+    /// Fetches the server's `/api/v1/health` status and identity payload.
     pub async fn health(&self) -> Result<HealthResponse, ClientError> {
         self.get_json("/api/v1/health").await
     }

@@ -1,7 +1,10 @@
+//! External chat-channel and integration HTTP endpoints on `AgenaClient`.
+
 use super::{AgenaClient, ClientError};
 use agena_api::integrations::*;
 use uuid::Uuid;
 impl AgenaClient {
+    /// Updates the access policy for an integration channel binding.
     pub async fn update_channel_access(
         &self,
         source: i64,
@@ -22,6 +25,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches the integrations snapshot for a source session.
     pub async fn integrations(&self, source: i64) -> Result<IntegrationsSnapshot, ClientError> {
         let response = self
             .send_request(
@@ -46,6 +50,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Lists participants in a channel resource associated with an integration.
     pub async fn channel_participants(
         &self,
         source: i64,
@@ -70,6 +75,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Creates a new external integration binding for a source session.
     pub async fn create_integration(
         &self,
         source: i64,
@@ -86,6 +92,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Fetches detailed status and configuration for one integration binding.
     pub async fn integration_detail(
         &self,
         source: i64,
@@ -101,6 +108,7 @@ impl AgenaClient {
             .await?;
         self.parse_json(response).await
     }
+    /// Sends a lifecycle control action (start, stop, reconnect, delete) to an integration.
     pub async fn control_integration(
         &self,
         source: i64,

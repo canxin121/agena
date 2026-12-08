@@ -26,6 +26,7 @@ pub fn format_duration_ms(value: Option<f64>) -> String {
     }
 }
 
+/// Formats an optional tokens-per-second value into a display string.
 pub fn format_token_rate(value: Option<f64>) -> String {
     match value.filter(|value| value.is_finite() && *value >= 0.0) {
         Some(value) if value >= 1_000.0 => agena_domain::format_usage_count(value as u64),

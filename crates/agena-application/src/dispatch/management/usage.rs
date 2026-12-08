@@ -5,6 +5,7 @@ use agena_api::management::UsageQuery;
 use agena_domain::{UsagePeriod, UsageStatsQuery, parse_usage_date_boundary};
 
 impl Application {
+    /// Queries aggregated token, cost, and session usage statistics.
     pub async fn query_usage_stats(
         &self,
         query: UsageQuery,

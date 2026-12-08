@@ -1,5 +1,9 @@
+//! Assistant integration binding management host-callback contracts.
+
 use agena_assistant::IntegrationSpec;
 use serde::{Deserialize, Serialize};
+
+/// Action discriminator for [`IntegrationRequest`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationAction {
@@ -8,6 +12,7 @@ pub enum IntegrationAction {
     Propose,
     Pause,
 }
+/// Request envelope for listing, inspecting, proposing, or pausing assistant integrations.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrationRequest {

@@ -169,6 +169,7 @@ pub enum ServerSpec {
     },
 }
 
+/// HTTP transport protocol used to connect to a remote MCP server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum McpHttpTransport {
     #[default]
@@ -210,6 +211,7 @@ pub enum McpToolRisk {
 }
 
 impl McpToolPolicy {
+    /// Returns `true` when `tool` is permitted by this allow/deny pattern policy.
     pub fn permits(&self, tool: &str) -> bool {
         match self {
             Self::Patterns { include, exclude } => {
@@ -406,6 +408,7 @@ pub enum McpServerAuthMode {
 }
 
 impl McpServerAuthMode {
+    /// Returns the stable lowercase wire string for this authentication mode.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotApplicable => "not_applicable",
@@ -443,6 +446,7 @@ pub enum McpCredentialConflict {
 }
 
 impl McpCredentialConflict {
+    /// Returns the stable snake_case identifier for this credential conflict.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OAuthWithManualBearer => "oauth_with_manual_bearer",
@@ -452,6 +456,7 @@ impl McpCredentialConflict {
         }
     }
 
+    /// Returns a machine-readable remediation hint for resolving the conflict.
     pub const fn recommendation(self) -> &'static str {
         match self {
             Self::OAuthWithManualBearer => "verify_oauth_then_remove_manual_bearer",
@@ -487,6 +492,7 @@ impl Default for ReconnectPolicy {
 }
 
 impl ReconnectPolicy {
+    /// Creates a reconnect policy with clamped non-zero backoff and poll intervals.
     pub fn new(initial_delay: Duration, max_delay: Duration, poll_interval: Duration) -> Self {
         let initial_delay = initial_delay.max(Duration::from_millis(1));
         Self {
@@ -975,6 +981,7 @@ impl Default for McpConnectionManager {
 }
 
 impl McpConnectionManager {
+    /// Creates a new connection manager advertising `client_name` and `client_version`.
     pub fn new(client_name: impl Into<String>, client_version: impl Into<String>) -> Self {
         Self {
             inner: Default::default(),
@@ -1002,12 +1009,14 @@ impl McpConnectionManager {
         }
     }
 
+    /// Configures connect and per-request timeouts (each clamped to at least 1 ms).
     pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
         self.connect_timeout = connect_timeout.max(Duration::from_millis(1));
         self.request_timeout = request_timeout.max(Duration::from_millis(1));
         self
     }
 
+    /// Enables or disables advertising the MCP Apps (`ui://`) client extension.
     pub fn with_apps(mut self, enabled: bool) -> Self {
         self.apps_enabled = enabled;
         self
@@ -1022,27 +1031,33 @@ impl McpConnectionManager {
         self
     }
 
+    /// Returns the OAuth session manager associated with this connection manager.
     pub fn oauth_sessions(&self) -> &crate::oauth::McpOAuthSessionManager {
         &self.oauth_sessions
     }
 
+    /// Installs a bearer `TokenStore` for resolving `HttpAuth::BearerFromStore` credentials.
     pub fn set_token_store(&mut self, store: Arc<dyn TokenStore>) {
         self.token_store = Some(store);
     }
 
+    /// Replaces the durable `McpStateStore` used for skill consents and persisted tasks.
     pub fn set_state_store(&mut self, store: Arc<dyn crate::McpStateStore>) {
         self.state_store = store;
     }
 
+    /// Builder variant that attaches a durable `McpStateStore`.
     pub fn with_state_store(mut self, store: Arc<dyn crate::McpStateStore>) -> Self {
         self.state_store = store;
         self
     }
 
+    /// Returns a reference to the configured `McpStateStore`.
     pub fn state_store(&self) -> &Arc<dyn crate::McpStateStore> {
         &self.state_store
     }
 
+    /// Configures the initial MCP filesystem roots advertised to connected servers.
     pub fn with_roots(mut self, roots: impl IntoIterator<Item = PathBuf>) -> Self {
         self.roots = Arc::new(RwLock::new(mcp_roots(roots)));
         self
@@ -1111,6 +1126,7 @@ impl McpConnectionManager {
         }
     }
 
+    /// Returns `true` if the background reconnect supervisor task is active.
     pub fn reconnect_supervisor_running(&self) -> bool {
         self.reconnect_supervisor
             .lock()
@@ -1119,11 +1135,13 @@ impl McpConnectionManager {
             .is_some_and(|supervisor| !supervisor.handle.is_finished())
     }
 
+    /// Registers and connects to an MCP server using the manager's default timeouts.
     pub async fn add_server(&self, name: &str, spec: ServerSpec) -> McpResult<()> {
         self.add_server_with_timeouts(name, spec, self.connect_timeout, self.request_timeout)
             .await
     }
 
+    /// Registers and connects to an MCP server with explicit connect and request timeouts.
     pub async fn add_server_with_timeouts(
         &self,
         name: &str,
@@ -1376,6 +1394,7 @@ impl McpConnectionManager {
         }
     }
 
+    /// Re-establishes the transport connection for a previously registered server.
     pub async fn reconnect(&self, name: &str) -> McpResult<()> {
         if self.borrowed_http {
             return Err(McpError::TransportClosed);
@@ -1397,6 +1416,7 @@ impl McpConnectionManager {
         self.connect_server_locked(name, spec).await
     }
 
+    /// Disconnects and unregisters an MCP server by name.
     pub async fn remove_server(&self, name: &str) -> McpResult<()> {
         let _lifecycle_guard = self.lifecycle.read().await;
         let operation_lock = self.server_operation_lock(name).await;
@@ -1418,11 +1438,13 @@ impl McpConnectionManager {
         Ok(())
     }
 
+    /// Returns the names of all registered MCP servers.
     pub async fn server_names(&self) -> Vec<String> {
         let inner = self.inner.read().await;
         inner.specs.keys().cloned().collect()
     }
 
+    /// Returns a snapshot of connection status and health metadata for every registered server.
     pub async fn statuses(&self) -> Vec<McpServerStatus> {
         let inner = self.inner.read().await;
         let specs = inner.specs.clone();
@@ -1502,11 +1524,13 @@ impl McpConnectionManager {
         statuses
     }
 
+    /// Returns the cached tool descriptors advertised by a connected server.
     pub async fn connected_tools(&self, name: &str) -> McpResult<Arc<Vec<ToolDescriptor>>> {
         let server = self.get(name).await?;
         Ok(server.events.tools.read().await.clone())
     }
 
+    /// Returns all permitted `(server_name, ToolDescriptor)` pairs across connected servers.
     pub async fn all_tools(&self) -> Vec<(String, ToolDescriptor)> {
         let servers = {
             let inner = self.inner.read().await;
@@ -1537,6 +1561,7 @@ impl McpConnectionManager {
             })
     }
 
+    /// Looks up a single permitted `ToolDescriptor` on `server` by tool name.
     pub async fn tool_descriptor(
         &self,
         server: &str,
@@ -1571,6 +1596,7 @@ impl McpConnectionManager {
             .unwrap_or(McpToolRisk::Medium)
     }
 
+    /// Returns a map of HTTP server names to their configured endpoint URLs.
     pub async fn server_network_targets(&self) -> BTreeMap<String, String> {
         let inner = self.inner.read().await;
         inner
@@ -1583,6 +1609,7 @@ impl McpConnectionManager {
             .collect()
     }
 
+    /// Re-fetches the tool list from a connected server and updates the local cache.
     pub async fn refresh_tools(&self, name: &str) -> McpResult<Vec<ToolDescriptor>> {
         let server = self.get(name).await?;
         if !server
@@ -1618,6 +1645,7 @@ impl McpConnectionManager {
             .map_err(projection_error)
     }
 
+    /// Invokes a permitted tool on `server` with JSON `arguments`.
     pub async fn call_tool(
         &self,
         server: &str,
@@ -1628,6 +1656,7 @@ impl McpConnectionManager {
             .await
     }
 
+    /// Invokes a permitted tool on `server` with an optional elicitation/sampling handler.
     pub async fn call_tool_with_elicitation(
         &self,
         server: &str,
@@ -1653,6 +1682,7 @@ impl McpConnectionManager {
             .await
     }
 
+    /// Invokes a permitted tool on `server`, forwarding progress updates to `progress`.
     pub async fn call_tool_observed(
         &self,
         server: &str,
@@ -1666,6 +1696,8 @@ impl McpConnectionManager {
             .map(|(result, _)| result)
     }
 
+    /// Invokes a permitted tool on `server` with progress observation and returns
+    /// the originating stdio peer id when applicable.
     pub async fn call_tool_observed_with_peer(
         &self,
         server: &str,
@@ -1732,6 +1764,7 @@ impl McpConnectionManager {
         Ok((result, connected.peer_id))
     }
 
+    /// Lists resources exposed by `server`, starting from an optional pagination `cursor`.
     pub async fn list_resources(
         &self,
         server: &str,
@@ -1771,6 +1804,7 @@ impl McpConnectionManager {
         .await
     }
 
+    /// Lists resource templates exposed by `server`, starting from an optional `cursor`.
     pub async fn list_resource_templates(
         &self,
         server: &str,
@@ -1812,10 +1846,12 @@ impl McpConnectionManager {
         .await
     }
 
+    /// Reads a resource by `uri` from `server`.
     pub async fn read_resource(&self, server: &str, uri: &str) -> McpResult<ReadResourceResult> {
         self.read_resource_with_elicitation(server, uri, None).await
     }
 
+    /// Reads a resource by `uri` from `server` with an optional elicitation handler.
     pub async fn read_resource_with_elicitation(
         &self,
         server: &str,
@@ -1845,6 +1881,7 @@ impl McpConnectionManager {
         .await
     }
 
+    /// Lists prompts exposed by `server`, starting from an optional pagination `cursor`.
     pub async fn list_prompts(
         &self,
         server: &str,
@@ -1884,6 +1921,7 @@ impl McpConnectionManager {
         .await
     }
 
+    /// Fetches a rendered prompt by name and string arguments from `server`.
     pub async fn get_prompt(
         &self,
         server: &str,
@@ -1894,6 +1932,7 @@ impl McpConnectionManager {
             .await
     }
 
+    /// Fetches a rendered prompt from `server` with an optional elicitation handler.
     pub async fn get_prompt_with_elicitation(
         &self,
         server: &str,
@@ -1933,6 +1972,8 @@ impl McpConnectionManager {
         .await
     }
 
+    /// Stops the reconnect supervisor, cancels pending OAuth flows, and closes
+    /// all connected MCP server transports.
     pub async fn shutdown_all(&self) {
         self.stop_reconnect_supervisor();
         self.oauth_sessions.shutdown().await;

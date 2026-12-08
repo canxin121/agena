@@ -49,11 +49,13 @@ pub struct TimelinePresentation {
 }
 
 impl TimelinePresentation {
+    /// Creates a `TimelinePresentation` scoped to `session_id`.
     pub fn new(session_id: i64) -> Self {
         Self { session_id }
     }
 }
 
+/// Search picker overlay specialized for jumping to entries in a session timeline.
 pub type TimelineOverlay =
     SearchPicker<TimelineItem, SearchPickerNoCustom, TimelinePresentation, Editor>;
 

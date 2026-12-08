@@ -1,3 +1,5 @@
+//! Resolved runtime configuration (`config.resolved`) hook types.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

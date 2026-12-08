@@ -4,6 +4,7 @@ use super::AgenaClient;
 use crate::error::ClientError;
 
 impl AgenaClient {
+    /// Fetches the settings contract, defaults, configured, and effective values for a plugin.
     pub async fn plugin_settings(&self, plugin_id: &str) -> Result<serde_json::Value, ClientError> {
         let mut url = self.endpoint("/api/v1/plugins");
         url.path_segments_mut()
@@ -16,6 +17,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Replaces the persisted settings value for a plugin.
     pub async fn update_plugin_settings(
         &self,
         plugin_id: &str,
@@ -108,6 +110,7 @@ impl AgenaClient {
         self.get_json("/api/v1/plugins/architecture").await
     }
 
+    /// Fetches detailed manifest, capability, and service inspection data for a plugin.
     pub async fn plugin_inspect(
         &self,
         plugin_id: &str,
@@ -122,6 +125,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches recent log records emitted by a plugin.
     pub async fn plugin_logs(
         &self,
         plugin_id: &str,
@@ -238,21 +242,25 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches the current runtime status summary.
     pub async fn runtime_status(
         &self,
     ) -> Result<agena_api::resource::RuntimeStatusResponse, ClientError> {
         self.get_json("/api/v1/runtime").await
     }
 
+    /// Fetches the effective merged runtime configuration as JSON.
     pub async fn resolved_config(&self) -> Result<serde_json::Value, ClientError> {
         self.get_json("/api/v1/config/resolved").await
     }
 
+    /// Validates the current runtime configuration and returns any diagnostics.
     pub async fn validate_config(&self) -> Result<serde_json::Value, ClientError> {
         self.post_json("/api/v1/settings/validate", serde_json::json!({}))
             .await
     }
 
+    /// Reads a specific settings value from a named configuration layer.
     pub async fn settings_layer_value(
         &self,
         layer: &str,
@@ -296,6 +304,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Sets or updates a settings value in a named configuration layer.
     pub async fn set_settings_layer_value(
         &self,
         layer: &str,
@@ -368,10 +377,12 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches an overview of stored durable memories.
     pub async fn memory_overview(&self) -> Result<serde_json::Value, ClientError> {
         self.get_json("/api/v1/memories/overview").await
     }
 
+    /// Fetches a single durable memory record by `name`.
     pub async fn get_memory(&self, name: &str) -> Result<serde_json::Value, ClientError> {
         let mut url = self.endpoint("/api/v1/memories");
         url.path_segments_mut()
@@ -383,6 +394,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Deletes a durable memory record by name.
     pub async fn delete_memory(
         &self,
         name: &str,
@@ -400,15 +412,18 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Ensures the durable memory index is initialized and up to date.
     pub async fn ensure_memory_index(&self) -> Result<serde_json::Value, ClientError> {
         self.post_json("/api/v1/memories/index", serde_json::json!({}))
             .await
     }
 
+    /// Lists operator-level tools available outside a specific session.
     pub async fn operator_tools(&self) -> Result<serde_json::Value, ClientError> {
         self.get_json("/api/v1/operator/tools").await
     }
 
+    /// Invokes an operator tool with default sandbox permissions.
     pub async fn invoke_operator_tool(
         &self,
         workspace_id: i64,
@@ -419,6 +434,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Invokes an operator tool with explicit sandbox policy overrides.
     pub async fn invoke_operator_tool_with_sandbox(
         &self,
         workspace_id: i64,
@@ -438,6 +454,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Invokes an operator tool without sandbox restrictions (requires operator privilege).
     pub async fn invoke_operator_tool_unrestricted(
         &self,
         workspace_id: i64,
@@ -457,6 +474,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Invokes an operator tool scoped to an MCP integration call.
     pub async fn invoke_operator_tool_for_mcp(
         &self,
         workspace_id: i64,

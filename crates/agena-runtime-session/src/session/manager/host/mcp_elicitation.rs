@@ -11,6 +11,7 @@ const OPENED: &str = "Continue";
 const ACCEPT: &str = "Accept";
 
 impl SessionManager {
+    /// Resolves a server-initiated MCP elicitation request within the active session.
     pub fn resolve_mcp_elicitation<'a>(
         &'a self,
         session: i64,

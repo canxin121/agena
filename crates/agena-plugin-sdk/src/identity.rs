@@ -16,6 +16,7 @@ pub struct PluginKey {
 }
 
 impl PluginKey {
+    /// Construct a validated `namespace.name` plugin key from separate segments.
     pub fn new(
         namespace: impl Into<String>,
         name: impl Into<String>,
@@ -30,10 +31,12 @@ impl PluginKey {
         })
     }
 
+    /// Return the normalized namespace segment (before `.`).
     pub fn namespace(&self) -> &str {
         self.namespace.0.as_str()
     }
 
+    /// Return the normalized plugin name segment (after `.`).
     pub fn name(&self) -> &str {
         self.name.0.as_str()
     }
@@ -84,6 +87,7 @@ pub struct ToolKey {
 }
 
 impl ToolKey {
+    /// Construct a validated `namespace.plugin.tool` key from an owning [`PluginKey`] and tool name.
     pub fn new(plugin: PluginKey, name: impl Into<String>) -> Result<Self, ToolKeyParseError> {
         Ok(Self {
             plugin,
@@ -91,10 +95,12 @@ impl ToolKey {
         })
     }
 
+    /// Return the owning [`PluginKey`].
     pub fn plugin(&self) -> &PluginKey {
         &self.plugin
     }
 
+    /// Return the normalized tool name segment.
     pub fn name(&self) -> &str {
         self.name.0.as_str()
     }
@@ -167,12 +173,16 @@ impl ToolName {
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 /// Error parsing a tool key.
 pub enum ToolKeyParseError {
+    /// The input did not contain a `namespace.plugin` prefix.
     #[error("tool key `{0}` must include `namespace.plugin`")]
     MissingPlugin(String),
+    /// The input was missing a non-empty tool name segment.
     #[error("tool key `{0}` must include a tool name")]
     MissingTool(String),
+    /// The `namespace.plugin` prefix failed [`PluginKey`] validation.
     #[error("{0}")]
     Plugin(#[from] PluginKeyParseError),
+    /// The tool name segment violated naming rules.
     #[error("invalid tool name `{value}`: {reason}")]
     InvalidToolName { value: String, reason: String },
 }

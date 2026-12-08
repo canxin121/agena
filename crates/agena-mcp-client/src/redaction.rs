@@ -1,3 +1,5 @@
+//! Credential redaction filters for MCP payloads and error messages.
+
 use std::{collections::BTreeSet, sync::Arc};
 
 use aho_corasick::{AhoCorasick, MatchKind};
@@ -24,6 +26,8 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
 pub struct McpRedactions(Option<Arc<AhoCorasick>>);
 
 impl McpRedactions {
+    /// Builds an Aho-Corasick redactor covering raw and URL-encoded forms of
+    /// every non-empty credential string.
     pub fn for_credentials(credentials: Vec<String>) -> McpResult<Self> {
         let mut patterns = BTreeSet::new();
         for value in credentials.into_iter().filter(|value| !value.is_empty()) {

@@ -101,9 +101,11 @@ impl SearchPickerItem for PathBrowserItem {
     }
 }
 
+/// Search picker overlay specialized for browsing and selecting filesystem paths.
 pub type PathBrowserPresentation =
     SearchPicker<PathBrowserItem, PathBrowserCustomValue, PathBrowserMeta, Editor>;
 
+/// Constructs a configured `PathBrowserPresentation` picker.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -140,6 +142,7 @@ pub enum PathBrowserEffect {
     SelectCustom { raw: String },
 }
 
+/// Handles a key event on the path browser and returns the resulting effect.
 pub fn handle_key(state: &mut PathBrowserPresentation, key: KeyEvent) -> PathBrowserEffect {
     match resolve(KeyContext::PathBrowser, key) {
         Some(KeyAction::Accept) => return selection_effect(state),

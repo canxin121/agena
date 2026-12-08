@@ -4,8 +4,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as DeErr
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserInputReplyKind {
+    /// User submitted answers.
     Submit,
+    /// User explicitly dismissed or cancelled the prompt.
     Cancel,
+    /// Prompt timed out without a user reply.
     Timeout,
 }
 
@@ -26,6 +29,7 @@ pub enum UserInputKind {
 }
 
 impl UserInputKind {
+    /// Returns the wire string representation (`"review"`, `"ask_user"`, or the custom string).
     pub fn as_str(&self) -> &str {
         match self {
             Self::Review => "review",
@@ -83,6 +87,7 @@ pub enum UserInputSource {
 }
 
 impl UserInputSource {
+    /// Returns the canonical wire string (`"host"` or `"plugin"`).
     pub fn as_str(&self) -> &str {
         match self {
             Self::Host => "host",
@@ -111,6 +116,8 @@ impl<'de> Deserialize<'de> for UserInputSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingInteractiveRequestKind {
+    /// Permission approval request.
     Permission,
+    /// Structured user-input question prompt.
     UserInput,
 }

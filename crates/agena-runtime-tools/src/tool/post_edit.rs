@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const MAX_FILES: usize = 8;
 const MAX_VALIDATION_BYTES: usize = 8 * 1024;
+/// Metadata key used to attach post-edit diagnostic validation summaries to tool results.
 pub const POST_EDIT_VALIDATION: &str = "post_edit_validation";
 
 pub(super) async fn validate(

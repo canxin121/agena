@@ -12,6 +12,7 @@ use agena_plugin_host::{PluginToolInvokeResponse, PluginToolInvokeStatus};
 use crate::{Application, ApplicationError};
 
 impl Application {
+    /// Reads a plugin's settings contract, defaults, configured, and effective values.
     pub fn plugin_settings(
         &self,
         plugin_id: &str,
@@ -28,6 +29,7 @@ impl Application {
         plugin_settings_from_inspect(plugin_id, inspect)
     }
 
+    /// Replaces a plugin's persisted settings and reports whether a reload is required.
     pub async fn update_plugin_settings(
         &self,
         plugin_id: &str,
@@ -64,6 +66,7 @@ impl Application {
         })
     }
 
+    /// Reads plugin settings scoped to an active plugin web generation.
     pub fn plugin_web_settings(
         &self,
         plugin_id: &str,
@@ -77,6 +80,7 @@ impl Application {
         plugin_settings_from_inspect(plugin_id, inspect)
     }
 
+    /// Updates plugin settings from a plugin-hosted web page generation.
     pub async fn update_plugin_web_settings(
         &self,
         plugin_id: &str,
@@ -93,6 +97,7 @@ impl Application {
         })
     }
 
+    /// Invokes a plugin command initiated from a plugin-hosted web page.
     pub async fn invoke_plugin_web_command(
         &self,
         plugin_id: &str,
@@ -134,6 +139,7 @@ impl Application {
         kinds
     }
 
+    /// Explicitly invokes a registered plugin tool within the requested context.
     pub async fn invoke_plugin_tool(
         &self,
         plugin_id: &str,

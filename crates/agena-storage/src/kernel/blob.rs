@@ -9,8 +9,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use super::*;
 use crate::backend::kernel::{AssistantDocumentTarget, BlobLease, BlobPin};
 
+/// Chunk size (128 KiB) used when uploading and streaming managed blobs.
 pub const BLOB_CHUNK_BYTES: usize = 128 * 1024;
 
+/// Immutable identity, byte length, and SHA-256 digest of a finalized blob.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobDescriptor {
     pub id: BlobId,
@@ -18,6 +20,7 @@ pub struct BlobDescriptor {
     pub sha256: [u8; 32],
 }
 
+/// One bounded byte slice returned by `BlobReader::range`.
 #[derive(Debug, Clone)]
 pub struct BlobRange {
     pub start: u64,
@@ -45,15 +48,18 @@ impl Drop for Pin {
     }
 }
 
+/// Pinned, checksum-verified blob ready to be attached to a message, document, or tool result.
 #[derive(Clone)]
 pub struct PreparedBlob {
     descriptor: BlobDescriptor,
     pin: Arc<Pin>,
 }
 impl PreparedBlob {
+    /// Returns the finalized descriptor (ID, length, SHA-256) of this blob.
     pub fn descriptor(&self) -> &BlobDescriptor {
         &self.descriptor
     }
+    /// Creates a `BlobReader` sharing this blob's GC pin.
     pub fn reader(&self) -> BlobReader {
         BlobReader {
             descriptor: self.descriptor.clone(),
@@ -62,6 +68,7 @@ impl PreparedBlob {
     }
 }
 
+/// Pinned read capability for streaming verified bytes from a stored blob.
 #[derive(Clone)]
 pub struct BlobReader {
     descriptor: BlobDescriptor,
@@ -77,9 +84,11 @@ impl BlobReader {
         }
     }
 
+    /// Returns the finalized descriptor (ID, length, SHA-256) of this blob.
     pub fn descriptor(&self) -> &BlobDescriptor {
         &self.descriptor
     }
+    /// Reads up to `limit` bytes starting at `offset` under this reader's GC pin.
     pub async fn range(&self, offset: u64, limit: usize) -> Result<ReadView<BlobRange>> {
         self.pin
             .inner

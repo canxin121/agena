@@ -37,6 +37,7 @@ pub struct ModelCompactionConfig {
 }
 
 impl ModelCompactionConfig {
+    /// Returns `true` when no per-model compaction overrides are set.
     pub const fn is_default(&self) -> bool {
         self.auto.is_none()
             && self.threshold_percent.is_none()
@@ -44,6 +45,7 @@ impl ModelCompactionConfig {
             && self.reserved_tokens.is_none()
     }
 
+    /// Validates that configured percentage and token thresholds are within valid bounds.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(percent) = self.threshold_percent
             && !(1..=100).contains(&percent)

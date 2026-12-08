@@ -20,6 +20,7 @@ pub enum UsagePeriod {
 }
 
 impl UsagePeriod {
+    /// Returns the canonical snake_case label for this usage period.
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "today",

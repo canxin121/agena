@@ -308,6 +308,7 @@ pub(crate) fn runtime_diagnostics(
     }
 }
 
+/// Advances `PluginConfigFocus` to the next focus region in tab order.
 pub fn next_config_focus(focus: PluginConfigFocus, compact: bool) -> PluginConfigFocus {
     let _ = compact;
     match focus {
@@ -316,6 +317,7 @@ pub fn next_config_focus(focus: PluginConfigFocus, compact: bool) -> PluginConfi
     }
 }
 
+/// Moves `PluginConfigFocus` to the previous focus region in reverse tab order.
 pub fn previous_config_focus(focus: PluginConfigFocus, compact: bool) -> PluginConfigFocus {
     let _ = compact;
     match focus {

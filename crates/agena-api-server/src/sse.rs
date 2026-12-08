@@ -40,6 +40,7 @@ pub struct StreamQuery {
     pub locale: Option<String>,
 }
 
+/// Axum handler for `GET /api/v1/changes/stream` streaming live part patches and runtime signals.
 pub async fn handler(
     State(state): State<AppState>,
     Query(query): Query<StreamQuery>,

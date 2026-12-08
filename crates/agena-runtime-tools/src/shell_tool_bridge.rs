@@ -58,13 +58,18 @@ const CALL_MCP_APP_TOOL: &str = agena_domain::mcp_app_tools::CALL_MCP_APP_TOOL;
 
 /// Exit codes shared by bridge-mode and server-mode `agena tool` invocations.
 pub const EXIT_OK: i32 = 0;
+/// Exit code returned by `agena tool` when a bridged tool call fails during execution.
 pub const EXIT_FAILED: i32 = 1;
+/// Exit code returned by `agena tool` when CLI flags or JSON input are invalid.
 pub const EXIT_INVALID_INPUT: i32 = 2;
+/// Exit code returned by `agena tool` when permission policy denies the bridged call.
 pub const EXIT_DENIED: i32 = 3;
+/// Exit code returned by `agena tool` when the requested tool is unsupported over the shell bridge.
 pub const EXIT_UNSUPPORTED: i32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+/// Wire request sent from the `agena tool` CLI subprocess to the in-process bridge server.
 pub enum BridgeRequest {
     Plugins,
     List {
@@ -87,6 +92,7 @@ pub enum BridgeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+/// Wire response returned by the bridge server to the `agena tool` CLI subprocess.
 pub enum BridgeResponse {
     Plugins {
         plugins: Vec<BridgePluginInfo>,
@@ -103,6 +109,7 @@ pub enum BridgeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Plugin summary returned by `agena tool plugins`.
 pub struct BridgePluginInfo {
     pub id: String,
     pub version: String,
@@ -113,6 +120,7 @@ pub struct BridgePluginInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Concise tool summary returned by `agena tool list`.
 pub struct BridgeToolSummary {
     pub name: String,
     pub canonical_name: String,
@@ -123,6 +131,7 @@ pub struct BridgeToolSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Detailed tool schema and usage metadata returned by `agena tool help`.
 pub struct BridgeToolDetail {
     pub name: String,
     pub canonical_name: String,
@@ -138,6 +147,7 @@ pub struct BridgeToolDetail {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Structured result payload returned by a bridged tool invocation.
 pub struct BridgeCallOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Value>,
@@ -148,6 +158,7 @@ pub struct BridgeCallOutput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Category of a shell tool bridge error, mapping directly to CLI exit codes.
 pub enum BridgeErrorKind {
     InvalidInput,
     Denied,
@@ -156,6 +167,7 @@ pub enum BridgeErrorKind {
 }
 
 impl BridgeErrorKind {
+    /// Maps this error kind to its corresponding `agena tool` process exit code.
     pub fn exit_code(self) -> i32 {
         match self {
             Self::InvalidInput => EXIT_INVALID_INPUT,
@@ -167,6 +179,7 @@ impl BridgeErrorKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Structured error returned over the shell tool bridge protocol.
 pub struct BridgeError {
     pub code: String,
     pub kind: BridgeErrorKind,
@@ -174,6 +187,7 @@ pub struct BridgeError {
 }
 
 impl BridgeError {
+    /// Creates an `InvalidInput` bridge error.
     pub fn invalid_input(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -182,6 +196,7 @@ impl BridgeError {
         }
     }
 
+    /// Creates a `Denied` bridge error for permission-rejected invocations.
     pub fn denied(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -190,6 +205,7 @@ impl BridgeError {
         }
     }
 
+    /// Creates an `Unsupported` bridge error for tools that cannot be called via the shell bridge.
     pub fn unsupported(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -198,6 +214,7 @@ impl BridgeError {
         }
     }
 
+    /// Creates a `Failed` bridge error for runtime execution failures.
     pub fn failed(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -208,6 +225,7 @@ impl BridgeError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Audit receipt recording one tool invocation made through the shell bridge.
 pub struct BridgeCallReceipt {
     pub name: String,
     pub status: BridgeCallStatus,
@@ -217,6 +235,7 @@ pub struct BridgeCallReceipt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Final execution status of a bridged tool call receipt.
 pub enum BridgeCallStatus {
     Succeeded,
     Denied,
@@ -300,6 +319,7 @@ pub struct ActiveShellToolBridge {
 }
 
 impl ActiveShellToolBridge {
+    /// Starts a local IPC bridge listener bound to `backend` for one shell command execution.
     pub fn start(
         backend: Arc<dyn ShellToolBridgeBackend>,
         parent_cancel: Option<CancellationToken>,
@@ -420,6 +440,7 @@ impl ActiveShellToolBridge {
         }
     }
 
+    /// Returns the OS sandbox path/network overlay required for child processes to reach this bridge.
     pub fn sandbox_overlay(&self) -> BridgeSandboxOverlay {
         BridgeSandboxOverlay {
             #[cfg(unix)]
@@ -796,6 +817,7 @@ fn explicitly_targets_server(args: &[String]) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Output formatting mode for `agena tool` call results (`Default`, `Json`, `Envelope`, `Text`).
 pub enum CallOutputFormat {
     Default,
     Json,
@@ -803,6 +825,7 @@ pub enum CallOutputFormat {
     Envelope,
 }
 
+/// Prints CLI usage instructions for `agena tool call` to stdout.
 pub fn print_call_usage() {
     println!(
         "\
@@ -1137,12 +1160,14 @@ pub struct ParsedCallInvocation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Result of parsing raw `agena tool` CLI arguments before schema resolution.
 pub enum CallParseResult {
     Help,
     Invocation(ParsedCallInvocation),
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Resolved `agena tool` command ready to either display help or invoke a tool.
 pub enum ResolvedCall {
     ShowToolHelp,
     Invoke {
@@ -2203,6 +2228,7 @@ fn read_cli_input(reader: impl Read) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// Formats and prints the plugin list returned by the shell tool bridge.
 pub fn print_plugins(plugins: &[BridgePluginInfo], json_mode: bool) {
     if json_mode {
         println!(
@@ -2219,6 +2245,7 @@ pub fn print_plugins(plugins: &[BridgePluginInfo], json_mode: bool) {
     }
 }
 
+/// Formats and prints the tool summary list returned by the shell tool bridge.
 pub fn print_tools(tools: &[BridgeToolSummary], truncated: bool, json_mode: bool) {
     if json_mode {
         println!(
@@ -2239,6 +2266,7 @@ pub fn print_tools(tools: &[BridgeToolSummary], truncated: bool, json_mode: bool
     }
 }
 
+/// Formats and prints detailed tool help and schemas returned by the shell tool bridge.
 pub fn print_tool_help(tools: &[BridgeToolDetail], json_mode: bool) {
     if json_mode {
         println!(
@@ -2557,6 +2585,7 @@ fn short_doc_comment(schema: &Value) -> Option<String> {
     }
 }
 
+/// Formats and prints a bridged tool call's output in the requested `CallOutputFormat`.
 pub fn print_call_output(output: &BridgeCallOutput, format: CallOutputFormat) {
     match format {
         CallOutputFormat::Envelope => {
@@ -2598,6 +2627,7 @@ pub fn print_call_output(output: &BridgeCallOutput, format: CallOutputFormat) {
     }
 }
 
+/// Formats a `BridgeError` to stderr and returns its mapped CLI exit code.
 pub fn print_bridge_error(err: &BridgeError, json_mode: bool) -> i32 {
     if json_mode {
         eprintln!(

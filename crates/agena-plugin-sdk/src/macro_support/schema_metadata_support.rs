@@ -17,6 +17,7 @@ use crate::identity::normalized_name_distance;
 // ordinary count bounds (for example, a ToolSpec applied to a typed input).
 const NON_EMPTY_METADATA: &str = "x-agena-non-empty";
 
+/// Sets a metadata key-value entry on the JSON Schema node addressed by `pointer`.
 pub fn set_schema_metadata(
     schema: &mut Value,
     pointer: &str,
@@ -43,6 +44,7 @@ pub fn set_schema_metadata(
     }
 }
 
+/// Merges a flattened `overlay` schema into the schema node at `pointer`.
 pub fn merge_flattened_schema_at_pointer(schema: &mut Value, pointer: &str, overlay: &Value) {
     let Some(root) = schema.as_object_mut() else {
         return;
@@ -93,6 +95,7 @@ pub fn merge_flattened_schema_at_pointer(schema: &mut Value, pointer: &str, over
     promote_nested_composite_properties(target);
 }
 
+/// Merges a schema `overlay` object into the schema node at `pointer`.
 pub fn merge_schema_overlay_at_pointer(schema: &mut Value, pointer: &str, overlay: &Value) {
     let Some(root) = schema.as_object_mut() else {
         return;
@@ -127,6 +130,7 @@ pub fn merge_schema_overlay_at_pointer(schema: &mut Value, pointer: &str, overla
     }
 }
 
+/// Renames property `from` to `to` (including `required` entries) on the schema node at `pointer`.
 pub fn rename_schema_property(schema: &mut Value, pointer: &str, from: &str, to: &str) {
     if from == to {
         return;
@@ -159,6 +163,7 @@ pub fn rename_schema_property(schema: &mut Value, pointer: &str, from: &str, to:
     }
 }
 
+/// Sets a string-list metadata entry on the schema node at `pointer`.
 pub fn set_schema_string_list_metadata(
     schema: &mut Value,
     pointer: &str,
@@ -185,6 +190,7 @@ pub fn set_schema_string_list_metadata(
     );
 }
 
+/// Sets a JSON value-list metadata entry on the schema node at `pointer`.
 pub fn set_schema_value_list_metadata(
     schema: &mut Value,
     pointer: &str,
@@ -230,6 +236,7 @@ pub fn set_schema_input_default_metadata(
     }
 }
 
+/// Sets an arbitrary JSON `value` under `key` on the schema node at `pointer`.
 pub fn set_schema_value_metadata(schema: &mut Value, pointer: &str, key: &str, value: Value) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -240,6 +247,7 @@ pub fn set_schema_value_metadata(schema: &mut Value, pointer: &str, key: &str, v
     object.insert(key.to_string(), value);
 }
 
+/// Sets a string `value` under `key` on the schema node at `pointer`.
 pub fn set_schema_string_metadata(schema: &mut Value, pointer: &str, key: &str, value: &str) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -250,6 +258,7 @@ pub fn set_schema_string_metadata(schema: &mut Value, pointer: &str, key: &str, 
     set_schema_string_metadata_on_object(target, key, value);
 }
 
+/// Sets an unsigned integer `value` under `key` on the schema node at `pointer`.
 pub fn set_schema_u64_metadata(schema: &mut Value, pointer: &str, key: &str, value: u64) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -260,6 +269,7 @@ pub fn set_schema_u64_metadata(schema: &mut Value, pointer: &str, key: &str, val
     set_schema_u64_metadata_on_object(target, key, value);
 }
 
+/// Sets a numeric JSON `value` under `key` on the schema node at `pointer`.
 pub fn set_schema_number_metadata(schema: &mut Value, pointer: &str, key: &str, value: Value) {
     if !value.is_number() {
         return;
@@ -273,6 +283,7 @@ pub fn set_schema_number_metadata(schema: &mut Value, pointer: &str, key: &str, 
     set_schema_number_metadata_on_object(target, key, &value);
 }
 
+/// Sets a boolean `value` under `key` on the schema node at `pointer`.
 pub fn set_schema_bool_metadata(schema: &mut Value, pointer: &str, key: &str, value: bool) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -283,6 +294,7 @@ pub fn set_schema_bool_metadata(schema: &mut Value, pointer: &str, key: &str, va
     target.insert(key.to_string(), Value::Bool(value));
 }
 
+/// Ranks up to `limit` candidate names closest to `requested` for typo suggestions.
 pub fn suggest_name_candidates<I, T>(requested: &str, candidates: I, limit: usize) -> Vec<String>
 where
     I: IntoIterator<Item = T>,
@@ -324,6 +336,7 @@ where
     suggestions
 }
 
+/// Formats a user-facing error message for an unknown `kind` name with optional `suggestions`.
 pub fn unknown_name_message(kind: &str, requested: &str, suggestions: &[String]) -> String {
     if suggestions.is_empty() {
         return format!("unknown {kind} '{requested}'");
@@ -338,6 +351,7 @@ pub fn unknown_name_message(kind: &str, requested: &str, suggestions: &[String])
     )
 }
 
+/// Sets an unsigned integer minimum constraint under `key` on the schema node at `pointer`.
 pub fn set_schema_minimum_u64_metadata(schema: &mut Value, pointer: &str, key: &str, value: u64) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -348,6 +362,7 @@ pub fn set_schema_minimum_u64_metadata(schema: &mut Value, pointer: &str, key: &
     set_schema_minimum_u64_metadata_on_object(target, key, value);
 }
 
+/// Marks the schema node at `pointer` as requiring a non-empty value.
 pub fn set_schema_non_empty_metadata(schema: &mut Value, pointer: &str) {
     let Some(resolved_pointer) = resolve_schema_pointer(schema, pointer) else {
         return;
@@ -530,6 +545,7 @@ fn append_schema_not(object: &mut serde_json::Map<String, Value>, forbidden: Val
     }
 }
 
+/// Prefixes `x-agena-order` metadata keys throughout `schema` with `prefix`.
 pub fn prefix_schema_order_metadata(schema: &mut Value, prefix: &str) {
     if prefix.trim().is_empty() {
         return;
@@ -537,6 +553,7 @@ pub fn prefix_schema_order_metadata(schema: &mut Value, prefix: &str) {
     prefix_schema_order_metadata_on_value(schema, prefix);
 }
 
+/// Remaps invalid-parameter error paths in `result` according to borrowed `mappings`.
 pub fn remap_invalid_params_paths<T>(result: Result<T>, mappings: &[(&str, &str)]) -> Result<T> {
     result.map_err(|mut err| {
         if err.kind != PluginErrorKind::InvalidParams || mappings.is_empty() {
@@ -561,6 +578,7 @@ pub fn remap_invalid_params_paths<T>(result: Result<T>, mappings: &[(&str, &str)
     })
 }
 
+/// Remaps invalid-parameter error paths in `result` according to owned string `mappings`.
 pub fn remap_invalid_params_paths_owned<T>(
     result: Result<T>,
     mappings: &[(String, String)],
@@ -572,6 +590,7 @@ pub fn remap_invalid_params_paths_owned<T>(
     remap_invalid_params_paths(result, &borrowed)
 }
 
+/// Builds `(unprefixed, prefixed)` error path mappings for all properties in `schema`.
 pub fn prefixed_input_error_path_mappings(schema: &Value, prefix: &str) -> Vec<(String, String)> {
     let schema = resolve_schema_value(schema, schema);
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else {

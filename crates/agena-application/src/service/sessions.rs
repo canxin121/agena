@@ -10,6 +10,7 @@ use agena_storage::kernel::{
 };
 
 impl ApplicationService {
+    /// Lists additional working directories registered for a session.
     pub async fn list_working_directories(
         &self,
         session_id: i64,
@@ -18,6 +19,7 @@ impl ApplicationService {
         Ok(view.directories)
     }
 
+    /// Returns the view model of additional working directories for a session.
     pub async fn list_working_directories_view(
         &self,
         session_id: i64,
@@ -62,6 +64,7 @@ impl ApplicationService {
         })
     }
 
+    /// Registers an additional working directory for a session.
     pub async fn register_working_directory(
         &self,
         session_id: i64,
@@ -77,6 +80,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Removes a previously registered working directory from a session.
     pub async fn remove_working_directory(
         &self,
         session_id: i64,
@@ -92,6 +96,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Lists persisted checkpoints recorded for a session.
     pub async fn list_session_checkpoints(
         &self,
         session_id: i64,
@@ -106,6 +111,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Computes the file diff between the workspace and a session checkpoint.
     pub async fn session_checkpoint_diff(
         &self,
         session_id: i64,
@@ -121,6 +127,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches the active agent-team state for a session.
     pub async fn session_team(
         &self,
         session_id: i64,
@@ -137,6 +144,7 @@ impl ApplicationService {
         Ok(agena_domain::agent_teams::AgentTeamSessionResponse { team })
     }
 
+    /// Shuts down the active agent team in a session.
     pub async fn shutdown_session_team(
         &self,
         session_id: i64,
@@ -154,6 +162,7 @@ impl ApplicationService {
         Ok(agena_domain::agent_teams::AgentTeamSessionResponse { team })
     }
 
+    /// Computes the Git diff for a teammate's isolated worktree.
     pub async fn session_team_worktree_diff(
         &self,
         session_id: i64,
@@ -170,6 +179,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Integrates a teammate's isolated worktree changes into the main workspace.
     pub async fn session_team_worktree_integrate(
         &self,
         session_id: i64,
@@ -187,6 +197,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Discards a teammate's isolated worktree without integrating changes.
     pub async fn session_team_worktree_discard(
         &self,
         session_id: i64,
@@ -204,6 +215,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Lists configured external agent backends.
     pub async fn list_external_agents(
         &self,
     ) -> ApplicationResult<Vec<agena_domain::ExternalAgentCatalogEntry>> {
@@ -216,6 +228,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Inspects the workspace binding of an external agent session.
     pub async fn external_agent_workspace(
         &self,
         workspace_id: i64,
@@ -231,6 +244,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches metadata and runtime state for an external agent session.
     pub async fn external_agent_session(
         &self,
         session_id: i64,
@@ -245,6 +259,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches supported runtime options for an external agent backend.
     pub async fn external_agent_options(
         &self,
         session_id: i64,
@@ -259,6 +274,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches stored authentication state for an external agent session.
     pub async fn external_agent_auth(
         &self,
         session_id: i64,
@@ -273,6 +289,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches stored authentication state for an external agent backend by id.
     pub async fn external_agent_auth_by_agent(
         &self,
         agent: agena_domain::ExternalAgent,
@@ -287,6 +304,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Probes live authentication state for an external agent backend.
     pub async fn external_agent_live_auth(
         &self,
         session_id: i64,
@@ -300,6 +318,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Lists providers exposed by an external agent session.
     pub async fn external_agent_providers(
         &self,
         session_id: i64,
@@ -313,6 +332,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Lists providers exposed by an external agent backend by id.
     pub async fn external_agent_providers_by_agent(
         &self,
         agent: agena_domain::ExternalAgent,
@@ -326,6 +346,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Fetches active work status for an external agent session.
     pub async fn external_agent_work(
         &self,
         session_id: i64,
@@ -340,6 +361,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Lists sessions matching the requested filter and pagination parameters.
     pub async fn list_sessions(
         &self,
         query: crate::dto::SessionListQuery,
@@ -447,6 +469,7 @@ impl ApplicationService {
             .ok_or_else(|| ApplicationError::bad_request("session not found"))
     }
 
+    /// Fetches a single `SessionResource` by `session_id`, if it exists.
     pub async fn get_session(&self, session_id: i64) -> ApplicationResult<Option<SessionResource>> {
         match self
             .session_kernel
@@ -463,6 +486,7 @@ impl ApplicationService {
         }
     }
 
+    /// Creates a new session in the target workspace.
     pub async fn create_session(
         &self,
         request: SessionCreateRequest,
@@ -535,6 +559,7 @@ impl ApplicationService {
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))
     }
 
+    /// Updates mutable metadata on an existing session.
     pub async fn replace_session(
         &self,
         session_id: i64,
@@ -637,6 +662,7 @@ impl ApplicationService {
         Ok(resource)
     }
 
+    /// Deletes a session by `session_id` and returns its final resource snapshot.
     pub async fn delete_session(&self, session_id: i64) -> ApplicationResult<SessionResource> {
         let resource = self
             .get_session(session_id)

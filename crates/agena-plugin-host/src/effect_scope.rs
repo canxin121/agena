@@ -23,6 +23,7 @@ use crate::sdk::PluginKey;
 
 static NEXT_SCOPE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// Boxed future returned by an asynchronous effect disposer.
 pub type PluginEffectFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type SyncDisposer = Box<dyn FnOnce() -> Result<(), String> + Send + 'static>;
 type AsyncDisposer = Box<dyn FnOnce() -> PluginEffectFuture + Send + 'static>;
@@ -31,9 +32,12 @@ pub use agena_plugin_sdk::inspection::{
     PluginEffectDescriptor, PluginEffectScopeInspect, PluginEffectScopeState, PluginEffectState,
 };
 
+/// Summary returned when a [`PluginEffectScope`] finishes disposing its owned effects.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEffectDisposeReport {
+    /// Monotonic generation identifier of the disposed scope.
     pub generation: u64,
+    /// Diagnostic messages collected from disposers that returned an error or panicked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
@@ -43,15 +47,22 @@ pub struct PluginEffectDisposeReport {
 /// registries and inspectors without exposing the disposer itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEffectHandle {
+    /// Canonical key of the owning plugin.
     pub plugin_id: PluginKey,
+    /// Monotonic generation of the owning [`PluginEffectScope`].
     pub generation: u64,
+    /// Unique per-scope registration sequence number.
     pub id: u64,
+    /// Resource category label (e.g. `"event.handler"`, `"scoped_registry"`).
     pub kind: String,
+    /// Human-readable label identifying the registered resource.
     pub label: String,
 }
 
+/// Error returned when registering an effect or lease on a [`PluginEffectScope`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginEffectScopeError {
+    /// The scope has already stopped accepting new effects or leases.
     Closed,
 }
 
@@ -84,6 +95,11 @@ struct ScopeData {
     dispose_finished: bool,
 }
 
+/// Ownership scope tied to one plugin instance generation.
+///
+/// Tracks synchronous and asynchronous resource disposers, active callback leases,
+/// and a shared cancellation token so unloading or reloading a plugin cleans up
+/// every resource owned by that exact generation.
 pub struct PluginEffectScope {
     plugin_id: PluginKey,
     generation: u64,
@@ -132,6 +148,7 @@ impl PluginEffectScope {
         })
     }
 
+    /// Return the canonical [`PluginKey`] of the plugin owning this scope.
     pub fn plugin_id(&self) -> &PluginKey {
         &self.plugin_id
     }
@@ -141,10 +158,12 @@ impl PluginEffectScope {
         self.plugin_id()
     }
 
+    /// Return the unique monotonic generation number assigned to this scope.
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
+    /// Return the current lifecycle state of this scope.
     pub fn state(&self) -> PluginEffectScopeState {
         self.data
             .lock()
@@ -152,18 +171,22 @@ impl PluginEffectScope {
             .lifecycle
     }
 
+    /// Return `true` while the scope is still admitting new effects and leases.
     pub fn is_accepting(&self) -> bool {
         self.accepting.load(Ordering::Acquire)
     }
 
+    /// Return the number of currently held [`PluginEffectLease`] guards.
     pub fn active_leases(&self) -> usize {
         self.active_leases.load(Ordering::Acquire)
     }
 
+    /// Clone the cancellation token triggered when this scope quiesces or disposes.
     pub fn cancellation_token(&self) -> CancellationToken {
         self.cancellation.clone()
     }
 
+    /// Build an inspection snapshot of this scope's lifecycle state, effects, and errors.
     pub fn inspect(&self) -> PluginEffectScopeInspect {
         let data = self
             .data
@@ -184,6 +207,7 @@ impl PluginEffectScope {
         }
     }
 
+    /// Register a synchronous disposer owned by this scope.
     pub fn own_sync<F>(
         self: &Arc<Self>,
         kind: impl Into<String>,
@@ -196,6 +220,7 @@ impl PluginEffectScope {
         self.register(kind, label, EffectDisposer::Sync(Box::new(disposer)), false)
     }
 
+    /// Register an asynchronous disposer owned by this scope.
     pub fn own_async<F, Fut>(
         self: &Arc<Self>,
         kind: impl Into<String>,
@@ -226,6 +251,7 @@ impl PluginEffectScope {
         self.register(kind, label, EffectDisposer::Sync(Box::new(disposer)), true)
     }
 
+    /// Attach a child [`PluginEffectScope`] so it is disposed when this parent scope disposes.
     pub fn own_child(
         self: &Arc<Self>,
         child: Arc<PluginEffectScope>,
@@ -341,6 +367,7 @@ impl PluginEffectScope {
         true
     }
 
+    /// Acquire an active lease that delays disposal until the returned guard is dropped.
     pub fn lease(self: &Arc<Self>) -> Result<PluginEffectLease, PluginEffectScopeError> {
         if !self.is_accepting() {
             return Err(PluginEffectScopeError::Closed);
@@ -501,6 +528,7 @@ impl PluginEffectScope {
     }
 }
 
+/// RAII guard keeping a [`PluginEffectScope`] busy until the leased work finishes.
 pub struct PluginEffectLease {
     scope: Arc<PluginEffectScope>,
 }

@@ -23,6 +23,7 @@ pub enum ModelCatalogHttpError {
 
 const MAX_MODEL_CATALOG_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
+/// Builds an HTTP-backed `ModelCatalogPublicSource` that fetches curated catalogs from `sources`.
 pub fn build_model_catalog_public_source(
     user_agent: impl Into<String>,
     sources: Vec<ModelCatalogRemoteSource>,

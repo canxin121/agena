@@ -37,6 +37,7 @@ pub(super) enum Key {
     EventBlock(SessionId, ContentId, ContentEpoch, u64),
 }
 impl Key {
+    /// Returns the ownership scope (`ReadOwner`) associated with this cache key.
     pub fn owner(&self) -> ReadOwner {
         match self {
             Self::Summaries(workspace, ..) => ReadOwner::Workspace(*workspace),
@@ -66,13 +67,20 @@ struct Cached {
     touched: u64,
 }
 
+/// Point-in-time statistics for the SQLite kernel's byte-bounded read cache.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ReadCacheSnapshot {
+    /// Current modeled memory footprint of cached entries in bytes.
     pub bytes: usize,
+    /// Current number of cached entries.
     pub entries: usize,
+    /// Cumulative cache hits.
     pub hits: u64,
+    /// Cumulative cache misses.
     pub misses: u64,
+    /// Cumulative entries evicted to stay within byte or count limits.
     pub evictions: u64,
+    /// Cumulative cache fills rejected due to generation fencing or pause state.
     pub rejected_fills: u64,
 }
 
@@ -137,6 +145,7 @@ impl ReadCache {
         Ok(Fill((!state.paused).then_some(state.generation)))
     }
 
+    /// Returns `true` when the cache is active and `stamp` matches the current generation.
     pub fn is_current(&self, stamp: Fill) -> Result<bool> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -145,6 +154,7 @@ impl ReadCache {
         Ok(!state.paused && stamp.0 == Some(state.generation))
     }
 
+    /// Returns a cached immutable event block for `content` at `epoch` covering `after`, if present.
     pub fn event_block_containing(
         &self,
         session: SessionId,
@@ -193,6 +203,7 @@ impl ReadCache {
         Ok(Some(view))
     }
 
+    /// Returns `Ok(())` if the read cache is still open, or `KernelError::Closed` otherwise.
     pub fn ensure_open(&self) -> Result<()> {
         if self.0.lock().unwrap_or_else(|e| e.into_inner()).closed {
             Err(KernelError::Closed)
@@ -200,6 +211,7 @@ impl ReadCache {
             Ok(())
         }
     }
+    /// Returns a cloned snapshot of the read cache statistics.
     pub fn snapshot(&self) -> ReadCacheSnapshot {
         self.0
             .lock()
@@ -207,6 +219,7 @@ impl ReadCache {
             .stats
             .clone()
     }
+    /// Looks up a typed cached entry for `key`, returning either a hit or a fill stamp on miss.
     pub fn lookup<T: Send + Sync + 'static>(&self, key: &Key) -> Result<Lookup<T>> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -231,6 +244,7 @@ impl ReadCache {
             (!state.paused).then_some(state.generation),
         )))
     }
+    /// Installs `view` under `key` when the cache is active and `fill` matches the current generation.
     pub fn install<T: Send + Sync + 'static>(&self, key: Key, fill: Fill, view: &ReadView<T>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed || state.paused || fill.0 != Some(state.generation) {
@@ -278,17 +292,20 @@ impl ReadCache {
     pub fn evict(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).evict();
     }
+    /// Advances the cache generation and evicts all cached entries.
     pub fn clear(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.generation = state.generation.wrapping_add(1);
         state.evict();
     }
+    /// Marks the cache closed, advances its generation, and evicts all cached entries.
     pub fn close(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         state.generation = state.generation.wrapping_add(1);
         state.evict();
     }
+    /// Pauses cache reads and installs for a single writer commit, returning a `CommitFence` guard.
     pub fn pause(self: &Arc<Self>) -> CommitFence {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!state.paused, "single kernel writer");

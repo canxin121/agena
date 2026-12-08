@@ -87,6 +87,7 @@ impl BuiltinHumanRenderer {
         })
     }
 
+    /// Converts a domain `AttachmentItem` into a display-oriented `ArtifactRef`.
     pub fn attachment_artifact(attachment: &agena_domain::AttachmentItem) -> ArtifactRef {
         let uri = match &attachment.source {
             AttachmentSource::Url { url } | AttachmentSource::DataUrl { url } => url.clone(),

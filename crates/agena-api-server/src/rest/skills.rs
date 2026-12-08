@@ -7,12 +7,14 @@ use super::*;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+/// Query parameters identifying the target workspace for skill operations.
 pub struct SkillWorkspaceQuery {
     pub workspace_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+/// Query parameters selecting workspace or session scope for skill catalog reads.
 pub struct SkillCatalogQuery {
     pub workspace_id: Option<i64>,
     pub session_id: Option<i64>,
@@ -20,6 +22,7 @@ pub struct SkillCatalogQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters carrying an optimistic revision token for skill mutations.
 pub struct SkillRevisionQuery {
     pub workspace_id: Option<i64>,
     pub expected_revision: String,
@@ -27,12 +30,14 @@ pub struct SkillRevisionQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters identifying a companion resource path within a skill.
 pub struct SkillResourceQuery {
     pub workspace_id: Option<i64>,
     pub path: String,
     pub expected_revision: Option<String>,
 }
 
+/// HTTP handler listing the skill catalog for a workspace or session.
 pub async fn list_skills(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillCatalogQuery>,
@@ -46,6 +51,7 @@ pub async fn list_skills(
     .await
 }
 
+/// HTTP handler fetching full metadata and body for a single skill.
 pub async fn get_skill(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -54,6 +60,7 @@ pub async fn get_skill(
     json_http(state.application().get_skill(query.workspace_id, id)).await
 }
 
+/// HTTP handler creating a new managed skill.
 pub async fn create_skill(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -67,6 +74,7 @@ pub async fn create_skill(
     .await
 }
 
+/// HTTP handler updating an existing managed skill.
 pub async fn update_skill(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -81,6 +89,7 @@ pub async fn update_skill(
     .await
 }
 
+/// HTTP handler deleting a managed skill.
 pub async fn delete_skill(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -94,6 +103,7 @@ pub async fn delete_skill(
     .await
 }
 
+/// HTTP handler enabling or disabling a skill.
 pub async fn set_skill_enabled(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -108,6 +118,7 @@ pub async fn set_skill_enabled(
     .await
 }
 
+/// HTTP handler reading a companion resource file from a skill.
 pub async fn get_skill_resource(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -121,6 +132,7 @@ pub async fn get_skill_resource(
     .await
 }
 
+/// HTTP handler writing a companion resource file into a skill.
 pub async fn write_skill_resource(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -135,6 +147,7 @@ pub async fn write_skill_resource(
     .await
 }
 
+/// HTTP handler deleting a companion resource file from a skill.
 pub async fn delete_skill_resource(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -154,6 +167,7 @@ pub async fn delete_skill_resource(
     .await
 }
 
+/// HTTP handler validating a skill definition without persisting it.
 pub async fn validate_skill(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -167,6 +181,7 @@ pub async fn validate_skill(
     .await
 }
 
+/// HTTP handler previewing skills discovered from an external installation source.
 pub async fn preview_skill_install(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -180,6 +195,7 @@ pub async fn preview_skill_install(
     .await
 }
 
+/// HTTP handler installing one or more skills from an external source.
 pub async fn install_skills(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SkillWorkspaceQuery>,
@@ -195,12 +211,14 @@ pub async fn install_skills(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters identifying an MCP skill consent entry to revoke.
 pub struct McpSkillConsentRevokeQuery {
     pub workspace_id: Option<i64>,
     pub server: String,
     pub uri: String,
 }
 
+/// HTTP handler listing recorded MCP skill consent decisions.
 pub async fn list_mcp_skill_consents(
     State(state): State<AppState>,
     AxumQuery(_query): AxumQuery<SkillWorkspaceQuery>,
@@ -208,6 +226,7 @@ pub async fn list_mcp_skill_consents(
     json_http(state.application().list_mcp_skill_consents()).await
 }
 
+/// HTTP handler approving a versioned MCP skill consent entry.
 pub async fn approve_mcp_skill_consent(
     State(state): State<AppState>,
     AxumQuery(_query): AxumQuery<SkillWorkspaceQuery>,
@@ -216,6 +235,7 @@ pub async fn approve_mcp_skill_consent(
     json_http(state.application().approve_mcp_skill_consent(request)).await
 }
 
+/// HTTP handler revoking an approved MCP skill consent entry.
 pub async fn revoke_mcp_skill_consent(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<McpSkillConsentRevokeQuery>,

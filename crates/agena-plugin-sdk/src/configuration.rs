@@ -10,6 +10,7 @@ use url::Url;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 /// Signature material of a plugin package.
 pub struct PluginSignature {
+    /// Identifier of the trusted public key in `plugins.host.trusted_keys`.
     pub key_id: String,
     /// Hex-encoded raw signature bytes (64 bytes for ed25519).
     pub signature: String,
@@ -21,15 +22,19 @@ pub struct PluginSignature {
 #[serde(deny_unknown_fields)]
 /// Configured plugin entry.
 pub struct ConfiguredPlugin {
+    /// Whether the host should activate this plugin (defaults to `true`).
     #[serde(default = "default_plugin_enabled")]
     pub enabled: bool,
+    /// Package/transport configuration describing how to load or connect to the plugin.
     pub package: PluginPackage,
     /// Explicit root of an installed or local development package. Required
     /// for Web assets; never inferred from an executable or interpreter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_root: Option<PathBuf>,
+    /// Plugin-owned JSON settings validated against the plugin's [`crate::SettingsContract`].
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// Per-plugin timeout overrides merged over host defaults.
     #[serde(default)]
     pub timeouts: TimeoutsConfig,
     /// Host-owned activation dependencies. `requires` is a hard dependency:
@@ -63,7 +68,9 @@ fn default_plugin_enabled() -> bool {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 /// How a plugin is packaged and loaded.
 pub enum PluginPackage {
+    /// In-process statically linked plugin.
     Static {},
+    /// Dynamic shared library (`cdylib`) loaded from disk.
     Cdylib {
         path: PathBuf,
         /// Optional sha256 hex digest of the cdylib bytes. If set, the
@@ -77,6 +84,7 @@ pub enum PluginPackage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<PluginSignature>,
     },
+    /// Subprocess communicating over newline-delimited JSON-RPC on stdin/stdout.
     Stdio {
         command: String,
         #[serde(default)]
@@ -106,11 +114,13 @@ pub enum PluginPackage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
     },
+    /// Remote or local HTTP(S) plugin server.
     Http {
         url: Url,
         #[serde(default)]
         auth: HttpAuth,
     },
+    /// WebAssembly plugin module on disk.
     Wasm {
         path: PathBuf,
         /// Optional sha256 of the wasm bytes for supply-chain verification.
@@ -120,6 +130,7 @@ pub enum PluginPackage {
 }
 
 impl ConfiguredPlugin {
+    /// Build an enabled [`PluginPackage::Static`] entry with explicit JSON `settings`.
     pub fn static_settings(settings: serde_json::Value) -> Self {
         Self {
             enabled: true,
@@ -131,18 +142,22 @@ impl ConfiguredPlugin {
         }
     }
 
+    /// Build an enabled [`PluginPackage::Static`] entry with `null` settings.
     pub fn static_default() -> Self {
         Self::static_settings(serde_json::Value::Null)
     }
 
+    /// Borrow the raw plugin-owned JSON settings.
     pub fn settings(&self) -> &serde_json::Value {
         &self.settings
     }
 
+    /// Borrow the per-plugin timeout overrides.
     pub fn timeouts(&self) -> &TimeoutsConfig {
         &self.timeouts
     }
 
+    /// Return the static string label for this package transport (`"static"`, `"cdylib"`, `"stdio"`, `"http"`, or `"wasm"`).
     pub fn kind_str(&self) -> &'static str {
         match &self.package {
             PluginPackage::Static { .. } => "static",
@@ -153,6 +168,7 @@ impl ConfiguredPlugin {
         }
     }
 
+    /// Return `true` when this plugin entry is disabled (`!self.enabled`).
     pub fn disabled(&self) -> bool {
         !self.enabled
     }
@@ -178,6 +194,7 @@ pub struct PluginActivationConfig {
 }
 
 impl PluginActivationConfig {
+    /// Return `true` when neither `requires` nor `after` dependencies are declared.
     pub fn is_empty(&self) -> bool {
         self.requires.is_empty() && self.after.is_empty()
     }
@@ -199,6 +216,7 @@ pub struct TimeoutsConfig {
 }
 
 impl TimeoutsConfig {
+    /// Merge `self` over `parent`, keeping explicit values in `self` and falling back to `parent`.
     pub fn merged(&self, parent: &TimeoutsConfig) -> TimeoutsConfig {
         TimeoutsConfig {
             init: self.init.clone().or_else(|| parent.init.clone()),
@@ -212,22 +230,27 @@ impl TimeoutsConfig {
         }
     }
 
+    /// Return the `init` timeout or `default`.
     pub fn init_or(&self, default: Duration) -> Duration {
         self.init.as_ref().map(|d| d.0).unwrap_or(default)
     }
 
+    /// Return the `tool_hook` timeout or `default`.
     pub fn tool_hook_or(&self, default: Duration) -> Duration {
         self.tool_hook.as_ref().map(|d| d.0).unwrap_or(default)
     }
 
+    /// Return the `tool_invoke` timeout or `default`.
     pub fn tool_invoke_or(&self, default: Duration) -> Duration {
         self.tool_invoke.as_ref().map(|d| d.0).unwrap_or(default)
     }
 
+    /// Return the `chat` timeout or `default`.
     pub fn chat_or(&self, default: Duration) -> Duration {
         self.chat.as_ref().map(|d| d.0).unwrap_or(default)
     }
 
+    /// Return the `fast` timeout or `default`.
     pub fn fast_or(&self, default: Duration) -> Duration {
         self.fast.as_ref().map(|d| d.0).unwrap_or(default)
     }
@@ -278,12 +301,16 @@ impl<'de> Deserialize<'de> for DurationSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 /// Restart policy of a plugin transport.
 pub struct RestartPolicy {
+    /// Condition under which the host restarts an exited plugin process.
     #[serde(default = "default_restart_policy")]
     pub policy: RestartMode,
+    /// Initial exponential backoff delay before the first restart attempt.
     #[serde(default = "default_min_backoff")]
     pub min_backoff: DurationSpec,
+    /// Maximum backoff cap between consecutive restart attempts.
     #[serde(default = "default_max_backoff")]
     pub max_backoff: DurationSpec,
+    /// Maximum number of consecutive restart attempts before marking the plugin failed.
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
 }
@@ -333,14 +360,17 @@ fn default_max_retries() -> u32 {
 #[derive(Default)]
 /// HTTP authentication of a plugin endpoint.
 pub enum HttpAuth {
+    /// No HTTP `Authorization` header is sent.
     #[default]
     None,
+    /// HTTP `Bearer` token authentication (literal or sourced from an environment variable).
     Bearer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token_env: Option<String>,
     },
+    /// HTTP `Basic` username/password authentication.
     Basic {
         username: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

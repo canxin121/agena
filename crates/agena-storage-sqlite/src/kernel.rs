@@ -160,16 +160,27 @@ enum Work {
 /// Infrastructure composition retains typed repositories; no raw connection
 /// is handed to a session, provider, tool, or application caller.
 pub struct SqliteKernel {
+    /// Writer connection pool (single connection for file-backed databases).
     pub database: Arc<sea_orm::DatabaseConnection>,
+    /// `query_only` reader connection pool (or shared writer pool in memory mode).
     pub reader_database: Arc<sea_orm::DatabaseConnection>,
+    /// Session-kernel command, reader, watch, and storage ports.
     pub ports: KernelPorts,
+    /// SQLite-backed workspace repository.
     pub workspaces: Arc<dyn agena_storage::WorkspaceRepository>,
+    /// SQLite-backed scoped permission-rule repository.
     pub permissions: Arc<dyn agena_storage::PermissionRuleRepository>,
+    /// SQLite-backed model-catalog cache repository.
     pub model_catalog: Arc<dyn agena_storage::ModelCatalogRepository>,
+    /// Instance-scoped key-value JSON state repository.
     pub instance_state: Arc<dyn agena_storage::instance_state::InstanceStateRepository>,
+    /// SQLite-backed durable Bot identity repository.
     pub bots: Arc<dyn agena_storage::BotRepository>,
+    /// Stable instance identifier stored in `agena_instance`.
     pub instance_id: String,
+    /// Read-only handle for kernel counters, read cache, and read budget metrics.
     pub diagnostics: KernelDiagnostics,
+    /// Background maintenance handle for blob/snapshot GC and graceful shutdown.
     pub maintenance: port::KernelMaintenance,
 }
 
@@ -206,6 +217,8 @@ pub async fn open_acp_kernel() -> Result<SqliteKernel> {
 }
 
 impl SqliteKernel {
+    /// Looks up an existing local session ID linked to `agent` and `link`
+    /// within `workspace`, if any.
     pub async fn acp_view(
         &self,
         workspace: i64,
@@ -221,6 +234,8 @@ impl SqliteKernel {
         external_agent::existing_link(&mut connection, workspace, agent, link).await
     }
 
+    /// Reads local ACP view IDs and kernel processing states for all sessions
+    /// linked to `agent` and `cwd` inside `workspace`, keyed by native session ID.
     pub async fn acp_workspace_view_states(
         &self,
         workspace: i64,

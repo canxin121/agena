@@ -506,6 +506,7 @@ pub(crate) fn section_index_for_row(
         .unwrap_or_default()
 }
 
+/// Derives display labels for a paired-field editor from its left and right config paths.
 pub fn pair_editor_labels(
     left_path: &[PathSegment],
     right_path: &[PathSegment],
@@ -538,6 +539,7 @@ pub(crate) fn path_segment_key_name(segment: &PathSegment) -> Option<&str> {
     }
 }
 
+/// Combines schema configuration diagnostics and runtime diagnostics for `plugin`.
 pub fn plugin_all_diagnostics(plugin: &PluginWorkbenchPlugin) -> Vec<ConfigDiagnostic> {
     let mut diagnostics = plugin.diagnostics.clone();
     diagnostics.extend(plugin.runtime_diagnostics.clone());

@@ -9,6 +9,9 @@ use agena_plugin_host::sdk::PluginManifest;
 
 use crate::plugin_tool_docs::{LOCALES, LocaleCopy};
 
+/// Applies UI-facing localized summaries and help guidance to tools in the
+/// bundled cloud-provider plugins (`chatgpt`, `claude`, and `gemini`),
+/// preserving authored English contracts and image-tool guidance.
 pub fn localize_provider_manifest(manifest: &mut PluginManifest) {
     for tool in &mut manifest.tools {
         let Some(overlay) = tool_overlay(&manifest.name, &tool.name) else {

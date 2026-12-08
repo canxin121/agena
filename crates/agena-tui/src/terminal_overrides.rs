@@ -2,6 +2,7 @@
 
 use crate::terminal::TerminalEnvironment;
 
+/// Parses an optional boolean environment variable override and records invalid values in `diagnostics`.
 pub fn boolean(
     environment: &TerminalEnvironment,
     key: &'static str,
@@ -20,6 +21,7 @@ pub fn boolean(
     }
 }
 
+/// Parses the keyboard protocol environment override, recording any diagnostics.
 pub fn keyboard_protocol(
     environment: &TerminalEnvironment,
     diagnostics: &mut Vec<String>,

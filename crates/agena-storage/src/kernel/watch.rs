@@ -1,3 +1,5 @@
+//! Session and global change-feed subscriptions with bounded replay and reset signaling.
+
 use std::{collections::VecDeque, sync::Mutex};
 
 use agena_domain::KernelEpoch;
@@ -6,6 +8,7 @@ use tokio::sync::broadcast;
 
 use super::{CommitPosition, ReadBudget, ReadLease, ReadView, SessionId, WatchCursor};
 
+/// Coarse category of committed kernel mutation published on a `ChangeFeed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeKind {
     Metadata,
@@ -42,6 +45,7 @@ pub struct SessionListState {
     pub last_message_at_ms: Option<i64>,
 }
 
+/// Before/after session list projection diff emitted alongside a `KernelChange`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListChange {
     pub before: Option<SessionListState>,
@@ -51,6 +55,7 @@ pub struct SessionListChange {
     pub parents: Vec<SessionListState>,
 }
 
+/// Single committed change notification delivered over `KernelWatch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KernelChange {
     pub cursor: WatchCursor,
@@ -68,14 +73,19 @@ pub struct KernelChange {
     pub requires_snapshot: bool,
 }
 
+/// Error returned when consuming a `KernelWatch` stream.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WatchError {
+    /// Subscriber lagged behind the replay buffer or the feed was invalidated;
+    /// caller must take a fresh snapshot.
     #[error("change feed requires a new snapshot for server epoch {epoch}")]
     Reset { epoch: KernelEpoch },
+    /// Underlying kernel has shut down and closed the feed.
     #[error("change feed has closed")]
     Closed,
 }
 
+/// Live subscription to committed `KernelChange` notifications for one session or all sessions.
 pub struct KernelWatch {
     pub(crate) head: Option<WatchCursor>,
     pub(crate) needs_snapshot: bool,
@@ -88,14 +98,18 @@ pub struct KernelWatch {
 }
 
 impl KernelWatch {
+    /// Attaches a `ReadLease` keeping this subscription accounted in the read budget.
     pub fn with_lease(mut self, lease: ReadLease) -> Self {
         self._lease = Some(lease);
         self
     }
 
+    /// Returns the feed head cursor observed when this watch was opened.
     pub fn head(&self) -> Option<&WatchCursor> {
         self.head.as_ref()
     }
+    /// True when the supplied cursor could not be resumed from the replay buffer
+    /// and the caller must fetch a fresh snapshot.
     pub fn needs_snapshot(&self) -> bool {
         self.needs_snapshot
     }
@@ -126,6 +140,7 @@ impl KernelWatch {
         }
     }
 
+    /// Awaits the next committed `KernelChange` matching this watch's scope.
     pub async fn recv(&mut self) -> std::result::Result<ReadView<KernelChange>, WatchError> {
         if self.lagged {
             return Err(WatchError::Reset { epoch: self.epoch });
@@ -181,10 +196,12 @@ pub struct ChangeFeed {
 }
 
 impl ChangeFeed {
+    /// Creates a new change feed for `epoch` with a bounded replay ring of `capacity` items.
     pub fn new(epoch: KernelEpoch, capacity: usize) -> Self {
         Self::with_budget(epoch, capacity, ReadBudget::default())
     }
 
+    /// Creates a change feed backed by an explicit `ReadBudget`.
     pub fn with_budget(epoch: KernelEpoch, capacity: usize, budget: ReadBudget) -> Self {
         let capacity = capacity.max(1);
         let (sender, _) = broadcast::channel(capacity);
@@ -202,10 +219,12 @@ impl ChangeFeed {
         }
     }
 
+    /// Publishes a minimal change notification for `session` at `position`.
     pub fn publish(&self, position: CommitPosition, session: SessionId, kind: ChangeKind) {
         self.publish_entries(position, session, kind, Vec::new(), false);
     }
 
+    /// Publishes a change notification with bounded affected entry IDs and snapshot flag.
     pub fn publish_entries(
         &self,
         position: CommitPosition,
@@ -306,12 +325,15 @@ impl ChangeFeed {
         }
     }
 
+    /// Opens a watch scoped to a single `session`, optionally resuming `after` a prior cursor.
     pub fn watch(&self, session: SessionId, after: Option<WatchCursor>) -> KernelWatch {
         self.watch_inner(Some(session), after)
     }
+    /// Opens a global watch across all sessions, optionally resuming `after` a prior cursor.
     pub fn watch_all(&self, after: Option<WatchCursor>) -> KernelWatch {
         self.watch_inner(None, after)
     }
+    /// Clears the replay ring and forces all active subscribers to take a fresh snapshot.
     pub fn invalidate(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.replay.clear();
@@ -374,6 +396,7 @@ impl ChangeFeed {
         }
     }
 
+    /// Permanently closes the feed and drops all buffered replay items.
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.sender = None;

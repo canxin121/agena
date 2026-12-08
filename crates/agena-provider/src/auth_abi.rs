@@ -11,20 +11,28 @@ use serde_json::{Value, json};
 
 use crate::{AdapterDialectPatch, AuthMethodId, CredentialId};
 
+/// RPC service name exposed by provider-authentication plugins.
 pub const PROVIDER_AUTH_SERVICE: &str = "agena.provider_auth";
+/// Wire API version for `PROVIDER_AUTH_SERVICE`.
 pub const PROVIDER_AUTH_API_VERSION: u32 = 1;
 
+/// Interaction pattern used by a provider authentication login flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthFlowKind {
+    /// Structured form input (e.g., API key or service key entry).
     Form,
+    /// Browser-based OAuth authorization code flow.
     #[serde(rename = "oauth_browser")]
     OAuthBrowser,
+    /// OAuth device-code authorization flow.
     #[serde(rename = "oauth_device")]
     OAuthDevice,
+    /// Passive probe of external ambient credentials (e.g., ADC or CLI tokens).
     ExternalProbe,
 }
 
+/// Metadata describing one selectable login flow offered by an auth method.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthFlowDescriptor {
@@ -36,6 +44,8 @@ pub struct AuthFlowDescriptor {
     pub input_schema: Option<SettingsContract>,
 }
 
+/// Metadata describing a registered provider authentication method and its
+/// supported login flows, protocols, and endpoint constraints.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthMethodDescriptor {
@@ -59,6 +69,7 @@ pub struct AuthMethodDescriptor {
 }
 
 impl AuthMethodDescriptor {
+    /// Returns `true` if this auth method can be used with `protocol`.
     pub fn supports_protocol(&self, protocol: &str) -> bool {
         if self.compatible_protocols.is_empty() {
             matches!(
@@ -88,17 +99,23 @@ pub struct CredentialSummary {
     pub detail: Option<String>,
 }
 
+/// Lifecycle state of a credential record stored in the auth vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CredentialLifecycleState {
+    /// Permanently saved and bound to one or more provider configurations.
     Active,
+    /// Temporarily staged during an in-progress setup flow until `expires_at_ms`.
     Staged { expires_at_ms: i64 },
 }
 
+/// Delivery mechanism for an OAuth browser redirect callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OAuthCallbackMode {
+    /// Localhost loopback HTTP listener captures the redirect automatically.
     Loopback,
+    /// User manually pastes the redirect URL or authorization code.
     ManualPaste,
 }
 
@@ -234,6 +251,8 @@ impl fmt::Debug for AuthFlowStep {
     }
 }
 
+/// Client-safe projection of `AuthFlowStep` with opaque plugin `flow_state`
+/// and secret `credential_payload` stripped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(
@@ -275,25 +294,33 @@ pub enum PublicAuthFlowStep {
     },
 }
 
+/// Trigger reason supplied when resolving or refreshing request credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthResolveReason {
+    /// First credential resolution for a request or cache miss.
     Initial,
+    /// Cached credential is approaching its expiration window.
     ExpiringSoon,
+    /// Upstream rejected a prior request with HTTP 401 Unauthorized.
     Unauthorized401,
+    /// Explicit operator-initiated credential refresh.
     ManualRefresh,
 }
 
+/// Empty request payload for `describe` on `PROVIDER_AUTH_SERVICE`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthDescribeRequest {}
 
+/// Response listing the authentication methods provided by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthDescribeResponse {
     pub methods: Vec<AuthMethodDescriptor>,
 }
 
+/// Request to begin an interactive or external-probe authentication flow.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthFlowStartRequest {
@@ -318,6 +345,8 @@ impl fmt::Debug for AuthFlowStartRequest {
     }
 }
 
+/// Request to advance an in-progress authentication flow with user input,
+/// callback parameters, or a polling tick.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthFlowContinueRequest {
@@ -346,6 +375,8 @@ impl fmt::Debug for AuthFlowContinueRequest {
     }
 }
 
+/// Request to resolve headers, query parameters, or endpoint overrides for
+/// outbound provider API calls.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthResolveRequest {
@@ -369,6 +400,7 @@ impl fmt::Debug for AuthResolveRequest {
     }
 }
 
+/// Resolved authentication material returned by a provider auth plugin.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthResolveResponse {
@@ -403,6 +435,7 @@ impl fmt::Debug for AuthResolveResponse {
     }
 }
 
+/// Request to cryptographically sign an outbound HTTP request (e.g., AWS SigV4).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthSignRequest {
@@ -434,6 +467,7 @@ impl fmt::Debug for AuthSignRequest {
     }
 }
 
+/// Header mutations produced by signing an outbound HTTP request.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthSignResponse {
@@ -458,6 +492,7 @@ impl fmt::Debug for AuthSignResponse {
     }
 }
 
+/// Request asking an auth plugin to discover available models for a route.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthDiscoverModelsRequest {
@@ -480,6 +515,7 @@ impl fmt::Debug for AuthDiscoverModelsRequest {
     }
 }
 
+/// Models discovered by an auth plugin for a provider route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthDiscoverModelsResponse {
@@ -487,6 +523,7 @@ pub struct AuthDiscoverModelsResponse {
     pub models: Vec<Model>,
 }
 
+/// Request asking an auth plugin to revoke a stored credential remotely.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthRevokeRequest {
@@ -506,6 +543,7 @@ impl fmt::Debug for AuthRevokeRequest {
     }
 }
 
+/// Result of attempting to revoke a stored credential remotely.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthRevokeResponse {
@@ -546,6 +584,8 @@ impl JsonSchema for BoundedAuthObject {
     }
 }
 
+/// Placeholder string substituted for sensitive values in redacted configs and
+/// `Debug` output.
 pub const REDACTED_CONFIG_VALUE: &str = "[REDACTED]";
 
 fn normalize_auth_config_key(key: &str) -> String {
@@ -577,6 +617,8 @@ fn normalize_auth_config_key(key: &str) -> String {
     normalized
 }
 
+/// Returns `true` if `key` matches a known sensitive credential or flow-state
+/// field name across snake_case, kebab-case, camelCase, and acronym spellings.
 pub fn is_sensitive_auth_config_key(key: &str) -> bool {
     matches!(
         normalize_auth_config_key(key).as_str(),
@@ -608,6 +650,8 @@ pub fn is_sensitive_auth_config_key(key: &str) -> bool {
     )
 }
 
+/// Returns a deep copy of `map` with all sensitive keys replaced by
+/// `REDACTED_CONFIG_VALUE`.
 pub fn redact_auth_config_map(map: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     fn redact_value(value: &mut Value) {
         match value {

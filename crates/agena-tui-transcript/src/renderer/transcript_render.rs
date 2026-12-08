@@ -3,6 +3,7 @@
 mod message_render;
 mod operation_render;
 
+/// Renders a structured `ContentDocument` into `RenderedLine` rows.
 pub fn render_content_document(
     document: &agena_domain::ContentDocument,
     out: &mut Vec<crate::RenderedLine>,

@@ -9,10 +9,13 @@ use serde_json::Value as JsonValue;
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 /// Error parsing or evaluating a JSON path.
 pub enum JsonPathError {
+    /// Quoted segment ended with an unescaped trailing backslash.
     #[error("invalid settings path `{path}`: trailing escape")]
     TrailingEscape { path: String },
+    /// Opening quote was never closed before the end of the path.
     #[error("invalid settings path `{path}`: unterminated quoted segment")]
     UnterminatedQuote { path: String },
+    /// Path contained an empty segment (e.g., consecutive or leading/trailing dots).
     #[error("settings path segments must not be empty")]
     EmptySegment,
 }

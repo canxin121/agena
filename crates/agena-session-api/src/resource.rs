@@ -177,12 +177,14 @@ pub struct SessionExecutionResource {
     pub usage: SessionUsageResource,
 }
 
+/// Reference to a queued user message awaiting execution in a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedMessageResource {
     pub execution_id: uuid::Uuid,
     pub message_id: i64,
 }
 
+/// Editable snapshot of a queued user message and its optimistic revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedMessageEditResource {
     pub execution_id: uuid::Uuid,
@@ -191,6 +193,7 @@ pub struct QueuedMessageEditResource {
     pub document: agena_domain::ComposerDocument,
 }
 
+/// Server receipt returned when a session execution command is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionExecutionReceiptResource {
     pub execution_id: uuid::Uuid,
@@ -701,6 +704,7 @@ pub struct SessionUsageResource {
     pub last_performance: Option<agena_domain::RequestPerformance>,
 }
 
+/// Aggregate session counters for a workspace.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct WorkspaceSessionStats {
     pub total: u64,
@@ -906,6 +910,7 @@ impl Default for SessionState {
     }
 }
 impl SessionState {
+    /// Returns the snake_case wire label of this session state kind.
     pub const fn as_str(&self) -> &'static str {
         self.kind().as_str()
     }
@@ -922,18 +927,22 @@ impl SessionState {
         }
     }
 
+    /// Parses a snake_case state kind string into a payload-free `SessionState`.
     pub fn parse(value: &str) -> Option<Self> {
         SessionStateKind::parse(value).map(Self::from)
     }
 
+    /// Returns `true` when the session is actively running.
     pub const fn is_running(&self) -> bool {
         self.kind().is_busy()
     }
 
+    /// Returns `true` when the session is paused waiting for user interaction.
     pub const fn is_awaiting_interaction(&self) -> bool {
         matches!(self.kind(), SessionStateKind::AwaitingInteraction)
     }
 
+    /// Returns `true` when the session is in a failed state.
     pub const fn is_failed(&self) -> bool {
         self.kind().is_failed()
     }
@@ -944,11 +953,14 @@ impl SessionState {
         self.is_running()
     }
 
+    /// Returns `true` when the session requires user attention (awaiting
+    /// interaction or running with pending interactive requests).
     pub const fn is_attention(&self) -> bool {
         self.kind().is_attention()
             || matches!(self, Self::Running { requests, .. } if !requests.is_empty())
     }
 
+    /// Returns the `WorkflowState` associated with this session state.
     pub const fn workflow_state(&self) -> WorkflowState {
         match self {
             Self::Running { workflow, .. } => *workflow,
@@ -957,6 +969,7 @@ impl SessionState {
         }
     }
 
+    /// Returns the active execution handle, if one is attached.
     pub fn active_execution(&self) -> Option<&ActiveExecutionResource> {
         match self {
             Self::Running { execution, .. } | Self::AwaitingInteraction { execution, .. } => {
@@ -966,6 +979,7 @@ impl SessionState {
         }
     }
 
+    /// Returns the slice of pending interactive requests attached to this state.
     pub fn pending_interactive_requests(&self) -> &[PendingInteractiveRequestResource] {
         match self {
             Self::Running { requests, .. } | Self::AwaitingInteraction { requests, .. } => {
@@ -975,6 +989,8 @@ impl SessionState {
         }
     }
 
+    /// Attaches live execution, workflow, and pending-request snapshots to this
+    /// durable session state.
     pub fn with_execution_snapshot(
         self,
         execution: Option<ActiveExecutionResource>,
@@ -1007,6 +1023,8 @@ impl SessionState {
     }
 }
 impl PermissionConfigResource {
+    /// Returns `true` when no path, network, tool, plugin, or approval-model
+    /// overrides are set.
     pub fn is_empty(&self) -> bool {
         self.path
             .as_ref()
@@ -1022,12 +1040,14 @@ impl PermissionConfigResource {
 }
 
 impl PathPermissionConfigResource {
+    /// Returns `true` when no workspace, external, or explicit path rules are set.
     pub fn is_empty(&self) -> bool {
         self.workspace.is_none() && self.external.is_none() && self.rules.is_empty()
     }
 }
 
 impl ToolPermissionConfigResource {
+    /// Returns `true` when no default mode, tool-name overrides, or rules are set.
     pub fn is_empty(&self) -> bool {
         self.default.is_none() && self.names.is_empty() && self.rules.is_empty()
     }
@@ -1378,6 +1398,7 @@ impl PermissionConfigResource {
 }
 
 impl ModelRef {
+    /// Creates a `ModelRef` targeting a provider and model without an explicit adapter.
     pub fn new(provider_id: impl Into<String>, model_id: impl Into<String>) -> Self {
         Self {
             provider_id: provider_id.into(),
@@ -1386,6 +1407,7 @@ impl ModelRef {
         }
     }
 
+    /// Creates a `ModelRef` targeting a specific provider, adapter, and model.
     pub fn new_with_adapter(
         provider_id: impl Into<String>,
         adapter_id: impl Into<String>,

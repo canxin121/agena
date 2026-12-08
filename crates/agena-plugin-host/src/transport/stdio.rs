@@ -38,6 +38,7 @@ use crate::sdk::{
 use crate::status::StatusRegistry;
 use crate::transport::PluginTransport;
 
+/// Asynchronous callback handler invoked when a stdio plugin sends a host JSON-RPC request.
 pub type HostHandler = Arc<
     dyn Fn(
             String,
@@ -196,6 +197,7 @@ fn remote_request(
 }
 
 impl StdioTransport {
+    /// Spawn a stdio plugin subprocess with the default [`RestartPolicy`].
     pub async fn spawn(
         command: &str,
         args: &[String],
@@ -218,6 +220,7 @@ impl StdioTransport {
         .await
     }
 
+    /// Spawn a stdio plugin subprocess supervised by `restart_policy`.
     pub async fn spawn_with_policy(
         command: &str,
         args: &[String],
@@ -241,6 +244,8 @@ impl StdioTransport {
         .await
     }
 
+    /// Spawn a stdio plugin subprocess with custom restart policy, status/log sinks,
+    /// and optional executable SHA-256 verification.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_with_policy_and_status(
         command: &str,
@@ -363,6 +368,7 @@ impl StdioTransport {
         Ok(Self { inner })
     }
 
+    /// Install or replace the asynchronous [`HostHandler`] for inbound plugin callbacks.
     pub async fn set_host_handler(&self, handler: HostHandler) {
         *self.inner.host_handler.lock().await = Some(handler);
     }

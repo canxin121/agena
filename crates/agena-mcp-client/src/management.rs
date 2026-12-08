@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Projects live runtime connection statuses into an `McpConnectionCatalog`.
 pub async fn project_catalog(
     catalog: &mut McpConnectionCatalog,
     manager: Option<&Arc<McpConnectionManager>>,
@@ -30,6 +31,8 @@ pub async fn project_catalog(
     }
 }
 
+/// Projects live runtime status, negotiated capabilities, and OAuth health
+/// into an `McpConnectionDetail`.
 pub async fn project_detail(
     detail: &mut McpConnectionDetail,
     manager: Option<&Arc<McpConnectionManager>>,
@@ -94,6 +97,8 @@ fn project_summary(summary: &mut McpConnectionSummary, status: Option<&McpServer
     }
 }
 
+/// Lists a paginated slice of `tools`, `resources`, `resource_templates`, or
+/// `prompts` from a connected MCP server.
 pub async fn capabilities(
     manager: &McpConnectionManager,
     name: &str,
@@ -300,6 +305,7 @@ async fn test_connection_with_authority(
     response
 }
 
+/// Validates and converts a JSON map of MCP prompt arguments into string pairs.
 pub fn prompt_arguments(
     arguments: serde_json::Map<String, Value>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {

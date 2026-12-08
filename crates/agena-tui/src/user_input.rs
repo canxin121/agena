@@ -31,6 +31,7 @@ pub struct UserInputQuestionPresentation {
 }
 
 impl UserInputQuestionPresentation {
+    /// Returns the index of the custom freeform option in this question, if any.
     pub fn custom_option_index(&self) -> Option<usize> {
         self.options
             .iter()
@@ -88,22 +89,27 @@ pub struct UserInputReviewPresentation {
 }
 
 impl UserInputReviewPresentation {
+    /// Returns the currently highlighted review option index.
     pub fn selected_option(&self) -> usize {
         self.selected_option
     }
 
+    /// Returns the active cursor line within the plan-review document.
     pub fn cursor_line(&self) -> usize {
         self.cursor_line
     }
 
+    /// Returns the vertical scroll offset of the plan-review document.
     pub fn scroll(&self) -> usize {
         self.scroll
     }
 
+    /// Returns the editor holding custom feedback text for the review screen.
     pub fn custom_input(&self) -> &Editor {
         &self.custom_input
     }
 
+    /// Returns `true` when the custom feedback editor is focused on the review screen.
     pub fn is_editing_custom(&self) -> bool {
         self.editing_custom
     }
@@ -132,6 +138,7 @@ pub struct UserInputPresentation {
 }
 
 impl UserInputPresentation {
+    /// Creates a new `UserInputPresentation` from overlay metadata and questions.
     pub fn new(
         overlay: UserInputOverlayPresentation,
         questions: Vec<UserInputQuestionPresentation>,
@@ -149,22 +156,27 @@ impl UserInputPresentation {
         }
     }
 
+    /// Returns the overlay chrome metadata for this user-input flow.
     pub fn overlay(&self) -> &UserInputOverlayPresentation {
         &self.overlay
     }
 
+    /// Returns the slice of questions in this user-input flow.
     pub fn questions(&self) -> &[UserInputQuestionPresentation] {
         &self.questions
     }
 
+    /// Returns the map of question indices to current `UserInputAnswerDraft` values.
     pub fn answers(&self) -> &BTreeMap<usize, UserInputAnswerDraft> {
         &self.answers
     }
 
+    /// Returns the current `UserInputAnswerDraft` for question `index`, if answered.
     pub fn answer(&self, index: usize) -> Option<&UserInputAnswerDraft> {
         self.answers.get(&index)
     }
 
+    /// Returns `true` if the custom option is selected for question `index`.
     pub fn custom_option_selected(&self, index: usize) -> bool {
         self.questions
             .get(index)
@@ -176,6 +188,7 @@ impl UserInputPresentation {
             })
     }
 
+    /// Returns `true` if question `index` has a non-empty valid answer.
     pub fn question_is_answered(&self, index: usize) -> bool {
         let Some(question) = self.questions.get(index) else {
             return false;
@@ -198,26 +211,32 @@ impl UserInputPresentation {
         })
     }
 
+    /// Returns the active `QuestionFlowScreen` (question or review).
     pub fn screen(&self) -> QuestionFlowScreen {
         self.state.screen()
     }
 
+    /// Returns the index of the currently focused question.
     pub fn selected_question(&self) -> usize {
         self.state.selected_question()
     }
 
+    /// Returns the index of the currently highlighted option on the active question.
     pub fn selected_option(&self) -> usize {
         self.state.selected_option()
     }
 
+    /// Returns `true` when the custom answer editor is actively focused.
     pub fn is_editing_custom(&self) -> bool {
         self.editing_custom
     }
 
+    /// Returns the editor holding custom answer text for the active question.
     pub fn custom_input(&self) -> &Editor {
         &self.custom_input
     }
 
+    /// Returns the `UserInputReviewPresentation` state for the review screen.
     pub fn review(&self) -> &UserInputReviewPresentation {
         &self.review
     }
@@ -227,10 +246,12 @@ impl UserInputPresentation {
         self.flow_scroll
     }
 
+    /// Returns `true` if this flow represents a single-step plan review decision.
     pub fn is_review_decision(&self) -> bool {
         self.review_decision
     }
 
+    /// Returns `true` if the summary review tab is omitted from navigation.
     pub fn review_is_hidden(&self) -> bool {
         self.review_decision
     }
@@ -272,6 +293,7 @@ impl UserInputPresentation {
             .saturating_add(self.review_decision_rows())
     }
 
+    /// Moves focus to question `index` and synchronizes custom input state.
     pub fn focus_question(&mut self, index: usize) {
         if self.questions.is_empty() {
             self.state.clear();
@@ -281,6 +303,7 @@ impl UserInputPresentation {
         self.sync_option_selection();
     }
 
+    /// Inserts pasted or typed text into the active custom feedback editor, returning `true` if handled.
     pub fn insert_custom_text(&mut self, text: &str) -> bool {
         if self.review_decision {
             // Plan-review custom feedback lives in the review editor, not the
@@ -321,6 +344,7 @@ impl UserInputPresentation {
         self.handle_custom_input_key(key)
     }
 
+    /// Handles a key event in the user-input dialog and returns the resulting effect.
     pub fn handle_key(&mut self, key: KeyEvent, page_size: usize) -> UserInputEffect {
         if self.review_decision {
             return self.handle_review_decision_key(key, page_size);
@@ -823,6 +847,7 @@ impl UserInputPresentation {
         self.state.clamp_options(row_count);
     }
 
+    /// Moves the highlighted option on the active question by `delta`.
     pub fn move_option(&mut self, delta: isize) {
         let Some(question) = self.questions.get(self.state.selected_question()) else {
             return;
@@ -833,6 +858,7 @@ impl UserInputPresentation {
         }
     }
 
+    /// Moves focus across question and review tabs by `delta`.
     pub fn move_tab(&mut self, delta: isize) {
         if self.questions.is_empty() {
             self.state.clear();

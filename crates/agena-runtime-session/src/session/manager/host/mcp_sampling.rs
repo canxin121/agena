@@ -32,6 +32,7 @@ enum SamplingOwner<'a> {
 }
 
 impl SessionManager {
+    /// Resolves a server-initiated MCP `sampling/createMessage` request using the session's model.
     pub fn resolve_mcp_sampling<'a>(
         &'a self,
         session: i64,
@@ -61,6 +62,7 @@ impl SessionManager {
         .await
     }
 
+    /// Resolves an MCP App view's sampling request using the bound session's model.
     pub fn resolve_mcp_app_sampling<'a>(
         &'a self,
         scope: &'a McpAppViewScope,

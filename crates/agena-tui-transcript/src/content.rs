@@ -12,6 +12,7 @@ use ratatui::{
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
+/// Immutable source text and seed documents for client-local content rendering.
 pub struct ContentFrame {
     /// Original text and authorized seed docs for client-local live projections.
     pub source_text: Arc<str>,
@@ -38,6 +39,7 @@ impl ContentFrame {
     }
 }
 
+/// Stateful view pairing inline UI references with an active cursor and content frame.
 pub struct ContentView {
     inline_ui: Option<agena_domain::InlineUiReferences>,
     pub cursor: Option<ContentCursor>,
@@ -541,6 +543,7 @@ fn observation_lines(
     (lines, wrapped, omitted)
 }
 
+/// Renders a `ContentFrame` into `out` at the specified terminal `width`.
 pub fn render_content(
     frame: Option<&ContentFrame>,
     out: &mut Vec<RenderedLine>,

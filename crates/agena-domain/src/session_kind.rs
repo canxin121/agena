@@ -46,8 +46,10 @@ pub enum SessionKind {
 }
 
 impl SessionKind {
+    /// All defined session kinds in canonical order.
     pub const ALL: [Self; 2] = [Self::Project, Self::Bot];
 
+    /// Returns the canonical snake_case string for this session kind.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Project => "project",
@@ -55,6 +57,7 @@ impl SessionKind {
         }
     }
 
+    /// Parses a canonical snake_case session kind string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "project" => Some(Self::Project),
@@ -192,10 +195,12 @@ impl ApplicableSessions {
         Self(SessionSurfaceSet(0))
     }
 
+    /// A set containing only `SessionKind::Project`.
     pub const fn project() -> Self {
         Self(SessionSurfaceSet(PROJECT_BIT))
     }
 
+    /// A set containing only `SessionKind::Bot`.
     pub const fn bot() -> Self {
         Self(SessionSurfaceSet(BOT_BIT))
     }
@@ -219,6 +224,7 @@ impl ApplicableSessions {
         Self(SessionSurfaceSet(bits))
     }
 
+    /// Returns `true` if `kind` is included in this set.
     pub const fn contains(self, kind: SessionKind) -> bool {
         self.0.contains(kind)
     }
@@ -235,10 +241,12 @@ impl ApplicableSessions {
         (self.0).0 == ALL_BITS
     }
 
+    /// Returns the union of this set and `other`.
     pub const fn union(self, other: Self) -> Self {
         Self(self.0.union(other.0))
     }
 
+    /// Returns the intersection of this set and `other`.
     pub const fn intersection(self, other: Self) -> Self {
         Self(self.0.intersect(other.0))
     }
@@ -261,6 +269,7 @@ impl ApplicableSessions {
         self.intersection(other.complement())
     }
 
+    /// Iterates over the `SessionKind` values contained in this set.
     pub fn kinds(self) -> impl Iterator<Item = SessionKind> {
         SessionKind::ALL
             .into_iter()

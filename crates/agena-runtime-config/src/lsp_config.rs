@@ -6,6 +6,7 @@ use agena_plugin_host::PluginsConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Canonical plugin identifier for the built-in LSP plugin.
 pub const LSP_PLUGIN_ID: &str = "agena.lsp";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -79,6 +80,7 @@ pub struct LspServerSessionConfig {
     pub configuration: Option<serde_json::Value>,
 }
 
+/// Extracts and deserializes `LspConfig` from the `agena.lsp` entry in `plugins`.
 pub fn lsp_config_from_plugins(plugins: &PluginsConfig) -> Result<LspConfig, String> {
     let Some(configured_plugin) = plugins.list.get(LSP_PLUGIN_ID) else {
         return Ok(LspConfig::default());

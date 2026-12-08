@@ -6,6 +6,8 @@ use agena_plugin_host::sdk::{
 };
 use std::sync::{Arc, OnceLock};
 
+/// Built-in plugin exposing companion memory settings and reminder policy
+/// tools (`agena.companion`).
 pub struct CompanionPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -30,6 +32,7 @@ pub struct CompanionPlugin {
     )
 )]
 impl CompanionPlugin {
+    /// Creates a new `CompanionPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

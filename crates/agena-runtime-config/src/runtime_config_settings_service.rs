@@ -46,6 +46,7 @@ pub struct RuntimeConfigSettingsError {
 }
 
 impl RuntimeConfigSettingsError {
+    /// Creates an `InvalidInput` settings error with the given user-facing message.
     pub fn invalid_input(message: impl Into<String>) -> Self {
         let message = message.into();
         Self {
@@ -63,10 +64,12 @@ impl RuntimeConfigSettingsError {
         }
     }
 
+    /// Creates an `InvalidInput` settings error from an error's formatted source chain.
     pub fn invalid_input_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::invalid_input(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Creates an `InvalidInput` settings error with separate user-facing message and internal diagnostic.
     pub fn invalid_input_with_diagnostic(
         message: impl AsRef<str>,
         diagnostic: impl std::fmt::Display,
@@ -86,6 +89,7 @@ impl RuntimeConfigSettingsError {
         }
     }
 
+    /// Creates an `Internal` settings error carrying an internal diagnostic string.
     pub fn internal(diagnostic: impl Into<String>) -> Self {
         let diagnostic = diagnostic.into();
         let presentation = agena_failure::UserPresentation::new(
@@ -107,10 +111,12 @@ impl RuntimeConfigSettingsError {
         }
     }
 
+    /// Creates an `Internal` settings error from an error's formatted source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::internal(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Creates an `Internal` settings error with a contextual prefix and formatted error chain.
     pub fn internal_error_with_context(
         context: impl AsRef<str>,
         error: &(dyn std::error::Error + 'static),
@@ -120,14 +126,17 @@ impl RuntimeConfigSettingsError {
         ))
     }
 
+    /// Returns the coarse error category (`InvalidInput` or `Internal`).
     pub fn kind(&self) -> RuntimeConfigSettingsErrorKind {
         self.kind
     }
 
+    /// Returns the structured `agena_failure::Failure` payload for transport serialization.
     pub fn failure(&self) -> &agena_failure::Failure {
         &self.failure
     }
 
+    /// Returns the internal diagnostic string for logging and debugging.
     pub fn diagnostic(&self) -> &str {
         self.diagnostic.as_str()
     }
@@ -423,6 +432,7 @@ pub fn list_runtime_file_settings(
 pub type RuntimeSettingsDocumentValidator =
     dyn Fn(&Path, &str) -> Result<(), RuntimeConfigSettingsError> + Send + Sync;
 
+/// Sets a single configuration path in `config_path`, optionally validating with `validator`.
 pub fn set_runtime_file_setting(
     config_path: impl Into<PathBuf>,
     input: ConfigSettingsSetInput,
@@ -454,6 +464,7 @@ pub fn set_runtime_file_setting(
     })
 }
 
+/// Deletes a single configuration path from `config_path`, optionally validating with `validator`.
 pub fn delete_runtime_file_setting(
     config_path: impl Into<PathBuf>,
     input: ConfigSettingsDeleteInput,
@@ -483,6 +494,7 @@ pub fn delete_runtime_file_setting(
     })
 }
 
+/// Applies a JSON merge patch to `config_path`, optionally validating with `validator`.
 pub fn patch_runtime_file_settings(
     config_path: impl Into<PathBuf>,
     input: ConfigSettingsPatchInput,
@@ -524,6 +536,7 @@ pub fn patch_runtime_file_settings(
     })
 }
 
+/// Reads `config_path` and validates its JSON content using `validator`.
 pub fn validate_runtime_file_settings(
     config_path: impl Into<PathBuf>,
     validator: &RuntimeSettingsDocumentValidator,
@@ -853,6 +866,7 @@ fn read_runtime_settings_document(
     }
 }
 
+/// Reads the JSON value at `path` (or the root document when `path` is `None`).
 pub fn get_json_path(
     value: &JsonValue,
     path: Option<&str>,
@@ -861,6 +875,7 @@ pub fn get_json_path(
         .map_err(|error| RuntimeConfigSettingsError::invalid_input_error(&error))
 }
 
+/// Lists immediate or recursive child entries under `path` within a JSON document.
 pub fn list_json_path(
     value: &JsonValue,
     path: Option<&str>,
@@ -927,6 +942,7 @@ fn collect_list_entries(
     }
 }
 
+/// Formats a sequence of path segments back into canonical dotted/quoted settings-path notation.
 pub fn format_settings_path(segments: &[String]) -> String {
     agena_domain::format_json_path(segments)
 }

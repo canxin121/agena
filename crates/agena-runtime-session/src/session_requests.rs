@@ -40,6 +40,7 @@ pub struct SessionRunOptions {
 }
 
 impl SessionRunOptions {
+    /// Creates `SessionRunOptions` preconfigured to run an external ACP `agent`.
     pub fn for_external_agent(agent: agena_domain::ExternalAgent) -> Self {
         Self {
             selection_override: Some(Default::default()),
@@ -65,6 +66,7 @@ pub struct SessionExecutionRequest {
 }
 
 impl SessionExecutionRequest {
+    /// Creates a `SessionExecutionRequest` targeting `session_id` with the given `options`.
     pub fn new(session_id: i64, options: SessionRunOptions) -> Self {
         Self {
             session_id,
@@ -82,6 +84,7 @@ pub struct SessionExecutionReplyRequest<T> {
 }
 
 impl<T> SessionExecutionReplyRequest<T> {
+    /// Creates a reply request carrying `reply` for a suspended interactive prompt in `session_id`.
     pub fn new(session_id: i64, options: SessionRunOptions, reply: T) -> Self {
         Self {
             session_id,
@@ -114,6 +117,7 @@ pub struct SessionPermissionReplyRequest {
 }
 
 impl SessionPermissionReplyRequest {
+    /// Creates a permission-reply request targeting a pending permission prompt in `session_id`.
     pub fn new(
         session_id: i64,
         options: SessionRunOptions,
@@ -128,6 +132,7 @@ impl SessionPermissionReplyRequest {
 }
 
 impl SessionUserRunRequest {
+    /// Creates a user-message run request targeting `session_id` with `options` and `document`.
     pub fn new(
         session_id: i64,
         options: SessionRunOptions,
@@ -153,6 +158,7 @@ impl SessionUserRunRequest {
         self
     }
 
+    /// Attaches a non-empty idempotency key to deduplicate retried user-run submissions.
     pub fn with_idempotency_key(mut self, key: impl Into<String>) -> Self {
         let key = key.into();
         self.idempotency_key = (!key.trim().is_empty()).then_some(key);

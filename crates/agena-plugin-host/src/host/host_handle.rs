@@ -61,6 +61,7 @@ impl Drop for CallbackAuthorityLease {
 }
 
 impl HostHandle {
+    /// Creates a `HostHandle` wrapping `inner` with fresh, isolated registries.
     pub fn new(inner: Arc<dyn HostClient>) -> Self {
         Self::new_with_registry(
             inner,
@@ -69,6 +70,7 @@ impl HostHandle {
         )
     }
 
+    /// Creates a `HostHandle` backed by `inner` and a shared `PluginToolRegistry`.
     pub fn new_with_registry(
         inner: Arc<dyn HostClient>,
         tool_registry: Arc<RwLock<PluginToolRegistry>>,
@@ -85,6 +87,8 @@ impl HostHandle {
         )
     }
 
+    /// Creates a `HostHandle` wired to explicitly supplied registries, status
+    /// store, log store, and optional HTTP callback base URL.
     pub fn new_with_components(
         inner: Arc<dyn HostClient>,
         tool_registry: Arc<RwLock<PluginToolRegistry>>,
@@ -132,6 +136,8 @@ impl HostHandle {
         }
     }
 
+    /// Registers manifest-declared tools, commands, and web/terminal surfaces
+    /// inside `plugin_id`'s active effect scope so they are disposed on unload.
     pub fn own_manifest_resources(
         &self,
         plugin_id: &PluginKey,
@@ -207,14 +213,17 @@ impl HostHandle {
         Ok(())
     }
 
+    /// Returns the shared `QuotaRegistry` enforced on plugin callbacks.
     pub fn quota_registry(&self) -> Arc<crate::quota::QuotaRegistry> {
         Arc::clone(&self.quotas)
     }
 
+    /// Returns the scoped command registry shared with `PluginHost`.
     pub fn command_registry(&self) -> Arc<ScopedRegistry<String, CommandCatalogItem>> {
         Arc::clone(&self.command_registry)
     }
 
+    /// Returns the scoped tool registry shared with `PluginHost`.
     pub fn scoped_tool_registry(&self) -> Arc<ScopedRegistry<ToolKey, RegisteredTool>> {
         Arc::clone(&self.scoped_tools)
     }
@@ -241,10 +250,13 @@ impl HostHandle {
         }
     }
 
+    /// Installs a configured `QuotaRegistry` before plugins are initialized.
     pub fn install_quota_registry(&mut self, registry: Arc<crate::quota::QuotaRegistry>) {
         self.quotas = registry;
     }
 
+    /// Starts a fresh `PluginEffectScope` generation for `plugin_id` and
+    /// records it as the active scope.
     pub fn begin_plugin_instance(&self, plugin_id: PluginKey) -> Arc<PluginEffectScope> {
         let scope = PluginEffectScope::new(plugin_id.clone());
         recover_write(&self.effect_scopes, "plugin effect scope registry")
@@ -264,6 +276,8 @@ impl HostHandle {
         )
     }
 
+    /// Returns `true` when `scope` is still the current active effect scope
+    /// registered for `plugin_id`.
     pub fn is_current_effect_scope(
         &self,
         plugin_id: &PluginKey,
@@ -274,12 +288,14 @@ impl HostHandle {
             .is_some_and(|current| Arc::ptr_eq(current, scope))
     }
 
+    /// Returns the current active `PluginEffectScope` for `plugin_id`, if any.
     pub fn effect_scope(&self, plugin_id: &PluginKey) -> Option<Arc<PluginEffectScope>> {
         recover_read(&self.effect_scopes, "plugin effect scope registry")
             .get(plugin_id)
             .cloned()
     }
 
+    /// Returns an inspection snapshot of `plugin_id`'s active effect scope.
     pub fn effect_scope_inspect(&self, plugin_id: &PluginKey) -> Option<PluginEffectScopeInspect> {
         recover_read(&self.effect_scopes, "plugin effect scope registry")
             .get(plugin_id)
@@ -315,6 +331,7 @@ impl HostHandle {
             .map_err(|error| host_unavailable_error("register a plugin transport", &error))
     }
 
+    /// Installs the resolved inter-plugin service bindings table.
     pub async fn install_service_bindings(
         &self,
         bindings: BTreeMap<PluginServiceBindingKey, PluginServiceBinding>,
@@ -322,6 +339,7 @@ impl HostHandle {
         *self.service_bindings.write().await = bindings;
     }
 
+    /// Returns a clone of the currently installed inter-plugin service bindings.
     pub async fn service_bindings(
         &self,
     ) -> BTreeMap<PluginServiceBindingKey, PluginServiceBinding> {
@@ -489,6 +507,8 @@ impl HostHandle {
         Ok(trusted)
     }
 
+    /// Routes an inter-plugin `service/invoke` callback from `consumer_id` to
+    /// the bound provider plugin after validating contract and permissions.
     pub async fn invoke_service_for_plugin(
         &self,
         consumer: &str,
@@ -590,6 +610,8 @@ impl HostHandle {
         .await
     }
 
+    /// Attempts to ingest a streaming tool-output event emitted by `plugin_id`;
+    /// returns `Ok(true)` if handled as a stream event or `Ok(false)` otherwise.
     pub async fn ingest_stream_event_for_plugin(
         &self,
         plugin_id: &str,
@@ -630,14 +652,17 @@ impl HostHandle {
             .map_err(transport_to_plugin_error)
     }
 
+    /// Returns the shared `StatusRegistry` owned by this host handle.
     pub fn status_registry(&self) -> Arc<crate::status::StatusRegistry> {
         Arc::clone(&self.statuses)
     }
 
+    /// Returns the shared `PluginLogStore` owned by this host handle.
     pub fn log_store(&self) -> Arc<PluginLogStore> {
         Arc::clone(&self.logs)
     }
 
+    /// Records the manifest hook catalog for a loaded plugin.
     pub fn set_plugin_hook_catalog(
         &self,
         registration: HostHookRegistration,
@@ -648,6 +673,7 @@ impl HostHandle {
             .map_err(|error| host_unavailable_error("register a plugin hook catalog", &error))
     }
 
+    /// Installs or clears a listener invoked whenever the tool registry changes.
     pub fn set_tool_registry_event_listener(&self, listener: Option<ToolRegistryEventListener>) {
         *recover_write(
             &self.tool_registry_event_listener,
@@ -655,6 +681,7 @@ impl HostHandle {
         ) = listener;
     }
 
+    /// Returns the most recent tool-registry change event, if any.
     pub fn latest_tool_registry_event(&self) -> Option<ToolRegistryChangedEvent> {
         recover_read(&self.tool_registry_events, "tool registry events")
             .back()
@@ -672,6 +699,7 @@ impl HostHandle {
             .cloned()
     }
 
+    /// Returns all buffered tool-registry change events after `since_generation`.
     pub fn tool_registry_events_since(
         &self,
         after_generation: Option<u64>,
@@ -711,6 +739,7 @@ impl HostHandle {
         }
     }
 
+    /// Appends a structured log record for `plugin_id` to the host log store.
     pub fn append_plugin_log(
         &self,
         plugin_id: impl Into<String>,
@@ -737,6 +766,8 @@ impl HostHandle {
         )
     }
 
+    /// Queries recent log records, optionally filtered by `plugin_id` and
+    /// capped at `limit`.
     pub fn plugin_logs(
         &self,
         plugin_id: &str,
@@ -763,6 +794,7 @@ impl HostHandle {
         *self.inner.write().await = client;
     }
 
+    /// Associates a plugin's canonical `PluginKey` with its short manifest name.
     pub fn set_plugin_manifest_name(&self, plugin_id: PluginKey, plugin_name: impl Into<String>) {
         recover_write(&self.plugin_names, "plugin name registry")
             .insert(plugin_id, plugin_name.into());
@@ -780,6 +812,8 @@ impl HostHandle {
             .await;
     }
 
+    /// Rolls back resources owned by `plugin_id`'s current effect scope after
+    /// a failed preparation or initialization step.
     pub async fn rollback_failed_plugin(&self, plugin_id: &PluginKey) {
         self.dispose_plugin_resources(plugin_id).await;
     }
@@ -837,6 +871,7 @@ impl HostHandle {
         self.quotas.remove_plugin(plugin_id);
     }
 
+    /// Disposes all resources belonging to `plugin_id`'s current effect scope.
     pub async fn dispose_plugin_resources(&self, plugin_id: &PluginKey) {
         let scope = self.effect_scope(plugin_id);
         if let Some(scope) = scope {
@@ -845,12 +880,15 @@ impl HostHandle {
         }
     }
 
+    /// Returns the full HTTP callback endpoint URL for `plugin_id`, if
+    /// `callback_base_url` is configured.
     pub fn callback_url(&self, plugin_id: &str) -> Option<String> {
         self.callback_base_url
             .as_ref()
             .map(|base| format!("{}/plugin-rpc/{}", base.trim_end_matches('/'), plugin_id))
     }
 
+    /// Returns a `HostClient` scoped to `plugin_id`'s current effect scope.
     pub fn scoped_host_client(
         self: &Arc<Self>,
         plugin_id: impl Into<String>,
@@ -863,6 +901,7 @@ impl HostHandle {
         self.scoped_host_client_for_scope(plugin_id, effect_scope)
     }
 
+    /// Returns a `HostClient` pinned to an explicit `scope` for `plugin_id`.
     pub fn scoped_host_client_for_scope(
         self: &Arc<Self>,
         plugin_id: impl Into<String>,
@@ -882,6 +921,7 @@ impl HostHandle {
         })
     }
 
+    /// Builds the bidirectional stdio callback handler closure for `plugin_id`.
     pub fn host_handler_for(
         self: &Arc<Self>,
         plugin_id: impl Into<String>,
@@ -901,6 +941,8 @@ impl HostHandle {
         })
     }
 
+    /// Dispatches a host callback RPC `method` with `params` without an
+    /// explicit plugin identity override.
     pub async fn handle_call(
         &self,
         method: &str,
@@ -909,6 +951,8 @@ impl HostHandle {
         self.handle_call_for_plugin("", method, params).await
     }
 
+    /// Dispatches a host callback RPC `method` with `params` attributed to
+    /// `plugin_id`, enforcing quotas, scope leases, and callback authority.
     pub async fn handle_call_for_plugin(
         &self,
         plugin_id: &str,
@@ -2025,6 +2069,7 @@ impl HostHandle {
             .collect()
     }
 
+    /// Returns the current list of active plugin display contributions.
     pub fn display_list_response(&self) -> Vec<HostDisplayContribution> {
         let mut contributions = self.display.values();
         contributions.sort_by(|a, b| {
@@ -2071,6 +2116,7 @@ impl HostHandle {
         self.themes.remove(&plugin_id, id)
     }
 
+    /// Returns the current list of registered plugin theme palettes.
     pub fn theme_list_response(&self) -> HostThemeListResponse {
         let themes = self.themes.values();
         HostThemeListResponse { themes }

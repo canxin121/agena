@@ -12,16 +12,19 @@ pub struct SnapshotStore<T> {
 }
 
 impl<T> SnapshotStore<T> {
+    /// Creates a lock-free snapshot store initialized with `initial`.
     pub fn new(initial: Arc<T>) -> Self {
         Self {
             current: ArcSwap::from(initial),
         }
     }
 
+    /// Loads a cloned `Arc` reference to the currently active snapshot.
     pub fn current(&self) -> Arc<T> {
         self.current.load_full()
     }
 
+    /// Atomically swaps in `next` and returns the previously active snapshot.
     pub fn swap(&self, next: Arc<T>) -> Arc<T> {
         self.current.swap(next)
     }
@@ -38,6 +41,7 @@ pub struct TaskControl {
 }
 
 impl TaskControl {
+    /// Returns `true` once shutdown has been signaled on this controller.
     pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::SeqCst)
     }
@@ -80,6 +84,7 @@ impl TaskControl {
         Some(guard)
     }
 
+    /// Returns the shutdown notification primitive awaited by background workers.
     pub fn notify(&self) -> &Notify {
         &self.notify
     }

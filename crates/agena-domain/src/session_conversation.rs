@@ -2,13 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Mode of a secondary conversation spawned alongside an active parent session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationMode {
+    /// Independent side conversation that may perform explicitly requested work.
     Side,
+    /// Temporary read-only `/btw` question without workspace side effects.
     Btw,
 }
 
+/// Metadata binding a side or `/btw` conversation to its parent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionConversation {
@@ -17,10 +21,12 @@ pub struct SessionConversation {
 }
 
 impl SessionConversation {
+    /// Returns `true` when this conversation is restricted to read-only inspection (`/btw`).
     pub fn is_read_only(&self) -> bool {
         self.mode == ConversationMode::Btw
     }
 
+    /// Builds the system instruction text describing this conversation's boundary rules.
     pub fn instruction(&self) -> String {
         let purpose = match self.mode {
             ConversationMode::Side => {
@@ -36,6 +42,7 @@ impl SessionConversation {
         )
     }
 
+    /// Wraps `instruction` in a `<conversation_boundary>` marker block for prompt injection.
     pub fn boundary_notice(&self) -> String {
         format!(
             "<conversation_boundary>\n{}\n\nThe user's new request follows this notice.\n</conversation_boundary>",

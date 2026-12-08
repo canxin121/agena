@@ -9,6 +9,7 @@ fn execution_command_result(resource: SessionExecutionResource) -> CommandResult
     CommandResult::Execution(resource)
 }
 
+/// Dispatches a typed `Command` against `Application` and returns its `CommandResult`.
 pub async fn dispatch_command(
     state: &Application,
     command: Command,

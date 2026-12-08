@@ -11,6 +11,7 @@ use super::{
 use std::collections::HashSet;
 
 impl ApplicationService {
+    /// Applies a batch of permission rule mutations atomically.
     pub async fn batch_permission_rules(
         &self,
         request: PermissionRuleBatchRequest,
@@ -88,6 +89,7 @@ impl ApplicationService {
         })
     }
 
+    /// Lists permission rules in the default scope.
     pub async fn list_permission_rules(
         &self,
         query: SearchPaginationQuery,
@@ -95,6 +97,7 @@ impl ApplicationService {
         self.list_permission_rules_for_workspace(query, None).await
     }
 
+    /// Lists permission rules scoped to a specific workspace.
     pub async fn list_permission_rules_for_workspace(
         &self,
         query: SearchPaginationQuery,
@@ -132,6 +135,7 @@ impl ApplicationService {
         build_page(items, has_more, next_cursor, PageOrder::Desc, limit)
     }
 
+    /// Fetches a single permission rule by identifier.
     pub async fn get_permission_rule(
         &self,
         rule_id: i64,
@@ -146,6 +150,7 @@ impl ApplicationService {
             .transpose()
     }
 
+    /// Creates a new permission rule.
     pub async fn create_permission_rule(
         &self,
         request: UpsertPermissionRuleParams,
@@ -195,6 +200,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    /// Creates a new permission rule via the command contract.
     pub async fn create_permission_rule_command(
         &self,
         command: PermissionRuleWriteCommand,
@@ -209,6 +215,7 @@ impl ApplicationService {
         permission_rule_record_resource(&created)
     }
 
+    /// Replaces an existing permission rule by identifier.
     pub async fn replace_permission_rule(
         &self,
         rule_id: i64,
@@ -218,6 +225,7 @@ impl ApplicationService {
         self.replace_permission_rule_command(rule_id, command).await
     }
 
+    /// Replaces an existing permission rule via the command contract.
     pub async fn replace_permission_rule_command(
         &self,
         rule_id: i64,
@@ -238,6 +246,7 @@ impl ApplicationService {
         permission_rule_record_resource(&updated)
     }
 
+    /// Revokes an active permission rule.
     pub async fn revoke_permission_rule(
         &self,
         rule_id: i64,
@@ -247,6 +256,7 @@ impl ApplicationService {
             .await
     }
 
+    /// Revokes an active permission rule on behalf of an explicit actor.
     pub async fn revoke_permission_rule_as(
         &self,
         rule_id: i64,
@@ -305,6 +315,7 @@ impl ApplicationService {
         })
     }
 
+    /// Permanently deletes a permission rule by identifier.
     pub async fn delete_permission_rule(
         &self,
         rule_id: i64,

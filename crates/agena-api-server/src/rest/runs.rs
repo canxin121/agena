@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters specifying cursor and limit bounds when reading session runs.
 pub struct RunWindowQuery {
     pub sections: Option<String>,
     pub limit: Option<u64>,
@@ -18,6 +19,7 @@ pub struct RunWindowQuery {
     pub locale: Option<String>,
 }
 
+/// HTTP handler returning a paginated list of runs recorded for a session.
 pub async fn read_session_runs(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,

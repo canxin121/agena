@@ -27,6 +27,8 @@ impl Default for PluginLogStore {
 }
 
 impl PluginLogStore {
+    /// Create a bounded in-memory log store retaining up to `max_entries_per_plugin`
+    /// records per plugin (minimum 1).
     pub fn new(max_entries_per_plugin: usize) -> Self {
         Self {
             max_entries_per_plugin: max_entries_per_plugin.max(1),
@@ -35,6 +37,8 @@ impl PluginLogStore {
         }
     }
 
+    /// Append a structured log entry for `plugin_id`, evicting the oldest entry
+    /// for that plugin if the ring buffer is at capacity.
     pub fn append(
         &self,
         plugin_id: &PluginKey,
@@ -68,6 +72,8 @@ impl PluginLogStore {
         record
     }
 
+    /// Return stored log records for `plugin_id` with sequence numbers strictly
+    /// greater than `after_seq`, capped at `limit` (or the per-plugin capacity when `0`).
     pub fn list(
         &self,
         plugin_id: &PluginKey,

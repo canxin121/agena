@@ -35,6 +35,7 @@ pub struct SearchPickerDialogSpec<'a> {
 }
 
 impl<'a> SearchPickerDialogSpec<'a> {
+    /// Creates a `SearchPickerDialogSpec` with loading message and results panel title.
     pub fn new(loading_message: Cow<'a, str>, results_title: Cow<'a, str>) -> Self {
         Self {
             loading_message,
@@ -49,6 +50,7 @@ impl<'a> SearchPickerDialogSpec<'a> {
         }
     }
 
+    /// Sets the label displayed above or inside the search input field.
     pub fn with_search_label(mut self, label: Cow<'a, str>) -> Self {
         self.search_label = label;
         self
@@ -99,6 +101,7 @@ impl<'a> SearchPickerDialogSpec<'a> {
     }
 }
 
+/// Renders a `SearchPicker` modal dialog into `area`.
 pub fn render_search_picker_dialog<TItem, TCustom, TMeta, F>(
     frame: &mut Frame,
     area: Rect,
@@ -115,6 +118,7 @@ pub fn render_search_picker_dialog<TItem, TCustom, TMeta, F>(
     });
 }
 
+/// Renders a `SearchPicker` modal dialog alongside a custom preview pane.
 pub fn render_search_picker_dialog_with_preview<TItem, TCustom, TMeta, F, P>(
     frame: &mut Frame,
     area: Rect,

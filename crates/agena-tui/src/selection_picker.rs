@@ -27,6 +27,7 @@ pub struct SelectionPickerItem {
 }
 
 impl SelectionPickerItem {
+    /// Creates a new `SelectionPickerItem` with key, label, detail, and search text.
     pub fn new(
         key: impl Into<String>,
         label: impl Into<String>,
@@ -43,11 +44,13 @@ impl SelectionPickerItem {
         }
     }
 
+    /// Marks this item to remain visible regardless of the active filter query.
     pub fn always_visible(mut self) -> Self {
         self.always_visible = true;
         self
     }
 
+    /// Attaches a display prefix rendered before the item's label.
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = Some(prefix.into());
         self
@@ -84,9 +87,11 @@ impl SearchPickerItem for SelectionPickerItem {
     }
 }
 
+/// Search picker overlay specialized for generic `SelectionPickerItem` lists.
 pub type SelectionPickerPresentation =
     SearchPicker<SelectionPickerItem, SearchPickerNoCustom, (), Editor>;
 
+/// Constructs a configured `SelectionPickerPresentation` picker.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -122,6 +127,7 @@ pub enum SelectionPickerEffect {
     KeepOpen,
 }
 
+/// Applies a `SelectionPickerAction` and returns the resulting effect.
 pub fn reduce(
     presentation: &mut SelectionPickerPresentation,
     action: SelectionPickerAction,

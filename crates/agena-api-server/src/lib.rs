@@ -3,58 +3,118 @@
 
 //! # agena-api-server
 //!
-//! Unified transport crate for Agena surfaces. It wires the shared [`agena_api`]
-//! protocol and adjacent local protocols over feature-gated transports including
-//! HTTP/REST, WebSocket, SSE, Unix-socket IPC, and JSON-RPC app-server entrypoints,
-//! all backed by the same Runtime application-service event-stream boundary.
+//! Unified HTTP, WebSocket, SSE, Unix-socket IPC, and JSON-RPC transport server
+//! for Agena. This crate binds the shared `agena_api` wire contract onto
+//! `agena_application::Application` and exposes Axum routers plus local
+//! streaming/stdio entrypoints behind feature flags (`http`, `ws`, `sse`,
+//! `ipc`, `jsonrpc`).
 //!
-//! ## Layout
+//! ## Server Architecture & Modules
 //!
-//! - [`state`]: shared `AppState` (runtime + manager + bus accessors).
-//! - [`dispatch`]: command/query dispatch helpers — used by both REST and WS
-//!   so that adding a new operation only requires touching one place.
-//! - [`rest`]: HTTP routes that accept JSON bodies and return JSON responses.
-//! - [`ws`]: `/api/v1/ws` upgrade handler implementing the
-//!   [`agena_api::ws::ClientMessage`] / [`agena_api::ws::ServerMessage`]
-//!   protocol with multiplexed subscriptions.
-//! - [`sse`]: `/api/v1/changes/stream` push-only part-patch/signal stream.
-//! - [`ipc`]: optional Unix socket binder reusing the same WS protocol.
+//! - `state`: shared `AppState` wrapping `Application`, server identity,
+//!   lazy resource revision indexing, and process-local ACP view routing.
+//! - `error`: `ServerError` adapter translating `ApplicationError` and
+//!   `agena_failure::Failure` into HTTP status codes and `ApiError` envelopes.
+//! - `dispatch`: shared command/query dispatch helpers reused across REST,
+//!   WebSocket, and IPC transports so every operation has a single semantic
+//!   path.
+//! - `rest`: feature-gated (`http`) REST resource handlers and metrics for
+//!   sessions, workspaces, runs, files, Git, providers, plugins, MCP, skills,
+//!   notifications, schedules, and operator controls.
+//! - `ws`: feature-gated (`ws`) `/api/v1/ws` full-duplex WebSocket upgrade
+//!   handler implementing `agena_api::ws::ClientMessage` and
+//!   `agena_api::ws::ServerMessage` with multiplexed live subscriptions.
+//! - `sse`: feature-gated (`sse`) `/api/v1/changes/stream` and
+//!   `/api/v1/notifications/stream` Server-Sent Events endpoints.
+//! - `ipc`: feature-gated (`ipc`) Unix-socket line-delimited JSON transport
+//!   reusing the WebSocket protocol for local CLI/TUI clients.
+//! - `jsonrpc`: feature-gated (`jsonrpc`) newline-delimited JSON-RPC 2.0
+//!   app-server protocol and stdio runner.
+//! - `route_catalog`: generated canonical catalog of mounted HTTP/WS/SSE
+//!   routes.
 //!
-//! ## Design notes
+//! ## Router Assembly
 //!
-//! - The transports never poll the database. They consume Runtime's stable
-//!   live-change surfaces. Catch-up is an explicit current parts snapshot;
-//!   live notifications themselves are never persisted or replayed.
-//! - Commands and queries route through `dispatch::*` so that the WS handler
-//!   and REST handler share identical semantics where practical, while the
-//!   REST surface keeps returning the plain JSON resources the Studio web UI
-//!   already consumes.
+//! - `router`: mounts all enabled REST, WebSocket, SSE, and ACP routes onto a
+//!   single Axum `Router` with request counting and latency recording.
+//! - `transport_router`: mounts only the streaming WebSocket and SSE endpoints
+//!   for hosts that supply their own REST surface.
+//! - `plugin_web_asset_routes` and `channel_webhook_routes`: auxiliary routers
+//!   meant to be mounted outside operator authentication middleware.
+//!
+//! ## Design Notes
+//!
+//! - Transports never poll storage; they subscribe to the runtime's live
+//!   change and signal streams, while catch-up uses explicit ordered-part
+//!   reads.
+//! - Commands and queries route through `dispatch` so REST, WebSocket, and IPC
+//!   surfaces share consistent semantics and error mapping.
+//!
+//! ## Architecture Position
+//!
+//! Server transport adapter layer mounted above the in-process application
+//! facade (see [agena_docs](../agena_docs/index.html) for the workspace map).
+//!
+//! - **Upstream (consumed by):** the `agena` server binary entrypoint,
+//!   [agena_client](../agena_client/index.html), Web UI clients, and local
+//!   CLI/TUI processes over HTTP, WebSocket, SSE, Unix-socket IPC, or JSON-RPC
+//!   stdio.
+//! - **Downstream (depends on):**
+//!   [agena_application](../agena_application/index.html),
+//!   [agena_api](../agena_api/index.html),
+//!   [agena_runtime](../agena_runtime/index.html),
+//!   [agena_storage](../agena_storage/index.html), and
+//!   [agena_domain](../agena_domain/index.html).
+//! - **Boundary:** Owns Axum routers, streaming transport framing, auxiliary
+//!   webhook/plugin-asset mounts, and `ServerError` translation; delegates all
+//!   business logic to [agena_application](../agena_application/index.html).
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use agena_api_server::{AppState, router};
+//! use agena_application::Application;
+//!
+//! fn build_http_app(application: Application) -> axum::Router {
+//!     let state = AppState::from_application(application);
+//!     router(state)
+//! }
+//! ```
 
 #[cfg(feature = "http")]
 mod channel_webhooks;
+/// Shared command and query dispatch helpers across server transports.
 pub mod dispatch;
+/// Server error wrapper and HTTP status/envelope conversion.
 pub mod error;
+/// Unix-socket line-delimited JSON IPC transport.
 #[cfg(feature = "ipc")]
 pub mod ipc;
 #[cfg(any(feature = "http", feature = "ws", feature = "sse"))]
 mod json_codec;
+/// JSON-RPC 2.0 app-server protocol types and stdio server.
 #[cfg(feature = "jsonrpc")]
 pub mod jsonrpc;
 #[cfg(any(feature = "http", feature = "ws", feature = "sse"))]
 mod live;
 #[cfg(feature = "http")]
 mod plugin_web;
+/// HTTP/REST route handlers and transport metrics.
 #[cfg(feature = "http")]
 pub mod rest;
 #[cfg(feature = "http")]
 mod revisions;
+/// Generated catalog of canonical HTTP, WebSocket, and SSE routes.
 #[cfg(feature = "http")]
 pub mod route_catalog;
 #[cfg(feature = "http")]
 mod routes;
+/// Server-Sent Events handlers for live changes and notifications.
 #[cfg(feature = "sse")]
 pub mod sse;
+/// Shared `AppState` and per-request session-scope extractors.
 pub mod state;
+/// Full-duplex WebSocket upgrade handler and subscription multiplexer.
 #[cfg(feature = "ws")]
 pub mod ws;
 

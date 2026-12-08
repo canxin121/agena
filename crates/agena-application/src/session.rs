@@ -13,12 +13,14 @@ use agena_runtime::{
     SessionRunOptions, SessionUserRunRequest,
 };
 
+/// Projects a storage `SessionSummary` into an API `SessionResource`.
 pub fn session_resource_from_summary(
     summary: SessionSummary,
 ) -> agena_api::resource::SessionResource {
     crate::service::sessions::session_resource_from_summary(summary)
 }
 
+/// Builds a runtime user-input reply request for a session interaction.
 pub async fn session_user_input_reply_request(
     state: &Application,
     session_id: i64,
@@ -43,6 +45,7 @@ pub async fn session_user_input_reply_request(
     .await
 }
 
+/// Resolves effective provider, model, and execution options for a session run.
 pub async fn resolve_session_run_options(
     state: &Application,
     session_id: i64,
@@ -60,6 +63,7 @@ pub async fn resolve_session_run_options(
         .await
 }
 
+/// Builds a runtime execution request for a session.
 pub async fn session_execution_request(
     state: &Application,
     session_id: i64,
@@ -71,6 +75,7 @@ pub async fn session_execution_request(
     ))
 }
 
+/// Builds a typed execution reply request targeting a pending session interaction.
 pub async fn session_execution_reply_request<T>(
     state: &Application,
     session_id: i64,
@@ -103,6 +108,7 @@ fn permission_reply_from_wire(value: PermissionReply) -> agena_domain::Permissio
     }
 }
 
+/// Builds a runtime permission-decision reply request for a session interaction.
 pub async fn session_permission_reply_request(
     state: &Application,
     session_id: i64,
@@ -118,6 +124,7 @@ pub async fn session_permission_reply_request(
     ))
 }
 
+/// Builds a runtime user-message submission request for a session.
 pub async fn session_user_run_request(
     state: &Application,
     session_id: i64,
@@ -143,6 +150,7 @@ pub async fn session_user_run_request(
     .with_identity(Some(author), Some(origin)))
 }
 
+/// Validates a composer input document before submitting it to a session.
 pub fn validate_input_document(document: &ComposerDocument) -> Result<(), ApplicationError> {
     validate_session_input(document, false)
 }

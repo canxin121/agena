@@ -26,6 +26,7 @@ pub struct CommandPaletteItem {
 }
 
 impl CommandPaletteItem {
+    /// Creates a new `CommandPaletteItem` with key, label, detail, and search metadata.
     pub fn new(
         key: impl Into<String>,
         label: impl Into<String>,
@@ -59,9 +60,11 @@ impl SearchPickerItem for CommandPaletteItem {
     }
 }
 
+/// Search picker overlay specialized for the command palette.
 pub type CommandPalettePresentation =
     SearchPicker<CommandPaletteItem, SearchPickerNoCustom, (), Editor>;
 
+/// Constructs a configured `CommandPalettePresentation` overlay.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -99,6 +102,7 @@ pub enum CommandPaletteEffect {
     KeepOpen,
 }
 
+/// Applies a `CommandPaletteAction` and returns the resulting effect.
 pub fn reduce(
     presentation: &mut CommandPalettePresentation,
     action: CommandPaletteAction,

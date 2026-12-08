@@ -309,6 +309,7 @@ pub(crate) const fn transcript_spinner_placeholder() -> &'static str {
     "\u{e000}"
 }
 
+/// Returns the current Unix epoch time in milliseconds for spinner animation.
 pub fn current_spinner_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -316,11 +317,13 @@ pub fn current_spinner_millis() -> u128 {
         .unwrap_or_default()
 }
 
+/// Selects the Unicode braille spinner frame for `elapsed_millis`.
 pub fn spinner_frame(elapsed_millis: u128) -> &'static str {
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[((elapsed_millis / 100) % FRAMES.len() as u128) as usize]
 }
 
+/// Replaces live spinner placeholder markers in `line` with `frame`.
 pub fn refresh_spinner_line(mut line: Line<'static>, frame: &str) -> Line<'static> {
     for span in &mut line.spans {
         if span.content.contains(transcript_spinner_placeholder()) {

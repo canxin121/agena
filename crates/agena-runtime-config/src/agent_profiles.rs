@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ConfigError, PromptLayersConfig, ResolvedConfig};
 
+/// Maximum number of agent profiles allowed in a resolved configuration.
 pub const MAX_AGENT_PROFILES: usize = 256;
+/// Maximum `extends` inheritance chain depth permitted for an agent profile.
 pub const MAX_AGENT_PROFILE_DEPTH: usize = 64;
 
 /// Where a role may be selected. Existing custom profiles support both scopes.
@@ -28,15 +30,18 @@ pub enum AgentProfileMode {
 }
 
 impl AgentProfileMode {
+    /// Returns `true` if this mode permits use as a primary (root) session profile.
     pub fn allows_primary(self) -> bool {
         matches!(self, Self::Primary | Self::All)
     }
 
+    /// Returns `true` if this mode permits use as a delegated subagent profile.
     pub fn allows_subagent(self) -> bool {
         matches!(self, Self::Subagent | Self::All)
     }
 }
 
+/// Controls when project instruction files are loaded into a profiled session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectInstructionsMode {
@@ -44,6 +49,7 @@ pub enum ProjectInstructionsMode {
     OnDemand,
 }
 
+/// Context-loading preferences attached to an agent profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentProfileContext {
@@ -55,6 +61,7 @@ pub struct AgentProfileContext {
 }
 
 impl AgentProfileContext {
+    /// Returns `true` when neither project instructions nor preloaded skills are configured.
     pub fn is_empty(&self) -> bool {
         self.project_instructions.is_none() && self.preload_skills.is_none()
     }
@@ -125,11 +132,13 @@ pub struct ResolvedAgentProfile {
 }
 
 impl ResolvedAgentProfile {
+    /// Returns the read-only permission ceiling when this profile has `read_only` enabled.
     pub fn read_only_ceiling(&self) -> Option<PermissionConfig> {
         self.read_only
             .then(crate::builtin_profiles::read_only_agent_permission)
     }
 
+    /// Applies the referenced named permission profile from `catalog`, if configured.
     pub fn with_permission_profile(
         mut self,
         catalog: &AccessControlConfig,
@@ -150,6 +159,7 @@ impl ResolvedAgentProfile {
         Ok(self)
     }
 
+    /// Computes the effective permission policy by combining `inherited` with this profile's rules.
     pub fn effective_permission(&self, inherited: &PermissionConfig) -> PermissionConfig {
         if self.permission_profile.is_some() {
             self.permission.clone()
@@ -159,6 +169,7 @@ impl ResolvedAgentProfile {
     }
 }
 
+/// Validates that `name` is a syntactically valid agent profile identifier.
 pub fn validate_agent_profile_name(name: &str) -> Result<(), String> {
     FragmentId::parse(name)
         .map(|_| ())

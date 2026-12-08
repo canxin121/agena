@@ -57,10 +57,12 @@ pub struct TextContent {
 }
 
 impl TextContent {
+    /// Canonical part-content discriminator (`"text"`).
     pub const fn kind() -> &'static str {
         "text"
     }
 
+    /// Serialize this text payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("text content is always JSON serializable")
     }
@@ -91,10 +93,12 @@ pub struct ThinkContent {
 }
 
 impl ThinkContent {
+    /// Canonical part-content discriminator (`"think"`).
     pub const fn kind() -> &'static str {
         "think"
     }
 
+    /// Serialize this reasoning payload to JSON, omitting duplicate `raw` text when identical to `summary`.
     pub fn as_value(&self) -> Value {
         let mut value =
             serde_json::to_value(self).expect("think content is always JSON serializable");
@@ -153,10 +157,12 @@ pub struct ToolCallContent {
 }
 
 impl ToolCallContent {
+    /// Canonical part-content discriminator (`"tool_call"`).
     pub const fn kind() -> &'static str {
         "tool_call"
     }
 
+    /// Serialize this tool-call payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("tool call content is always JSON serializable")
     }
@@ -186,10 +192,12 @@ pub struct NoticeContent {
 }
 
 impl NoticeContent {
+    /// Canonical part-content discriminator (`"notice"`).
     pub const fn kind() -> &'static str {
         "notice"
     }
 
+    /// Serialize this notice payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("notice content is always JSON serializable")
     }
@@ -228,10 +236,12 @@ pub struct HookContent {
 }
 
 impl HookContent {
+    /// Canonical part-content discriminator (`"hook"`).
     pub const fn kind() -> &'static str {
         "hook"
     }
 
+    /// Serialize this hook payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("hook content is always JSON serializable")
     }
@@ -282,12 +292,15 @@ pub struct SystemNotificationContent {
 }
 
 impl SystemNotificationContent {
+    /// Operation kind value for inter-agent mailbox messages (`"agent_message"`).
     pub const AGENT_MESSAGE: &str = "agent_message";
 
+    /// Canonical part-content discriminator (`"system_notification"`).
     pub const fn kind() -> &'static str {
         "system_notification"
     }
 
+    /// Construct a system notification representing an inter-agent message.
     pub fn agent_message(sender_id: String, sender_name: &str, text: &str) -> Self {
         let mut notice = Self {
             operation_id: sender_id,
@@ -324,6 +337,7 @@ impl SystemNotificationContent {
         Some(message.unwrap_or(&self.body))
     }
 
+    /// Serialize this system notification payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("system notification content is always JSON serializable")
     }
@@ -357,10 +371,12 @@ pub struct CompactionContent {
 }
 
 impl CompactionContent {
+    /// Canonical part-content discriminator (`"compaction"`).
     pub const fn kind() -> &'static str {
         "compaction"
     }
 
+    /// Serialize this compaction payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("compaction content is always JSON serializable")
     }
@@ -403,10 +419,12 @@ pub struct ErrorContent {
 }
 
 impl ErrorContent {
+    /// Canonical part-content discriminator (`"error"`).
     pub const fn kind() -> &'static str {
         "error"
     }
 
+    /// Serialize this error payload to a JSON value.
     pub fn as_value(&self) -> Value {
         serde_json::to_value(self).expect("error content is always JSON serializable")
     }
@@ -435,11 +453,17 @@ pub fn decode_notice_part(text: &str) -> Option<NoticePart> {
 /// system-notification marker must never be downgraded to user-visible text.
 #[derive(Debug)]
 pub enum DecodedNotice<'a> {
+    /// A plugin hook notice carrying a [`HookContent`] payload.
     Hook(serde_json::Result<HookContent>),
+    /// A background-operation or agent-message notification carrying a [`SystemNotificationContent`] payload.
     SystemNotification(serde_json::Result<SystemNotificationContent>),
+    /// A durable structured failure notice carrying an `agena_failure::Failure`.
     Failure(serde_json::Result<agena_failure::Failure>),
+    /// A compaction summary notice carrying a [`CompactionContent`] payload.
     Compaction(serde_json::Result<CompactionContent>),
+    /// A legacy structured [`NoticePart`] serialized directly as JSON.
     StructuredNotice(NoticePart),
+    /// An ordinary unstructured plain-text notice.
     Plain(&'a str),
 }
 
@@ -528,6 +552,7 @@ impl DecodedNotice<'_> {
 /// the typed content rides inside it and is projected back at read time.
 pub const SYSTEM_NOTIFICATION_NOTICE_PREFIX: &str = "\u{1f}agena.system_notification:";
 
+/// Encode a [`SystemNotificationContent`] into a marker-prefixed kernel notice string.
 pub fn system_notification_notice_text(
     notification: &SystemNotificationContent,
 ) -> serde_json::Result<String> {
@@ -555,6 +580,7 @@ pub fn decode_system_notification_notice(
 /// must never send the marker itself.
 pub const HOOK_NOTICE_PREFIX: &str = "\u{1f}agena.hook:";
 
+/// Encode a [`HookContent`] into a marker-prefixed kernel notice string.
 pub fn hook_notice_text(hook: &HookContent) -> serde_json::Result<String> {
     Ok(format!(
         "{HOOK_NOTICE_PREFIX}{}",
@@ -576,6 +602,7 @@ pub fn decode_hook_notice(text: &str) -> Option<serde_json::Result<HookContent>>
 /// native compaction transcript representation as built-in Agena sessions.
 pub const COMPACTION_NOTICE_PREFIX: &str = "\u{1f}agena.compaction:";
 
+/// Encode a [`CompactionContent`] into a marker-prefixed kernel notice string.
 pub fn compaction_notice_text(compaction: &CompactionContent) -> serde_json::Result<String> {
     Ok(format!(
         "{COMPACTION_NOTICE_PREFIX}{}",

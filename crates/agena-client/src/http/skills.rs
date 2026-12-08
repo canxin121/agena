@@ -30,6 +30,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Lists the skill catalog available in `workspace_id`.
     pub async fn list_skills(&self, workspace_id: i64) -> Result<SkillCatalog, ClientError> {
         self.skill_request(
             workspace_id,
@@ -41,6 +42,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists the effective skill catalog for `session_id`.
     pub async fn list_session_skills(&self, session_id: i64) -> Result<SkillCatalog, ClientError> {
         let mut url = self.endpoint("/api/v1/skills");
         url.query_pairs_mut()
@@ -51,6 +53,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches full metadata and body for skill `id` in `workspace_id`.
     pub async fn get_skill(&self, workspace_id: i64, id: &str) -> Result<SkillDetail, ClientError> {
         self.skill_request(
             workspace_id,
@@ -62,6 +65,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Creates a new skill in the requested workspace or global scope.
     pub async fn create_skill(
         &self,
         workspace_id: i64,
@@ -78,6 +82,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Updates an existing skill's `SKILL.md` content or metadata.
     pub async fn update_skill(
         &self,
         workspace_id: i64,
@@ -95,6 +100,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Deletes a managed skill by id.
     pub async fn delete_skill(
         &self,
         workspace_id: i64,
@@ -111,6 +117,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Enables or disables a skill by id.
     pub async fn set_skill_enabled(
         &self,
         workspace_id: i64,
@@ -128,6 +135,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Reads a bundled companion resource file from a skill.
     pub async fn get_skill_resource(
         &self,
         workspace_id: i64,
@@ -168,6 +176,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Deletes a bundled companion resource file from a skill.
     pub async fn delete_skill_resource(
         &self,
         workspace_id: i64,
@@ -185,6 +194,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Validates a skill definition without persisting it.
     pub async fn validate_skill(
         &self,
         workspace_id: i64,
@@ -201,6 +211,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Previews skills discovered in an external installation source.
     pub async fn preview_skill_install(
         &self,
         workspace_id: i64,
@@ -217,6 +228,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Installs one or more skills from an external source into the target scope.
     pub async fn install_skills(
         &self,
         workspace_id: i64,
@@ -242,6 +254,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists recorded MCP skill consent decisions.
     pub async fn list_mcp_skill_consents(
         &self,
         workspace_id: i64,
@@ -256,6 +269,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Approves a versioned MCP skill consent entry.
     pub async fn approve_mcp_skill_consent(
         &self,
         workspace_id: i64,
@@ -277,6 +291,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Revokes a previously approved MCP skill consent entry.
     pub async fn revoke_mcp_skill_consent(
         &self,
         workspace_id: i64,

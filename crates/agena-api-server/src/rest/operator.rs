@@ -1,16 +1,19 @@
 #[derive(Debug, Clone, serde::Deserialize)]
+/// JSON request body for invoking a tool inside a session context.
 pub struct SessionToolInvokeRequest {
     pub tool: String,
     #[serde(default)]
     pub input: Option<serde_json::Value>,
 }
 
+/// HTTP handler listing available operator-level tools.
 pub async fn list_operator_tools(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
     Ok(Json(state.application().list_operator_tools().await))
 }
 
+/// HTTP handler invoking an operator-level tool.
 pub async fn invoke_operator_tool(
     State(state): State<AppState>,
     Json(request): Json<OperatorToolInvokeRequest>,
@@ -40,6 +43,7 @@ pub async fn invoke_operator_tool(
     .await
 }
 
+/// HTTP handler listing tools available inside a session.
 pub async fn list_session_tools(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -47,6 +51,7 @@ pub async fn list_session_tools(
     json_http(state.application().session_tool_catalog(session_id)).await
 }
 
+/// HTTP handler invoking a tool inside a session context.
 pub async fn invoke_session_tool(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,

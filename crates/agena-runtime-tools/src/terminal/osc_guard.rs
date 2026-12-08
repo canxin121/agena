@@ -13,6 +13,7 @@ pub(super) struct OscGuard {
 }
 
 impl OscGuard {
+    /// Filters terminal output bytes, truncating oversized OSC sequences with CAN (`0x18`).
     pub fn filter(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut output = Vec::with_capacity(bytes.len());
         for &byte in bytes {

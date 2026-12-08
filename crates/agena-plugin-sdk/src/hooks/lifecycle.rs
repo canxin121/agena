@@ -12,6 +12,7 @@ pub struct ModelRequestBeforeInput {
     pub request_id: String,
 }
 
+/// Policy decision returned by `model.request.before`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelRequestBeforePatch {
     /// Additional policy denial. It cannot grant permissions or rewrite the
@@ -42,6 +43,7 @@ pub struct ModelRequestErrorInput {
     pub attempt: u32,
 }
 
+/// Recovery decision returned by `model.request.error`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelRequestErrorPatch {
     /// Retry by creating a NEW round, never by replaying an already admitted
@@ -50,6 +52,8 @@ pub struct ModelRequestErrorPatch {
 }
 
 /// About to compact session history, before any compaction effect.
+///
+/// In ACP sessions, this hook fires before manual `/agent:compact` turns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactionBeforeInput {
     pub session_id: i64,
@@ -58,12 +62,16 @@ pub struct CompactionBeforeInput {
     pub estimated_tokens: Option<u64>,
 }
 
+/// Policy decision returned by `compaction.before`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CompactionBeforePatch {
     pub deny_reason: Option<String>,
 }
 
 /// Compaction attempt settled, including failures and no-op attempts.
+///
+/// In ACP sessions, this hook broadcasts when the external agent settles a
+/// native compaction notice or silent `/compact` command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactionAfterInput {
     pub session_id: i64,
@@ -86,12 +94,17 @@ pub struct SubagentStartInput {
     pub profile_read_only: bool,
 }
 
+/// Policy decision returned by `subagent.start`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubagentStartPatch {
     pub deny_reason: Option<String>,
 }
 
 /// A child Agent settled and its terminal state is known.
+///
+/// In ACP sessions, this hook also broadcasts when an external subagent
+/// transitions from active to a terminal or idle state (`child_session_id` is
+/// `0` for external subagents).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentStopInput {
     pub session_id: i64,
@@ -102,6 +115,10 @@ pub struct SubagentStopInput {
 
 /// A tool is about to require interactive permission. This hook can add a
 /// denial but cannot grant permission or replace the host's approval decision.
+///
+/// In ACP sessions, this hook also guards external agent
+/// `session/request_permission` prompts before they are shown to the user;
+/// returning a denial maps to an ACP rejection outcome.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionRequestInput {
     pub session_id: i64,
@@ -110,6 +127,7 @@ pub struct PermissionRequestInput {
     pub description: String,
 }
 
+/// Policy decision returned by `permission.request`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PermissionRequestPatch {
     pub deny_reason: Option<String>,

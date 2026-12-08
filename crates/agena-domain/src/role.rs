@@ -7,10 +7,13 @@ use strum::{AsRefStr, Display, EnumString};
 )]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
-/// Role of a message: user, assistant, system, or tool.
 pub enum Role {
+    /// Message authored by a human user or external chat participant.
     User,
+    /// Response authored by the AI model.
     Assistant,
+    /// System instruction or host-injected boundary message.
     System,
+    /// Result returned from a tool invocation.
     Tool,
 }

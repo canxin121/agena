@@ -12,8 +12,11 @@ use agena_plugin_host::sdk::host_api::{
 use agena_plugin_host::sdk::{InitContext, InitOutcome, PluginError, Result, ToolInvokeOutput};
 use std::sync::{Arc, OnceLock};
 
+/// Canonical plugin ID for the bundled Agent Teams plugin (`agena.team`).
 pub const TEAM_PLUGIN_ID: &str = "agena.team";
 
+/// Built-in plugin exposing multi-agent team coordination, shared task board,
+/// and teammate mailbox tools.
 pub struct TeamPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -46,6 +49,7 @@ pub struct TeamPlugin {
     )
 )]
 impl TeamPlugin {
+    /// Creates a new `TeamPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

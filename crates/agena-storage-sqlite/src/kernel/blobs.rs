@@ -23,6 +23,7 @@ struct PinState {
 #[derive(Default)]
 pub(super) struct Pins(Mutex<HashMap<CommandId, PinState>>);
 impl Pins {
+    /// Registers a blob lease pin if it is not already tracked.
     pub fn install(&self, lease: BlobLease) {
         self.0
             .lock()
@@ -36,6 +37,7 @@ impl Pins {
                 created: Instant::now(),
             });
     }
+    /// Retains a family reference on an active, unrevoked `lease`, or returns a conflict error.
     pub fn retain(&self, lease: BlobLease) -> Result<()> {
         let mut pins = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let pin = pins
@@ -50,6 +52,7 @@ impl Pins {
         pin.claimed = true;
         Ok(())
     }
+    /// Releases one family reference on the pin associated with `lease`.
     pub fn release(&self, lease: BlobLease) {
         if let Some(pin) = self
             .0
@@ -61,6 +64,7 @@ impl Pins {
             pin.families = pin.families.saturating_sub(1);
         }
     }
+    /// Returns the string tokens of all currently active, unrevoked blob lease pins.
     pub fn active_tokens(&self) -> Vec<String> {
         self.0
             .lock()

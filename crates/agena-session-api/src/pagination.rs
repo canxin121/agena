@@ -11,8 +11,11 @@ pub const MAX_LIMIT: u64 = 1000;
 /// retain their established 50-item default and 200-item ceiling. Notification
 /// listings deliberately use the larger policy above.
 pub const RESOURCE_DEFAULT_LIMIT: u64 = 50;
+/// Maximum page size for public resource listings.
 pub const RESOURCE_MAX_LIMIT: u64 = 200;
 
+/// Normalizes a requested resource page size into `1..=RESOURCE_MAX_LIMIT`,
+/// defaulting to `RESOURCE_DEFAULT_LIMIT` when omitted.
 pub fn normalize_resource_limit(limit: Option<u64>) -> u64 {
     limit
         .unwrap_or(RESOURCE_DEFAULT_LIMIT)
@@ -23,7 +26,9 @@ pub fn normalize_resource_limit(limit: Option<u64>) -> u64 {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PageOrder {
+    /// Ascending order (oldest or smallest first).
     Asc,
+    /// Descending order (newest or largest first).
     Desc,
 }
 
@@ -61,6 +66,8 @@ pub struct PaginationQuery {
     pub limit: Option<u64>,
 }
 
+/// Normalizes a requested notification page size into `1..=MAX_LIMIT`,
+/// defaulting to `DEFAULT_LIMIT` when omitted.
 pub fn normalize_limit(limit: Option<u64>) -> u64 {
     limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
 }

@@ -20,6 +20,7 @@ pub enum SessionWorkingDirectoryAccess {
 }
 
 impl SessionWorkingDirectoryAccess {
+    /// Returns the canonical lowercase access mode string.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Inherit => "inherit",
@@ -60,6 +61,7 @@ pub struct SessionWorkingDirectory {
 }
 
 impl SessionWorkingDirectory {
+    /// Creates a working directory entry with the given `path` and `access` policy.
     pub fn new(path: PathBuf, access: SessionWorkingDirectoryAccess) -> Self {
         Self { path, access }
     }

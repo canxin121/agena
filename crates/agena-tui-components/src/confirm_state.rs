@@ -10,6 +10,7 @@ pub struct ConfirmDialogState<TAction> {
 }
 
 impl<TAction> ConfirmDialogState<TAction> {
+    /// Creates a new `ConfirmDialogState` with title, body lines, footer, and confirmation action.
     pub fn new(title: String, body_lines: Vec<String>, footer: String, action: TAction) -> Self {
         Self {
             title,

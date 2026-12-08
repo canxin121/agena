@@ -18,6 +18,7 @@ impl Protocol {
         }
     }
 
+    /// Drains queued virtual-terminal query replies or returns an error if the reply buffer overflowed.
     pub fn take(&mut self) -> Result<Vec<u8>, &'static str> {
         if self.overflowed {
             return Err("terminal query flood exceeded the reply buffer");

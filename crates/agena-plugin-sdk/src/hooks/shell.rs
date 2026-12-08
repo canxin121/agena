@@ -1,3 +1,5 @@
+//! Shell environment customization hook contracts (`shell.env`).
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -23,6 +25,7 @@ pub struct ShellEnvPatch {
 }
 
 impl ShellEnvPatch {
+    /// Creates a patch that sets a single environment variable.
     pub fn set(k: impl Into<String>, v: impl Into<String>) -> Self {
         Self {
             set: BTreeMap::from([(k.into(), v.into())]),

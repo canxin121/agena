@@ -10,6 +10,7 @@ use crate::{PluginError, Result};
 
 use super::{normalize_flattened_input_object, suggest_name_candidates, unknown_name_message};
 
+/// Trims leading and trailing whitespace on string values at each JSON path in `paths`.
 pub fn normalize_trim_paths(input: &mut Value, paths: &[&str]) {
     for path in paths {
         let segments = parse_json_path(path);
@@ -19,6 +20,7 @@ pub fn normalize_trim_paths(input: &mut Value, paths: &[&str]) {
     }
 }
 
+/// Strips `suffix` from string values located at `path` in `input`.
 pub fn normalize_trim_suffix_path(input: &mut Value, path: &str, suffix: &str) {
     let segments = parse_json_path(path);
     mutate_json_path_strings(input, &segments, &mut |text| {
@@ -28,16 +30,19 @@ pub fn normalize_trim_suffix_path(input: &mut Value, path: &str, suffix: &str) {
     });
 }
 
+/// Removes the JSON field or element addressed by `path` from `root`.
 pub fn remove_json_path(root: &mut Value, path: &str) {
     let segments = parse_json_path(path);
     remove_json_path_matches(root, &segments);
 }
 
+/// Normalizes a nested object at `path` in `input` against its `schema`.
 pub fn normalize_nested_input_path(input: &mut Value, path: &str, schema: &Value) {
     let segments = parse_json_path(path);
     normalize_nested_input_matches(input, &segments, schema);
 }
 
+/// Prepends `prefix` to a JSONPath expression, returning `None` if `prefix` is empty.
 pub fn prefix_input_jsonpath(prefix: &str, jsonpath: &str) -> Option<String> {
     if jsonpath == "$" {
         return Some(prefix.to_string());
@@ -46,6 +51,7 @@ pub fn prefix_input_jsonpath(prefix: &str, jsonpath: &str) -> Option<String> {
     Some(format!("{prefix}.{suffix}"))
 }
 
+/// Validates that every path in `paths` resolves to a non-empty value on `value`.
 pub fn validate_non_empty_paths<T>(value: &T, paths: &[&str]) -> Result<()>
 where
     T: Serialize,
@@ -64,6 +70,7 @@ where
     Ok(())
 }
 
+/// Validates that every present path in `paths` resolves to a non-empty value on `value`.
 pub fn validate_non_empty_if_present_paths<T>(value: &T, paths: &[&str]) -> Result<()>
 where
     T: Serialize,
@@ -82,6 +89,7 @@ where
     Ok(())
 }
 
+/// Validates that exactly one path in `paths` is present on `value`.
 pub fn validate_exactly_one_of_paths<T>(value: &T, paths: &[&str]) -> Result<()>
 where
     T: Serialize,
@@ -101,6 +109,7 @@ where
     Ok(())
 }
 
+/// Validates that at least one path in `paths` is present on `value`.
 pub fn validate_at_least_one_of_paths<T>(value: &T, paths: &[&str]) -> Result<()>
 where
     T: Serialize,
@@ -116,6 +125,7 @@ where
     Ok(())
 }
 
+/// Validates that the array at `path` contains at least `minimum` items.
 pub fn validate_min_items_path<T>(value: &T, path: &str, minimum: usize) -> Result<()>
 where
     T: Serialize,
@@ -133,6 +143,7 @@ where
     Ok(())
 }
 
+/// Validates that the array at `path` contains at most `maximum` items.
 pub fn validate_max_items_path<T>(value: &T, path: &str, maximum: usize) -> Result<()>
 where
     T: Serialize,
@@ -152,6 +163,7 @@ where
     Ok(())
 }
 
+/// Validates that the object at `path` contains at least `minimum` properties.
 pub fn validate_min_properties_path<T>(value: &T, path: &str, minimum: usize) -> Result<()>
 where
     T: Serialize,
@@ -176,6 +188,7 @@ where
     Ok(())
 }
 
+/// Validates that the object at `path` contains at most `maximum` properties.
 pub fn validate_max_properties_path<T>(value: &T, path: &str, maximum: usize) -> Result<()>
 where
     T: Serialize,
@@ -200,6 +213,7 @@ where
     Ok(())
 }
 
+/// Validates that the string at `path` has at least `minimum` Unicode scalar values.
 pub fn validate_min_chars_path<T>(value: &T, path: &str, minimum: usize) -> Result<()>
 where
     T: Serialize,
@@ -219,6 +233,7 @@ where
     Ok(())
 }
 
+/// Validates that the string at `path` has at most `maximum` Unicode scalar values.
 pub fn validate_max_chars_path<T>(value: &T, path: &str, maximum: usize) -> Result<()>
 where
     T: Serialize,
@@ -238,6 +253,7 @@ where
     Ok(())
 }
 
+/// Validates that the numeric value at `path` is greater than or equal to `minimum`.
 pub fn validate_minimum_path<T>(value: &T, path: &str, minimum: &Value) -> Result<()>
 where
     T: Serialize,
@@ -270,6 +286,7 @@ where
     Ok(())
 }
 
+/// Validates that the numeric value at `path` is less than or equal to `maximum`.
 pub fn validate_maximum_path<T>(value: &T, path: &str, maximum: &Value) -> Result<()>
 where
     T: Serialize,
@@ -302,6 +319,7 @@ where
     Ok(())
 }
 
+/// Validates that the numeric value at `path` is strictly greater than `minimum`.
 pub fn validate_exclusive_minimum_path<T>(value: &T, path: &str, minimum: &Value) -> Result<()>
 where
     T: Serialize,
@@ -334,6 +352,7 @@ where
     Ok(())
 }
 
+/// Validates that the numeric value at `path` is strictly less than `maximum`.
 pub fn validate_exclusive_maximum_path<T>(value: &T, path: &str, maximum: &Value) -> Result<()>
 where
     T: Serialize,
@@ -366,6 +385,7 @@ where
     Ok(())
 }
 
+/// Validates that the string at `path` conforms to the named JSON Schema `format`.
 pub fn validate_format_path<T>(value: &T, path: &str, format: &str) -> Result<()>
 where
     T: Serialize,
@@ -397,6 +417,7 @@ where
     Ok(())
 }
 
+/// Validates that the string at `path` matches the regular expression `pattern`.
 pub fn validate_pattern_path<T>(value: &T, path: &str, pattern: &str) -> Result<()>
 where
     T: Serialize,
@@ -521,6 +542,7 @@ fn validate_hostname_label(label: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
+/// Validates that the value at `path` equals one of the `allowed` JSON values.
 pub fn validate_allowed_values_path<T>(value: &T, path: &str, allowed: &[Value]) -> Result<()>
 where
     T: Serialize,
@@ -542,6 +564,7 @@ where
     Ok(())
 }
 
+/// Validates that the string at `path` does not contain any substring in `forbidden`.
 pub fn validate_forbid_substrings_path<T>(value: &T, path: &str, forbidden: &[&str]) -> Result<()>
 where
     T: Serialize,
@@ -566,6 +589,7 @@ where
     Ok(())
 }
 
+/// Validates that all trimmed string entries in the array at `path` are distinct.
 pub fn validate_distinct_trimmed_path<T>(value: &T, path: &str) -> Result<()>
 where
     T: Serialize,
@@ -575,6 +599,7 @@ where
     validate_distinct_trimmed_matches(json_path_matches(&json, path), path, None)
 }
 
+/// Validates that trimmed string values under a nested path are distinct within each parent group.
 pub fn validate_distinct_trimmed_within_path<T>(
     value: &T,
     path: &str,
@@ -604,6 +629,7 @@ where
     Ok(())
 }
 
+/// Validates that whenever `path` is present on `value`, `required_path` is also present.
 pub fn validate_requires_path<T>(value: &T, path: &str, required_path: &str) -> Result<()>
 where
     T: Serialize,
@@ -625,6 +651,7 @@ where
     Ok(())
 }
 
+/// Validates that `path` and `other_path` are not simultaneously present on `value`.
 pub fn validate_conflicts_with_path<T>(value: &T, path: &str, other_path: &str) -> Result<()>
 where
     T: Serialize,
@@ -646,6 +673,7 @@ where
     Ok(())
 }
 
+/// Validates that `path` is present unless another specified alternative path is present.
 pub fn validate_required_unless_present_path<T>(
     value: &T,
     path: &str,
@@ -718,6 +746,7 @@ pub(crate) fn json_error_data(
     Value::Object(data)
 }
 
+/// Returns `true` if `path` resolves to a present, non-null value in `root`.
 pub fn json_path_present(root: &Value, path: &str) -> bool {
     let segments = parse_json_path(path);
     path_present_segments(root, &segments)

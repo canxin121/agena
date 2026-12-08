@@ -1,12 +1,16 @@
+//! REST handler for querying resource revision tokens.
+
 use super::{AppState, AxumQuery, Json, ServerError, State};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// Query parameters requesting current revision tokens for a JSON array of resource keys.
 #[derive(Deserialize)]
 pub struct RevisionQuery {
     resources: String,
 }
 
+/// `GET /api/v1/revisions` — returns current revision tokens for up to 128 requested resource keys.
 pub async fn resource_revisions(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<RevisionQuery>,

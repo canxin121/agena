@@ -16,6 +16,7 @@ pub struct ApplicationError {
 }
 
 impl ApplicationError {
+    /// Wraps a domain `Failure` into an `ApplicationError`.
     pub fn from_failure(failure: Failure) -> Self {
         Self {
             failure: Box::new(failure),
@@ -24,6 +25,7 @@ impl ApplicationError {
         }
     }
 
+    /// Wraps a domain `Failure` together with an internal diagnostic string.
     pub fn from_failure_with_diagnostic(
         failure: Failure,
         diagnostic: impl std::fmt::Display,
@@ -35,6 +37,7 @@ impl ApplicationError {
         }
     }
 
+    /// Builds a caller-input validation error (`request.invalid`).
     pub fn bad_request(message: &'static str) -> Self {
         Self::expected(
             "request.invalid",
@@ -45,6 +48,7 @@ impl ApplicationError {
         )
     }
 
+    /// Builds a missing-resource error (`resource.not_found`).
     pub fn not_found(message: &'static str) -> Self {
         Self::expected(
             "resource.not_found",
@@ -55,6 +59,7 @@ impl ApplicationError {
         )
     }
 
+    /// Builds a resource state/revision conflict error (`resource.conflict`).
     pub fn conflict(message: &'static str) -> Self {
         Self::expected(
             "resource.conflict",
@@ -65,6 +70,7 @@ impl ApplicationError {
         )
     }
 
+    /// Builds a caller-input error paired with an internal diagnostic.
     pub fn bad_request_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -95,6 +101,7 @@ impl ApplicationError {
         result
     }
 
+    /// Builds a missing-resource error paired with an internal diagnostic.
     pub fn not_found_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -109,6 +116,7 @@ impl ApplicationError {
         )
     }
 
+    /// Builds a conflict error paired with an internal diagnostic.
     pub fn conflict_with_diagnostic(
         message: &'static str,
         diagnostic: impl std::fmt::Display,
@@ -123,6 +131,7 @@ impl ApplicationError {
         )
     }
 
+    /// Builds a transient service-unavailability error with a diagnostic cause.
     pub fn service_unavailable(diagnostic: impl std::fmt::Display) -> Self {
         Self::diagnostic(
             "service.unavailable",
@@ -169,6 +178,7 @@ impl ApplicationError {
         }
     }
 
+    /// Builds an unexpected internal error with a diagnostic cause.
     pub fn internal(diagnostic: impl std::fmt::Display) -> Self {
         let diagnostic = diagnostic.to_string();
         Self {
@@ -241,10 +251,12 @@ impl ApplicationError {
             })
     }
 
+    /// Returns the optional internal diagnostic string attached to this error.
     pub fn diagnostic_message(&self) -> Option<&str> {
         self.diagnostic.as_deref()
     }
 
+    /// Returns `true` when this error represents a `NotFound` failure.
     pub fn is_not_found(&self) -> bool {
         self.failure.category == FailureCategory::NotFound
     }

@@ -75,6 +75,7 @@ pub(crate) fn format_occurred_time(occurred_at_ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Returns the ratatui `Style` associated with a transcript `RunRole`.
 pub fn style_for_role(role: RunRole) -> Style {
     match role {
         agena_api::resource::RunRole::User => {
@@ -92,6 +93,7 @@ pub fn style_for_role(role: RunRole) -> Style {
     }
 }
 
+/// Renders a `TranscriptEntry` into detailed `RenderedMessageBlock` lines and nodes.
 pub fn render_entry_detailed(
     message: &TranscriptEntry,
     width: u16,

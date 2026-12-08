@@ -63,6 +63,7 @@ pub struct RuntimeToolDescriptor {
     pub mcp_exposure: McpExposure,
 }
 
+/// Classification of errors returned by `RuntimeToolExecutionService`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeToolExecutionErrorKind {
     InvalidInput,
@@ -81,6 +82,7 @@ pub struct RuntimeToolExecutionError {
 }
 
 impl RuntimeToolExecutionError {
+    /// Creates a generic `Failed` tool execution error with the given message.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -88,6 +90,7 @@ impl RuntimeToolExecutionError {
         }
     }
 
+    /// Creates a tool execution error with an explicit error kind and message.
     pub fn with_kind(kind: RuntimeToolExecutionErrorKind, message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -95,14 +98,17 @@ impl RuntimeToolExecutionError {
         }
     }
 
+    /// Returns the structured error kind for this tool execution failure.
     pub fn kind(&self) -> RuntimeToolExecutionErrorKind {
         self.kind
     }
 
+    /// Returns the human-readable error message.
     pub fn message(&self) -> &str {
         &self.message
     }
 
+    /// Creates a `Failed` tool execution error from an error's formatted source chain.
     pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::new(agena_failure::diagnostic::format_error_chain(error))
     }

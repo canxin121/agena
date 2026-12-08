@@ -13,6 +13,7 @@ use abi_stable::{
     std_types::{RResult, RString},
 };
 
+/// Current `cdylib` C ABI version verified when loading dynamic plugins.
 pub const ABI_VERSION: u32 = 2;
 
 #[repr(C)]
@@ -21,7 +22,9 @@ pub const ABI_VERSION: u32 = 2;
 #[sabi(missing_field(panic))]
 /// Stable-ABI struct exported by a cdylib plugin.
 pub struct AgenaPluginCdylib {
+    /// ABI version exported by the shared library; must match [`ABI_VERSION`].
     pub abi_version: u32,
+    /// Synchronous JSON-RPC dispatch entrypoint taking `(request_id, method, params_json)`.
     pub dispatch: extern "C" fn(
         request_id: RString,
         method: RString,
@@ -30,6 +33,7 @@ pub struct AgenaPluginCdylib {
     /// Control bypasses the plugin's dispatch actor, so a running request can
     /// be cancelled without waiting for itself to finish.
     pub cancel: extern "C" fn(request_id: RString) -> bool,
+    /// Final teardown callback invoked before unloading the shared library.
     #[sabi(last_prefix_field)]
     pub shutdown: extern "C" fn(),
 }

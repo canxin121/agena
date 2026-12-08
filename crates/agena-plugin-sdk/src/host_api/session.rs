@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Request to search plain-text transcript history in the calling scope.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[serde(deny_unknown_fields)]
 #[input(trim("query"), non_empty("query"))]
@@ -26,6 +27,7 @@ pub struct HostSessionSearchRequest {
     pub cursor: Option<String>,
 }
 
+/// Direction relative to an anchor entry when reading a session transcript.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -37,6 +39,7 @@ pub enum HostSessionReadDirection {
     After,
 }
 
+/// Request to read a bounded slice of transcript entries from a session.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[serde(deny_unknown_fields)]
 pub struct HostSessionReadRequest {
@@ -96,6 +99,7 @@ pub enum HostSessionStreamKind {
     Notifications,
 }
 
+/// Request to subscribe to a live session change stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostSessionStreamRequest {

@@ -15,14 +15,19 @@ pub use document::{ContentDocument, DocumentMutation, MAX_DOCUMENT_BLOCKS, MAX_D
 /// Frames have an independent atomic budget; pipe records remain small.
 pub const MAX_TERMINAL_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Logical stream type of an independently readable content resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentKind {
+    /// Plain or formatted text stream.
     Text,
+    /// Stdout/stderr log stream.
     Log,
+    /// Structured semantic document stream.
     Structured,
     /// A tool document may contain text, log and structured events together.
     Document,
+    /// Interactive terminal screen frame stream.
     Terminal,
 }
 
@@ -30,11 +35,16 @@ pub enum ContentKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentFormat {
+    /// Unformatted plain text.
     #[default]
     Plain,
+    /// Markdown document.
     Markdown,
+    /// Source code.
     Code,
+    /// Unified diff.
     Diff,
+    /// JSON payload.
     Json,
 }
 
@@ -49,6 +59,7 @@ pub struct ContentField {
 }
 
 impl ContentKind {
+    /// Returns `true` if a content resource of kind `self` accepts chunks of kind `payload`.
     pub fn accepts(self, payload: ContentKind) -> bool {
         self == payload
             || (self == Self::Document
@@ -71,13 +82,17 @@ pub struct TerminalAttributes {
     pub inverse: bool,
 }
 
+/// Foreground or background color for a VT terminal cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TerminalColor {
+    /// 256-color palette index.
     Indexed { index: u8 },
+    /// 24-bit true-color RGB triple.
     Rgb { red: u8, green: u8, blue: u8 },
 }
 
+/// Contiguous horizontal run of terminal cells sharing identical VT attributes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalCellRun {
@@ -87,6 +102,7 @@ pub struct TerminalCellRun {
     pub attributes: TerminalAttributes,
 }
 
+/// Full or row-patched snapshot of an emulated VT terminal screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub rows: u16,
@@ -101,6 +117,7 @@ pub struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
+    /// Validates terminal dimensions, cursor bounds, optional changed-row ordering, and cell runs.
     pub fn validate(&self, changed_rows: Option<&[u16]>) -> Result<(), &'static str> {
         use unicode_width::UnicodeWidthStr as _;
         if self.rows == 0
@@ -146,6 +163,7 @@ impl TerminalSnapshot {
         self.format_rows(None)
     }
 
+    /// Re-encodes only the specified `rows` as VT escape sequences.
     pub fn formatted_patch(&self, rows: &[u16]) -> String {
         self.format_rows(Some(rows))
     }
@@ -232,6 +250,7 @@ impl TerminalSnapshot {
     }
 }
 
+/// Monotonic position within a content resource's epoch and record sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentCursor {
@@ -248,6 +267,7 @@ pub struct ContentTextPosition {
     pub offset: usize,
 }
 
+/// One text slice returned within a `ContentTextPage`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentTextSlice {
@@ -273,11 +293,15 @@ pub struct ContentTextPage {
     pub gap: bool,
 }
 
+/// Lifecycle state of a content resource stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentState {
+    /// Producer is still appending chunks.
     Active,
+    /// Producer finished cleanly and no more chunks will arrive.
     Complete,
+    /// Stream terminated early or was interrupted.
     Interrupted,
 }
 
@@ -290,6 +314,7 @@ pub struct ContentRange {
     pub last: u64,
 }
 
+/// Lightweight reference identifying a content resource and its `ContentKind`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentRef {
@@ -325,6 +350,7 @@ pub struct ContentResource {
 }
 
 impl ContentResource {
+    /// Returns a lightweight `ContentRef` pointing to this resource.
     pub fn reference(&self) -> ContentRef {
         ContentRef {
             resource_id: self.resource_id,
@@ -333,6 +359,7 @@ impl ContentResource {
     }
 }
 
+/// Replayable payload stored inside one `ContentChunk`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContentPayload {
@@ -365,6 +392,7 @@ pub enum ContentPayload {
 }
 
 impl ContentPayload {
+    /// Validates structural invariants of this payload (geometry, block IDs, base cursors).
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::DocumentEvent { input, checkpoint } => {
@@ -400,6 +428,7 @@ impl ContentPayload {
             _ => Ok(()),
         }
     }
+    /// Returns the `ContentKind` corresponding to this payload variant.
     pub fn kind(&self) -> ContentKind {
         match self {
             Self::DocumentEvent { .. } => ContentKind::Document,
@@ -410,6 +439,7 @@ impl ContentPayload {
         }
     }
 
+    /// Returns the textual content for `Text`, `Log`, or text/log `DocumentEvent` payloads.
     pub fn text_content(&self) -> Option<&str> {
         match self {
             Self::DocumentEvent { input, .. } => input.text_content(),
@@ -466,12 +496,14 @@ pub enum ContentInput {
 }
 
 impl ContentInput {
+    /// Returns the textual content for `Text` or `Log` inputs.
     pub fn text_content(&self) -> Option<&str> {
         match self {
             Self::Text { text } | Self::Log { text, .. } => Some(text),
             _ => None,
         }
     }
+    /// Validates structural invariants of this input before admission.
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Structured { event } => event.validate(),
@@ -490,6 +522,7 @@ impl ContentInput {
         }
     }
 
+    /// Returns the `ContentKind` corresponding to this input variant.
     pub fn kind(&self) -> ContentKind {
         match self {
             Self::Text { .. } => ContentKind::Text,
@@ -499,6 +532,7 @@ impl ContentInput {
         }
     }
 
+    /// Returns the UTF-8 serialized byte cost of this input.
     pub fn byte_len(&self) -> usize {
         match self {
             Self::Text { text } | Self::Log { text, .. } => text.len(),
@@ -539,6 +573,7 @@ impl ContentInput {
     }
 }
 
+/// Single sequenced record in a content resource stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentChunk {

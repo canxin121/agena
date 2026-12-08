@@ -21,10 +21,12 @@ impl<E> ConfigLoader<E>
 where
     E: ConfigEnvironment,
 {
+    /// Creates a new configuration loader backed by the given environment implementation.
     pub fn new(env: E) -> Self {
         Self { env }
     }
 
+    /// Loads and validates layered configuration across defaults, global file, project file, environment, and CLI overrides.
     pub fn load(&self, request: &LoadConfigRequest) -> Result<ConfigResolution, ConfigError> {
         self.load_scoped(request, false)
     }

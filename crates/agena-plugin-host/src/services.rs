@@ -11,38 +11,59 @@ use serde::{Deserialize, Serialize};
 
 use crate::sdk::{PluginManifest, PluginServiceImport, PluginServiceMethod};
 
+/// Lookup key identifying a resolved service import for a specific consumer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PluginServiceBindingKey {
+    /// Canonical plugin id of the importing consumer.
     pub consumer: String,
+    /// Service identifier declared in the manifest.
     pub service: String,
+    /// Major API version requested by the consumer.
     pub api_version: u32,
 }
 
+/// Host-resolved binding between a service consumer and its exporting provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginServiceBinding {
+    /// Canonical plugin id of the consuming plugin.
     pub consumer: String,
+    /// Canonical plugin id of the exporting provider plugin.
     pub provider: String,
+    /// Service identifier being bound.
     pub service: String,
+    /// Bound major API version.
     pub api_version: u32,
+    /// Whether the consumer declared this service import as optional.
     pub optional: bool,
+    /// Exported service methods keyed by method id.
     pub methods: BTreeMap<String, PluginServiceMethod>,
 }
 
+/// Diagnostic recorded when a plugin's service import cannot be resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginServiceResolutionBlock {
+    /// Canonical plugin id that was blocked.
     pub plugin_id: String,
+    /// Stable machine-readable reason code (e.g. `service_provider_missing`).
     pub code: &'static str,
+    /// Human-readable explanation of the resolution failure.
     pub message: String,
+    /// Candidate or pinned provider plugin ids involved in the block.
     pub dependencies: Vec<String>,
 }
 
+/// Result of resolving all declared service imports across prefetched manifests.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PluginServiceResolutionPlan {
+    /// Successfully resolved consumer-to-provider service bindings.
     pub bindings: BTreeMap<PluginServiceBindingKey, PluginServiceBinding>,
+    /// Activation edges mapping each consumer plugin id to the provider ids it must start after.
     pub activation_dependencies: BTreeMap<String, BTreeSet<String>>,
+    /// Plugins blocked due to missing, incompatible, cyclic, or ambiguous service providers.
     pub blocked: BTreeMap<String, PluginServiceResolutionBlock>,
 }
 
+/// Resolve all service imports declared in `manifests` into concrete provider bindings.
 pub fn resolve_plugin_services(
     manifests: &BTreeMap<String, PluginManifest>,
 ) -> PluginServiceResolutionPlan {

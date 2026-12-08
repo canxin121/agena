@@ -12,7 +12,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Canonical plugin ID for the bundled inline generative UI plugin (`agena.inline_ui`).
 pub const INLINE_UI_PLUGIN_ID: &str = "agena.inline_ui";
+
+/// Built-in plugin providing inline generative UI authoring guides and
+/// versioned interactive reply publication tools.
 pub struct InlineUiPlugin {
     store: agena_runtime_plugins::plugins::inline_ui::InlineUiStore,
 }
@@ -89,6 +93,7 @@ struct UpdateInput {
     )
 )]
 impl InlineUiPlugin {
+    /// Creates a new `InlineUiPlugin` instance.
     pub fn new() -> Self {
         Self {
             store: Default::default(),

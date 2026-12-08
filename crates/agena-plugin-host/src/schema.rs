@@ -6,6 +6,8 @@ pub use agena_plugin_sdk::schema_validation::validate_json_schema_value;
 /// A fixed semantic marker; peer-provided failure policies are never trusted.
 pub const OUTPUT_CONTRACT_VIOLATION_MARKER: &str = "output_contract_violation";
 
+/// Construct the canonical non-retryable [`agena_failure::Failure`] used when a
+/// plugin tool returns output that violates its declared JSON Schema.
 pub fn output_contract_failure() -> agena_failure::Failure {
     use agena_failure::*;
     Failure::new(
@@ -22,6 +24,8 @@ pub fn output_contract_failure() -> agena_failure::Failure {
     )
 }
 
+/// Construct a [`crate::sdk::PluginError`] wrapping an output-contract
+/// validation diagnostic with [`OUTPUT_CONTRACT_VIOLATION_MARKER`].
 pub fn output_contract_error(diagnostic: impl std::fmt::Display) -> crate::sdk::PluginError {
     let mut error = crate::sdk::PluginError::internal(diagnostic)
         .with_public_problem(OUTPUT_CONTRACT_VIOLATION_MARKER);

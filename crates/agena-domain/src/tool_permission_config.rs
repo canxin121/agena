@@ -13,6 +13,7 @@ use crate::{
 /// The ordered rule group shared by every terminal command entry point.
 pub const SHELL_COMMAND_RULE_GROUP: &str = "shell.*";
 
+/// Normalizes a command-class keyword (`no-op`, `routine`, `dangerous`) to its canonical constant.
 pub fn command_class_keyword(value: &str) -> Option<&'static str> {
     match value.to_ascii_lowercase().replace('_', "-").as_str() {
         "no-op" | "noop" => Some(COMMAND_CLASS_NO_OP),
@@ -37,6 +38,7 @@ pub struct ToolPermissionConfig {
 }
 
 impl ToolPermissionConfig {
+    /// Returns the ordered shell command rule map under `shell.*`, if configured.
     pub fn command_rules(&self) -> Option<&IndexMap<String, PermissionMode>> {
         match self.rules.get(SHELL_COMMAND_RULE_GROUP)? {
             ToolPermissionRules::Ordered(entries) => Some(entries),
@@ -44,6 +46,7 @@ impl ToolPermissionConfig {
         }
     }
 
+    /// Maps a command-capable tool alias (shell or monitor) to its canonical tool ID.
     pub fn canonical_command_policy_tool_name(name: &str) -> Option<&'static str> {
         match name {
             "monitor.start" | "agena.monitor.start" | "agena_monitor_start" => {
@@ -53,6 +56,7 @@ impl ToolPermissionConfig {
         }
     }
 
+    /// Maps a shell tool alias to its canonical `agena.shell.*` tool ID.
     pub fn canonical_shell_tool_name(name: &str) -> Option<&'static str> {
         match name {
             "agena.shell.exec" | "shell.exec" | "agena_shell_exec" => Some("agena.shell.exec"),
@@ -74,6 +78,7 @@ impl ToolPermissionConfig {
         }
     }
 
+    /// Returns `true` when no default, name, plugin, or rule entries are configured.
     pub fn is_empty(&self) -> bool {
         self.default.is_none()
             && self.names.is_empty()
@@ -81,6 +86,7 @@ impl ToolPermissionConfig {
             && self.rules.is_empty()
     }
 
+    /// Merges normalized entries from `overlay` onto `self`.
     pub fn merge_from(&mut self, overlay: Self) {
         let overlay = overlay.normalized();
         if overlay.default.is_some() {
@@ -114,6 +120,7 @@ impl ToolPermissionConfig {
         check(&self.rules, "rules")
     }
 
+    /// Rewrites known tool aliases in `names` and `rules` to their canonical IDs.
     pub fn with_canonical_tool_names(mut self) -> Self {
         normalize_tool_keys(&mut self.names);
         normalize_tool_keys(&mut self.rules);

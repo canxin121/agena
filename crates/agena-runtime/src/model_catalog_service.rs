@@ -67,6 +67,7 @@ const REFRESH_RETRY_BASE_SECS: u64 = 30;
 const REFRESH_RETRY_MAX_SECS: u64 = 30 * 60;
 
 impl ModelCatalogService {
+    /// Initializes the model catalog service from cached persistence and a public catalog source.
     pub async fn new(
         store: Arc<dyn ModelCatalogRepository>,
         cache_max_age_secs: u64,
@@ -111,10 +112,12 @@ impl ModelCatalogService {
         ))
     }
 
+    /// Returns the latest in-memory `ModelCatalogSnapshot`.
     pub fn snapshot(&self) -> ModelCatalogSnapshot {
         (*self.state.current()).clone()
     }
 
+    /// Returns the merged provider catalog record from the current snapshot, if non-empty.
     pub fn effective_provider_record(
         &self,
         _adapter_ids: &[String],
@@ -123,10 +126,12 @@ impl ModelCatalogService {
         (!record.models.is_empty()).then_some(record)
     }
 
+    /// Returns `true` if the current catalog snapshot is missing or stale and should refresh on startup.
     pub fn needs_startup_refresh(&self) -> bool {
         self.snapshot_needs_startup_refresh(&self.snapshot())
     }
 
+    /// Fetches, merges, curates, persists, and activates a fresh catalog snapshot from public and live sources.
     pub async fn refresh_from_source(
         &self,
         providers: &dyn ProviderModelSource,
@@ -167,6 +172,7 @@ impl ModelCatalogService {
         Ok(snapshot)
     }
 
+    /// Records a catalog refresh failure diagnostic on the active snapshot without discarding cached models.
     pub fn record_refresh_failure(&self, diagnostic: impl std::fmt::Display) {
         let mut snapshot = self.snapshot();
         let failure = catalog_refresh_failure();

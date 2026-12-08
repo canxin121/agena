@@ -7,6 +7,7 @@ use agena_provider::{CompletionFinishReason, CompletionRequest};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone)]
+/// Coordinates model completion streaming, plugin model hooks, and tool-call execution for a session turn.
 pub struct SessionProcessor {
     plugins: Arc<agena_plugin_host::PluginHost>,
 }
@@ -18,6 +19,7 @@ pub(crate) use helpers::*;
 pub(crate) use tool_call_helpers::*;
 
 impl SessionProcessor {
+    /// Creates a `SessionProcessor` wired to the given `PluginHost`.
     pub fn new(plugins: Arc<agena_plugin_host::PluginHost>) -> Self {
         Self { plugins }
     }

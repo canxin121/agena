@@ -11,10 +11,12 @@ pub enum AgenaToolMode {
     /// Normal agent routes expose the Tool API unless explicitly disabled.
     #[default]
     ProviderProtocol,
+    /// Disables tool declarations and rejects tool calls on this route.
     Disabled,
 }
 
 impl AgenaToolMode {
+    /// Returns the stable `snake_case` string identifier for this mode.
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::ProviderProtocol => "provider_protocol",
@@ -22,10 +24,12 @@ impl AgenaToolMode {
         }
     }
 
+    /// Returns `true` when the provider Tool API is enabled.
     pub const fn is_provider_protocol(&self) -> bool {
         matches!(self, Self::ProviderProtocol)
     }
 
+    /// Returns `true` when tool exposure is disabled.
     pub const fn is_disabled(&self) -> bool {
         matches!(self, Self::Disabled)
     }
@@ -43,6 +47,7 @@ impl AgenaToolMode {
 /// Provider-facing tool exposure configuration for one model route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct AgenaToolsConfig {
+    /// Effective tool exposure mode for the route.
     pub mode: AgenaToolMode,
     #[serde(skip)]
     explicitly_configured: bool,
@@ -82,6 +87,7 @@ impl AgenaToolsConfig {
         }
     }
 
+    /// Derives an inherited tool config from model capability metadata.
     pub const fn from_tool_calling_support(support: Option<CapabilitySupport>) -> Self {
         Self {
             mode: AgenaToolMode::from_tool_calling_support(support),
@@ -89,6 +95,7 @@ impl AgenaToolsConfig {
         }
     }
 
+    /// Returns the mode only when it was explicitly configured rather than inherited.
     pub const fn configured_mode(&self) -> Option<AgenaToolMode> {
         if self.explicitly_configured {
             Some(self.mode)
@@ -97,10 +104,12 @@ impl AgenaToolsConfig {
         }
     }
 
+    /// Returns `true` if this mode was inherited from capability metadata.
     pub const fn is_inherited(&self) -> bool {
         !self.explicitly_configured
     }
 
+    /// Returns `true` if the effective mode equals `AgenaToolMode::default()`.
     pub fn is_default(&self) -> bool {
         self.mode == AgenaToolMode::default()
     }
@@ -133,17 +142,29 @@ impl ProviderCatalogError {
 /// Classifies provider failures that affect retry and recovery policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderErrorKind {
+    /// Credentials are missing, expired, or rejected by the provider.
     Authentication,
+    /// Upstream rate limit was exceeded; callers may retry after backoff.
     RateLimited,
+    /// Account or billing quota has been exhausted.
     QuotaExceeded,
+    /// Input exceeded the model's context window.
     ContextOverflow,
+    /// Request payload or parameters were rejected as invalid.
     InvalidRequest,
+    /// Provider service is temporarily unavailable or overloaded.
     Unavailable,
+    /// Request timed out waiting for a connection or response.
     Timeout,
+    /// Network transport or TLS connection failure.
     Connection,
+    /// Upstream returned an unparseable or structurally invalid response.
     MalformedResponse,
+    /// Upstream violated the expected tool-calling wire protocol.
     ToolProtocolViolation,
+    /// Local provider, endpoint, or model configuration is invalid.
     Misconfiguration,
+    /// Unexpected internal provider or adapter error.
     Internal,
 }
 
@@ -268,14 +289,17 @@ pub struct ProviderModelPriorities {
 }
 
 impl ProviderModelPriorities {
+    /// Creates a provider priority map from explicit per-provider priority values.
     pub fn new(values: BTreeMap<String, i32>) -> Self {
         Self { values }
     }
 
+    /// Returns the configured priority for `provider_id`, or `0` if unset.
     pub fn get(&self, provider_id: &str) -> i32 {
         self.values.get(provider_id).copied().unwrap_or_default()
     }
 
+    /// Returns `true` if no explicit provider priorities are configured.
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -382,13 +406,21 @@ pub struct DeviceCodeStart {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", content = "raw", rename_all = "snake_case")]
 pub enum CompletionFinishReason {
+    /// Model completed its turn normally.
     Stop,
+    /// Generation stopped because the output token limit was reached.
     Length,
+    /// Model stopped to invoke one or more tool calls.
     ToolCalls,
+    /// Output was blocked by a provider safety or content filter.
     ContentFilter,
+    /// Model explicitly refused to fulfill the request.
     Refusal,
+    /// Provider paused a long-running turn and expects continuation.
     PauseTurn,
+    /// Generation stopped because the model context window was exceeded.
     ContextWindowExceeded,
+    /// Unrecognized provider-specific finish reason string.
     Other(String),
 }
 
@@ -407,6 +439,7 @@ pub enum CapabilityFamily {
 /// Provider-facing capability lookup contract. Concrete rule tables and
 /// runtime/configuration composition remain outside this contract crate.
 pub trait CapabilityResolver: Send + Sync {
+    /// Returns the default `ModelCapabilities` for `model` within the given `family`.
     fn capabilities_for_family(
         &self,
         family: CapabilityFamily,
@@ -455,6 +488,7 @@ pub struct CapabilitySelectionPatchBody<T> {
 }
 
 impl<T> CapabilitySelectionPatchBody<T> {
+    /// Returns `true` when neither `supported` nor `unsupported` contains any entries.
     pub fn is_empty(&self) -> bool {
         self.supported.is_empty() && self.unsupported.is_empty()
     }
@@ -479,6 +513,7 @@ pub struct ModelCapabilityPatch {
 }
 
 impl ModelCapabilityPatch {
+    /// Returns `true` when no input-modality or feature capability overrides are set.
     pub fn is_empty(&self) -> bool {
         self.input
             .as_ref()
@@ -497,6 +532,7 @@ impl ModelCapabilityPatch {
         }
     }
 
+    /// Returns the overridden `CapabilitySupport` for `modality`, if configured.
     pub fn input_support(&self, modality: ModelInputModality) -> Option<CapabilitySupport> {
         self.input.as_ref().and_then(|selection| {
             if selection.supported().contains(&modality) {
@@ -509,6 +545,7 @@ impl ModelCapabilityPatch {
         })
     }
 
+    /// Returns the overridden `CapabilitySupport` for `feature`, if configured.
     pub fn feature_support(&self, feature: ModelCapabilityFeature) -> Option<CapabilitySupport> {
         self.features.as_ref().and_then(|selection| {
             if selection.supported().contains(&feature) {
@@ -521,6 +558,7 @@ impl ModelCapabilityPatch {
         })
     }
 
+    /// Validates that no input modality or capability feature appears as both supported and unsupported.
     pub fn validate(&self) -> Result<(), String> {
         validate_selection(self.input.as_ref(), |value| match value {
             ModelInputModality::Text => "text",
@@ -539,10 +577,12 @@ impl ModelCapabilityPatch {
         })
     }
 
+    /// Replaces `self` in place with its normalized, compact resolved patch representation.
     pub fn normalize_compact_patch(&mut self) {
         *self = self.normalized_resolved_patch();
     }
 
+    /// Returns a normalized copy of this patch with deduplicated, canonically ordered selections.
     pub fn normalized_resolved_patch(&self) -> Self {
         let inputs = [
             ModelInputModality::Text,
@@ -573,6 +613,7 @@ impl ModelCapabilityPatch {
         }
     }
 
+    /// Applies this capability patch onto `capabilities` and returns the updated value.
     pub fn apply_to(&self, mut capabilities: ModelCapabilities) -> ModelCapabilities {
         if let Some(selection) = &self.input {
             for value in selection.supported() {
@@ -668,6 +709,7 @@ fn set_feature(
 }
 
 impl<T> CapabilitySelectionPatch<T> {
+    /// Returns `true` when this selection patch specifies no supported or unsupported entries.
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Supported(values) => values.is_empty(),
@@ -675,6 +717,7 @@ impl<T> CapabilitySelectionPatch<T> {
         }
     }
 
+    /// Returns the slice of explicitly supported items in this selection patch.
     pub fn supported(&self) -> &[T] {
         match self {
             Self::Supported(values) => values,
@@ -682,6 +725,7 @@ impl<T> CapabilitySelectionPatch<T> {
         }
     }
 
+    /// Returns the slice of explicitly unsupported items in this selection patch.
     pub fn unsupported(&self) -> &[T] {
         match self {
             Self::Supported(_) => &[],
@@ -689,6 +733,7 @@ impl<T> CapabilitySelectionPatch<T> {
         }
     }
 
+    /// Constructs a compact selection patch from `supported` and `unsupported` item lists.
     pub fn from_supported_unsupported(supported: Vec<T>, unsupported: Vec<T>) -> Self {
         if unsupported.is_empty() {
             Self::Supported(supported)
@@ -700,6 +745,7 @@ impl<T> CapabilitySelectionPatch<T> {
         }
     }
 
+    /// Constructs a selection patch when at least one of `supported` or `unsupported` is non-empty.
     pub fn optional_from_supported_unsupported(
         supported: Vec<T>,
         unsupported: Vec<T>,
@@ -722,6 +768,7 @@ pub struct ConfiguredModelModeMap<T> {
 }
 
 impl<T> ConfiguredModelModeMap<T> {
+    /// Returns `true` when the default mode is inherited and no mode overrides are configured.
     pub fn is_empty(&self) -> bool {
         self.default.is_inherit() && self.modes.is_empty()
     }
@@ -952,6 +999,7 @@ impl ConfiguredModelDefinition {
         }
     }
 
+    /// Returns `true` when no lifecycle, token limit, or pricing overrides are set.
     pub fn is_empty(&self) -> bool {
         self.lifecycle.is_none()
             && self.context_window_tokens.is_none()
@@ -980,6 +1028,7 @@ impl ConfiguredModelDefinition {
             && self.capabilities.is_empty()
     }
 
+    /// Materializes a `ModelMetadata` value from the configured metadata fields.
     pub fn metadata(&self) -> ModelMetadata {
         ModelMetadata {
             lifecycle: self.lifecycle,
@@ -1008,6 +1057,7 @@ impl ConfiguredModelDefinition {
         }
     }
 
+    /// Applies this configured model override onto `model` using the supplied capability and metadata fallbacks.
     pub fn apply_to_model(
         &self,
         mut model: Model,
@@ -1062,6 +1112,7 @@ pub fn apply_configured_speed_modes(
 }
 
 impl ConfiguredModelThinkingMode {
+    /// Returns `true` when no thinking-mode display, default, or preset overrides are set.
     pub fn is_empty(&self) -> bool {
         self.is_default.is_none()
             && self.display_name.is_none()
@@ -1077,6 +1128,7 @@ impl ConfiguredModelThinkingMode {
             && !self.disabled
     }
 
+    /// Applies this configured thinking-mode override onto `base`, returning `None` if disabled.
     pub fn apply_to_mode(&self, base: Option<&ModelThinkingMode>) -> Option<ModelThinkingMode> {
         if self.disabled {
             return None;
@@ -1111,6 +1163,7 @@ impl ConfiguredModelThinkingMode {
     }
 }
 
+    /// Computes the canonical payload selector string for a `ConfiguredModelThinkingMode`, if any.
 pub fn configured_thinking_payload_selector(mode: &ConfiguredModelThinkingMode) -> Option<String> {
     ModelThinkingMode {
         preset: mode.preset.clone(),
@@ -1162,6 +1215,7 @@ impl From<Vec<ConfiguredModelThinkingMode>>
 }
 
 impl ConfiguredModelSpeedMode {
+    /// Returns `true` when no speed-mode display, default, or request overrides are set.
     pub fn is_empty(&self) -> bool {
         self.is_default.is_none()
             && self.display_name.is_none()
@@ -1170,6 +1224,7 @@ impl ConfiguredModelSpeedMode {
             && self.adapter_overrides.is_empty()
             && !self.disabled
     }
+    /// Applies this configured speed-mode override onto `base`, returning `None` if disabled.
     pub fn apply_to_mode(&self, base: Option<&ModelSpeedMode>) -> Option<ModelSpeedMode> {
         if self.disabled {
             return None;
@@ -1199,6 +1254,7 @@ impl ConfiguredModelSpeedMode {
 }
 
 impl CompletionFinishReason {
+    /// Normalizes a raw provider finish-reason string into a `CompletionFinishReason`.
     pub fn from_provider(value: Option<impl AsRef<str>>) -> Option<Self> {
         let value = value?;
         let raw = value.as_ref().trim();
@@ -1364,11 +1420,16 @@ pub struct CompletionUsage {
     pub attributed_usage: Vec<AttributedCompletionUsage>,
 }
 
+/// Per-attempt cost breakdown retained when multiple physical requests are
+/// aggregated into a single `CompletionUsage`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct CompletionAttemptCost {
+    /// Provider-reported USD cost for this attempt.
     pub recorded_cost_usd: f64,
+    /// Locally estimated USD cost for this attempt.
     pub estimated_cost_usd: f64,
+    /// Number of unpriced requests represented by this attempt.
     pub unpriced_requests: u64,
 }
 
@@ -1377,6 +1438,8 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl CompletionUsage {
+    /// Returns the token usage snapshot for the final physical request,
+    /// falling back to the aggregate counts when `request_usage` is absent.
     pub fn request_usage_snapshot(&self) -> agena_domain::PromptTokenUsageSnapshot {
         self.request_usage
             .clone()
@@ -1389,6 +1452,8 @@ impl CompletionUsage {
             })
     }
 
+    /// Returns the total tokens for this completion excluding nested
+    /// `attributed_usage` entries.
     pub fn own_total_tokens(&self) -> u64 {
         self.input_tokens
             .saturating_add(self.output_tokens)
@@ -1398,6 +1463,8 @@ impl CompletionUsage {
             .saturating_add(self.other_tokens)
     }
 
+    /// Returns total tokens across this completion and all nested
+    /// `attributed_usage` entries.
     pub fn total_tokens(&self) -> u64 {
         self.attributed_usage
             .iter()
@@ -1406,12 +1473,16 @@ impl CompletionUsage {
             })
     }
 
+    /// Returns total prompt/cache-eligible input tokens (`input + cache_write + cache_read`)
+    /// for this completion alone.
     pub fn own_cache_input_tokens(&self) -> u64 {
         self.input_tokens
             .saturating_add(self.cache_write_tokens)
             .saturating_add(self.cache_read_tokens)
     }
 
+    /// Returns total prompt/cache-eligible input tokens across this completion
+    /// and all nested `attributed_usage` entries.
     pub fn cache_input_tokens(&self) -> u64 {
         self.attributed_usage
             .iter()
@@ -1420,6 +1491,8 @@ impl CompletionUsage {
             })
     }
 
+    /// Returns `true` if any own token, request, cost, billable item, or
+    /// performance observation is non-empty.
     pub fn has_own_usage(&self) -> bool {
         self.requests > 0
             || self.own_total_tokens() > 0
@@ -1511,6 +1584,8 @@ impl CompletionUsage {
         self.request_performance = self.request_performance.or(additional.request_performance);
     }
 
+    /// Snapshots the current unattributed cost into `attempt_costs` before
+    /// merging additional physical attempts.
     pub fn capture_attempt_cost(&mut self) {
         if self.attempt_costs.is_empty() && self.has_own_usage() {
             self.attempt_costs.push(self.unattributed_attempt_cost());
@@ -1533,6 +1608,7 @@ impl CompletionUsage {
         attempt
     }
 
+    /// Accumulates `additional` own usage and nested `attributed_usage` into `self`.
     pub fn add_assign(&mut self, additional: &Self) {
         self.add_own_assign(additional);
         self.attributed_usage
@@ -1550,6 +1626,8 @@ impl CompletionUsage {
         total
     }
 
+    /// Computes the incremental usage delta from `earlier` to `self`,
+    /// saturating counters at zero and deduplicating performance samples.
     pub fn saturating_sub(&self, earlier: &Self) -> Self {
         // Observations are normally appended to a running aggregate. Match
         // individual occurrences as well, so identical-duration requests
@@ -1791,16 +1869,19 @@ pub enum ProviderNativeToolOutputBlock {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CompletionStreamEvent {
+    /// Incremental assistant text chunk.
     TextDelta {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
         delta: String,
     },
+    /// Incremental assistant reasoning/thinking chunk.
     ThinkingDelta {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
         delta: String,
     },
+    /// Incremental JSON arguments delta for a streamed tool call.
     ToolCallDelta {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
@@ -1812,6 +1893,7 @@ pub enum CompletionStreamEvent {
         #[serde(default)]
         arguments_delta: String,
     },
+    /// Complete or partial argument snapshot for a streamed tool call.
     ToolCallSnapshot {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
@@ -1826,6 +1908,7 @@ pub enum CompletionStreamEvent {
         #[serde(default, skip_serializing_if = "is_false")]
         authoritative: bool,
     },
+    /// Notification that a provider-native hosted or harness tool call began.
     ProviderNativeToolCallStarted {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
@@ -1838,6 +1921,7 @@ pub enum CompletionStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         raw: Option<serde_json::Value>,
     },
+    /// Terminal result of a provider-native hosted or harness tool call.
     ProviderNativeToolCallCompleted {
         provider_id: ProviderId,
         model: agena_domain::ModelId,
@@ -1861,6 +1945,7 @@ pub enum CompletionStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         raw: Option<serde_json::Value>,
     },
+    /// Terminal completion metadata emitted when the provider stream finishes.
     Completed {
         provider_id: ProviderId,
         model: agena_domain::ModelId,

@@ -1,3 +1,4 @@
+/// Recomputes draft overrides, sections, diagnostics, and status for a plugin.
 pub fn recompute_plugin_config_state(plugin: &mut PluginWorkbenchPlugin) {
     plugin.draft_override = derive_override_value(&plugin.default_config, &plugin.draft_config);
     plugin.dirty = normalize_override_value(plugin.draft_override.clone())
@@ -24,6 +25,7 @@ pub(crate) fn plugin_config_error_count(plugin: &PluginWorkbenchPlugin) -> usize
         .count()
 }
 
+/// Returns a blocking reason if validation errors prevent saving the plugin's config.
 pub fn plugin_save_block_reason(plugin: &PluginWorkbenchPlugin) -> Option<String> {
     let errors = plugin_config_error_count(plugin);
     (errors > 0).then(|| {
@@ -103,6 +105,7 @@ pub(crate) fn normalize_override_value(value: JsonValue) -> JsonValue {
     }
 }
 
+/// Returns the normalized override JSON value ready to be persisted.
 pub fn persisted_plugin_config_value(plugin: &PluginWorkbenchPlugin) -> JsonValue {
     normalize_override_value(plugin.draft_override.clone())
 }
@@ -142,6 +145,7 @@ pub(crate) fn derive_override_option(
     }
 }
 
+/// Returns the primary path followed by any additional paths associated with `row`.
 pub fn row_paths(row: &ConfigRowView) -> Vec<&ConfigPath> {
     std::iter::once(&row.primary_path)
         .chain(row.additional_paths.iter())
@@ -213,6 +217,7 @@ pub(crate) fn section_row_count(section: &ConfigSectionView, view: PluginConfigV
     }
 }
 
+/// Returns the visible `ConfigRowView` at `index` in `section` for the active view filter.
 pub fn section_row_at(
     section: &ConfigSectionView,
     view: PluginConfigView,
@@ -236,6 +241,7 @@ pub fn section_row_at(
     None
 }
 
+/// Finds the `(section_index, row_index)` matching `path` under the active config view.
 pub fn find_row_position(
     plugin: &PluginWorkbenchPlugin,
     view: PluginConfigView,
@@ -266,6 +272,7 @@ pub fn find_row_position(
     None
 }
 
+/// Finds the closest visible `(section_index, row_index)` matching or containing `target_path`.
 pub fn find_best_section_row_for_path(
     plugin: &PluginWorkbenchPlugin,
     view: PluginConfigView,
@@ -297,6 +304,7 @@ pub fn find_best_section_row_for_path(
     best.map(|(section_index, row_index, _, row)| (section_index, row_index, row))
 }
 
+/// Finds the closest visible row index inside a drilldown overlay for `target_path`.
 pub fn find_best_drilldown_row_for_path(
     overlay: &PluginConfigDrilldownOverlay,
     view: PluginConfigView,
@@ -334,6 +342,7 @@ pub(crate) fn row_best_path_prefix_len(
         .max()
 }
 
+/// Moves the selected config section by `delta` and resets row selection.
 pub fn move_selected_config_section(dialog: &mut PluginWorkbenchOverlay, delta: isize) {
     let item_count = dialog
         .selected_plugin()
@@ -344,6 +353,7 @@ pub fn move_selected_config_section(dialog: &mut PluginWorkbenchOverlay, delta: 
     dialog.clamp_selection();
 }
 
+/// Moves selection in the bottom diff or diagnostics panel by `delta`.
 pub fn move_selected_bottom_panel_row(dialog: &mut PluginWorkbenchOverlay, delta: isize) {
     let item_count = if dialog.show_diff {
         dialog
@@ -365,6 +375,7 @@ pub fn move_selected_bottom_panel_row(dialog: &mut PluginWorkbenchOverlay, delta
     dialog.clamp_selection();
 }
 
+/// Navigates the workbench overlay to the plugin and row matching `path`.
 pub fn select_config_path(
     dialog: &mut PluginWorkbenchOverlay,
     plugin_id: &str,
@@ -388,6 +399,7 @@ pub(crate) fn row_visible(_row: &ConfigRowView, _view: PluginConfigView) -> bool
     true
 }
 
+/// Returns `true` if the object property at `path` is permitted to be renamed.
 pub fn row_rename_action_allowed(plugin: &PluginWorkbenchPlugin, path: &[PathSegment]) -> bool {
     let Some((parent_path, key)) = path_key_info(path) else {
         return false;
@@ -421,6 +433,7 @@ pub(crate) fn array_item_primary_action(
     }
 }
 
+/// Determines the primary Enter-key action for a config row given its editor and cell.
 pub fn config_row_primary_action(
     plugin: &PluginWorkbenchPlugin,
     editor: &ConfigRowEditor,
@@ -568,6 +581,7 @@ pub(crate) fn row_cells(row: &ConfigRowView, layout: ConfigGroupLayout) -> Vec<C
     }
 }
 
+/// Normalizes a preferred `ConfigRowCell` to a valid focusable cell for `row`.
 pub fn normalize_config_row_cell(
     row: &ConfigRowView,
     layout: ConfigGroupLayout,
@@ -582,6 +596,7 @@ pub fn normalize_config_row_cell(
         .unwrap_or(ConfigRowCell::Value)
 }
 
+/// Moves horizontal cell focus within `row` by `delta` under the active group layout.
 pub fn move_config_row_cell(
     row: &ConfigRowView,
     layout: ConfigGroupLayout,
@@ -658,6 +673,7 @@ pub(crate) fn section_selected_row_cell(
     normalize_config_row_cell(row, layout, preferred)
 }
 
+/// Returns the normalized active cell for the currently selected drilldown row.
 pub fn drilldown_selected_row_cell(
     overlay: &PluginConfigDrilldownOverlay,
     view: PluginConfigView,
@@ -698,6 +714,7 @@ pub struct SelectedConfigRowContext {
     pub group_paths: Vec<ConfigPath>,
 }
 
+/// Resolves the active `SelectedConfigRowContext` from either the drilldown stack or main section.
 pub fn selected_config_row_context(
     dialog: &PluginWorkbenchOverlay,
 ) -> Option<SelectedConfigRowContext> {
@@ -742,6 +759,7 @@ pub(crate) fn group_row_paths(group: &ConfigGroupView) -> Vec<ConfigPath> {
     paths
 }
 
+/// Returns the `ConfigGroupView` containing the visible row at `index` in `section`.
 pub fn section_group_for_row(
     section: &ConfigSectionView,
     view: PluginConfigView,
@@ -765,6 +783,7 @@ pub fn section_group_for_row(
     None
 }
 
+/// Returns the `ConfigGroupView` containing the visible row at `index` in a drilldown overlay.
 pub fn drilldown_group_for_row(
     overlay: &PluginConfigDrilldownOverlay,
     view: PluginConfigView,
@@ -793,6 +812,7 @@ pub(crate) fn drilldown_group_for_row_in_groups(
     None
 }
 
+/// Builds nested `ConfigGroupView` sections for drilling into an object or array at `path`.
 pub fn build_drilldown_groups(
     plugin: &PluginWorkbenchPlugin,
     path: &ConfigPath,
@@ -825,6 +845,7 @@ pub fn build_drilldown_groups(
     }
 }
 
+/// Returns the number of visible rows in a drilldown overlay under `view`.
 pub fn drilldown_row_count(
     overlay: &PluginConfigDrilldownOverlay,
     view: PluginConfigView,
@@ -842,6 +863,7 @@ pub fn drilldown_row_count(
         .sum()
 }
 
+/// Returns the visible `ConfigRowView` at `index` in a drilldown overlay.
 pub fn drilldown_row_at(
     overlay: &PluginConfigDrilldownOverlay,
     view: PluginConfigView,
@@ -910,6 +932,7 @@ pub(crate) fn rebuild_drilldown_overlay(
     })
 }
 
+/// Rebuilds an existing drilldown overlay stack after the plugin's config state changes.
 pub fn rebuild_drilldown_stack(
     dialog: &PluginWorkbenchOverlay,
     previous_stack: &[PluginConfigDrilldownOverlay],

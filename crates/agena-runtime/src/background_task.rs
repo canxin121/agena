@@ -14,6 +14,7 @@ pub enum RuntimeBackgroundTaskKind {
 }
 
 impl RuntimeBackgroundTaskKind {
+    /// Returns the default human-readable title for this background task kind.
     pub fn title(self) -> &'static str {
         match self {
             Self::ModelCatalogRefresh => "Refresh model catalog",
@@ -64,6 +65,7 @@ pub struct RuntimeBackgroundTask {
 }
 
 impl RuntimeBackgroundTask {
+    /// Returns `true` while this background task is in the `Running` state.
     pub fn is_running(&self) -> bool {
         self.status == RuntimeBackgroundTaskStatus::Running
     }
@@ -84,12 +86,14 @@ pub enum RuntimeBackgroundTaskOutcome {
 }
 
 impl RuntimeBackgroundTaskOutcome {
+    /// Constructs a `Succeeded` outcome carrying a completion summary message.
     pub fn succeeded(message: impl Into<String>) -> Self {
         Self::Succeeded {
             message: Some(message.into()),
         }
     }
 
+    /// Constructs a `Cancelled` outcome carrying a cancellation summary message.
     pub fn cancelled(message: impl Into<String>) -> Self {
         Self::Cancelled {
             message: Some(message.into()),

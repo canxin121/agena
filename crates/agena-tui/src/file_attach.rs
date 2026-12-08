@@ -78,9 +78,11 @@ impl SearchPickerCustomValue<FileAttachMeta> for FileAttachCustomValue {
     }
 }
 
+/// Search picker overlay specialized for attaching files or custom paths.
 pub type FileAttachPresentation =
     SearchPicker<FileAttachItem, FileAttachCustomValue, FileAttachMeta, Editor>;
 
+/// Constructs a configured `FileAttachPresentation` picker.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -115,6 +117,7 @@ pub enum FileAttachEffect {
     SelectCustom { raw: String },
 }
 
+/// Handles a key event on the file attachment picker and returns the resulting effect.
 pub fn handle_key(state: &mut FileAttachPresentation, key: KeyEvent) -> FileAttachEffect {
     if resolve(KeyContext::FileAttach, key) == Some(KeyAction::Accept) {
         return selection_effect(state);

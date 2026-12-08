@@ -83,6 +83,7 @@ pub struct ApplicationService {
 }
 
 impl ApplicationService {
+    /// Returns the underlying `SessionKernel` capability handle.
     pub fn session_kernel(&self) -> &agena_storage::kernel::SessionKernel {
         &self.session_kernel
     }
@@ -113,6 +114,7 @@ struct PermissionRuleCursor {
 }
 
 impl ApplicationService {
+    /// Constructs a new `ApplicationService` wired to storage, runtime, and config.
     pub fn new(
         workspace_root: impl Into<String>,
         memory_repository: Arc<dyn agena_storage::MemoryRepository>,
@@ -145,10 +147,12 @@ impl ApplicationService {
         self
     }
 
+    /// Returns `true` when this service instance is restricted to ACP scope.
     pub fn is_acp_scope(&self) -> bool {
         self.acp_scope
     }
 
+    /// Attaches the session-command dispatcher used for command-backed operations.
     pub fn with_session_commands(
         mut self,
         commands: Option<Arc<dyn agena_runtime::SessionExecutionCommandService>>,

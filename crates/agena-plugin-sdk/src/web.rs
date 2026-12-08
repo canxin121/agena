@@ -12,11 +12,15 @@ use crate::{CommandDefinition, CommandTarget};
 /// Version of the browser module and SDK contract implemented by this host.
 pub const PLUGIN_WEB_API_VERSION: u32 = 1;
 
+/// Manifest declaration for native browser pages and static assets served by a plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginWebContributions {
+    /// Web module/SDK contract version; must equal [`PLUGIN_WEB_API_VERSION`].
     pub api_version: u32,
+    /// Static asset bundle root inside the host-configured package directory.
     pub assets: PluginWebAssets,
+    /// One to 32 native browser pages contributed by this plugin.
     pub pages: Vec<PluginWebPage>,
 }
 
@@ -30,6 +34,7 @@ impl Default for PluginWebContributions {
     }
 }
 
+/// Static asset location for a plugin's web contributions.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginWebAssets {
@@ -37,18 +42,23 @@ pub struct PluginWebAssets {
     pub root: String,
 }
 
+/// Declaration of one native browser page contributed by a plugin.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginWebPage {
     /// Stable URL segment unique within this plugin.
     pub id: String,
+    /// Human-readable page title (1–200 characters).
     pub title: String,
     /// ES module path relative to the declared assets root.
     pub entry: String,
+    /// Optional CSS stylesheet paths relative to `assets.root`.
     #[serde(default)]
     pub styles: Vec<String>,
+    /// Where the host UI mounts this page.
     #[serde(default)]
     pub placement: PluginWebPlacement,
+    /// Context scope required to open this page.
     #[serde(default)]
     pub scope: PluginWebScope,
     /// Method commands this page may invoke through the host SDK.
@@ -59,13 +69,16 @@ pub struct PluginWebPage {
     pub settings: bool,
 }
 
+/// Host UI slot where a [`PluginWebPage`] is mounted.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginWebPlacement {
+    /// Mounted as a workspace-level view in the host web application.
     #[default]
     Workspace,
 }
 
+/// Context scope binding for a [`PluginWebPage`].
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginWebScope {

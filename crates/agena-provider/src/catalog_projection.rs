@@ -100,6 +100,7 @@ pub fn catalog_definition_from_model(model: &Model) -> CatalogModelDefinition {
     definition
 }
 
+/// Builds a `ModelCapabilityPatch` encoding all explicitly supported and unsupported capabilities.
 pub fn capability_patch_from_model(capabilities: &ModelCapabilities) -> ModelCapabilityPatch {
     let mut supported_inputs = Vec::new();
     let mut unsupported_inputs = Vec::new();

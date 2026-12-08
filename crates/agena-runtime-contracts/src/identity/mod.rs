@@ -9,6 +9,7 @@ use agena_prompt_layers::{
     ResolvedFragment,
 };
 
+/// Canonical agent identifier for the built-in Agena assistant.
 pub const AGENA_AGENT_ID: &str = "agena";
 
 /// Detailed Git reference available to callers that need it.
@@ -71,10 +72,15 @@ const BUILTIN_PROMPTS: &[PromptSpec] = &[
     },
 ];
 
+/// Prompt fragment ID for the reusable investigation and evidence profile.
 pub const INVESTIGATION_PROMPT_ID: &str = "agena.profile.investigation";
+/// Prompt fragment ID for the reusable implementation and verification profile.
 pub const IMPLEMENTATION_PROMPT_ID: &str = "agena.profile.implementation";
+/// Prompt fragment ID for the reusable read-only work profile.
 pub const READ_ONLY_PROMPT_ID: &str = "agena.profile.read-only";
+/// Prompt fragment ID for the reusable planning and acceptance-criteria profile.
 pub const PLANNING_PROMPT_ID: &str = "agena.profile.planning";
+/// Prompt fragment ID for the reusable verification and evidence profile.
 pub const VERIFICATION_PROMPT_ID: &str = "agena.profile.verification";
 
 const REUSABLE_PROMPTS: &[(&str, &str, &str)] = &[
@@ -109,6 +115,7 @@ fn fragment_id(id: &str) -> FragmentId {
     FragmentId::parse(id).expect("valid built-in prompt ID")
 }
 
+/// Resolve a built-in prompt ID or legacy alias to its canonical fragment ID.
 pub fn canonical_builtin_prompt_id(id: &FragmentId) -> Option<&'static str> {
     BUILTIN_PROMPTS
         .iter()
@@ -116,10 +123,12 @@ pub fn canonical_builtin_prompt_id(id: &FragmentId) -> Option<&'static str> {
         .map(|spec| spec.id)
 }
 
+/// Return `true` when `id` matches any built-in prompt ID or alias.
 pub fn is_builtin_prompt(id: &FragmentId) -> bool {
     canonical_builtin_prompt_id(id).is_some()
 }
 
+/// Return the catalog of all built-in system prompt definitions.
 pub fn builtin_prompt_catalog() -> Vec<BuiltinPrompt> {
     BUILTIN_PROMPTS
         .iter()
@@ -148,6 +157,7 @@ pub fn builtin_prompt_catalog() -> Vec<BuiltinPrompt> {
         .collect()
 }
 
+/// Iterate over reusable profile prompt fragments bundled with Agena.
 pub fn reusable_prompt_fragments() -> impl Iterator<Item = PromptFragment> {
     REUSABLE_PROMPTS
         .iter()
@@ -157,6 +167,7 @@ pub fn reusable_prompt_fragments() -> impl Iterator<Item = PromptFragment> {
         })
 }
 
+/// Iterate over reusable profile prompts formatted as `BuiltinPrompt` catalog entries.
 pub fn reusable_prompt_catalog() -> impl Iterator<Item = BuiltinPrompt> {
     reusable_prompt_fragments().map(|fragment| BuiltinPrompt {
         id: fragment.id,
@@ -257,10 +268,12 @@ pub fn system_prompt() -> String {
     system_prompt_with_sections(&[])
 }
 
+/// Build the root user-facing system prompt with optional extra tool-protocol sections.
 pub fn system_prompt_with_sections(sections: &[String]) -> String {
     system_prompt_for_session(SessionRelationKind::Root, true, sections)
 }
 
+/// Assemble the full system prompt for a session with the given relation, tool flag, and extra sections.
 pub fn system_prompt_for_session(
     relation: SessionRelationKind,
     tools_enabled: bool,

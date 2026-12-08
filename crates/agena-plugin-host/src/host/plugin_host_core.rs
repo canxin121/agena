@@ -156,6 +156,8 @@ impl PluginHost {
         .await
     }
 
+    /// Creates an empty `PluginHost` with no loaded plugins, default timeouts,
+    /// and a `NoopHostClient`.
     pub fn new_empty() -> Arc<Self> {
         let tool_registry = Arc::new(RwLock::new(PluginToolRegistry::new()));
         let statuses = Arc::new(crate::status::StatusRegistry::new());
@@ -203,14 +205,17 @@ impl PluginHost {
         })
     }
 
+    /// Returns `true` when no plugins are loaded in this host.
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }
 
+    /// Returns `true` if at least one loaded plugin subscribes to `hook`.
     pub fn has_subscription(&self, hook: HookSubscription) -> bool {
         self.plugins.iter().any(|plugin| plugin.subscribes(hook))
     }
 
+    /// Returns the slice of all currently loaded plugins in activation order.
     pub fn plugins(&self) -> &[Arc<LoadedPlugin>] {
         &self.plugins
     }
@@ -293,6 +298,7 @@ impl PluginHost {
         Ok(value)
     }
 
+    /// Returns `(total_plugins, counts_by_transport_kind)` for all loaded plugins.
     pub fn plugin_summary(&self) -> (usize, BTreeMap<&'static str, usize>) {
         let mut by_kind: BTreeMap<&'static str, usize> = BTreeMap::new();
         for p in &self.plugins {
@@ -301,6 +307,7 @@ impl PluginHost {
         (self.plugins.len(), by_kind)
     }
 
+    /// Looks up a registered tool by its exact canonical name (`<ns>.<plugin>.<tool>`).
     pub fn lookup_tool(&self, canonical_name: &str) -> Option<RegisteredTool> {
         let scope = host_api::current_host_callback_context()
             .and_then(|context| context.session_id)
@@ -318,6 +325,8 @@ impl PluginHost {
         self.lookup_tool_for_name_scope(name, scope.as_ref())
     }
 
+    /// Looks up a tool by canonical name or unambiguous compact alias within
+    /// the specified `scope`.
     pub fn lookup_tool_for_name_scope(
         &self,
         name: &str,
@@ -338,6 +347,8 @@ impl PluginHost {
         )
     }
 
+    /// Looks up a tool by exact `canonical_name` within `scope`, falling back
+    /// to the global tool registry when no scoped override matches.
     pub fn lookup_tool_for_scope(
         &self,
         canonical_name: &str,
@@ -373,6 +384,7 @@ impl PluginHost {
             .cloned()
     }
 
+    /// Returns all globally registered plugin tools.
     pub fn registered_tools(&self) -> Vec<RegisteredTool> {
         let scope = host_api::current_host_callback_context()
             .and_then(|context| context.session_id)
@@ -380,6 +392,8 @@ impl PluginHost {
         self.registered_tools_for_scope(scope.as_ref())
     }
 
+    /// Returns all plugin tools visible in `scope`, merging scoped overrides
+    /// over the global tool registry.
     pub fn registered_tools_for_scope(
         &self,
         scope: Option<&PluginScopeKey>,
@@ -394,6 +408,7 @@ impl PluginHost {
         tools.into_values().collect()
     }
 
+    /// Captures a consistent snapshot of the tool registry and its generation.
     pub fn tool_registry_snapshot(&self) -> crate::registry::ToolRegistrySnapshot {
         let scope = host_api::current_host_callback_context()
             .and_then(|context| context.session_id)
@@ -404,19 +419,23 @@ impl PluginHost {
         }
     }
 
+    /// Returns the current monotonic generation counter of the tool registry.
     pub fn tool_registry_generation(&self) -> u64 {
         plugin_tool_registry_read(&self.tool_registry, "read tool registry generation").generation()
     }
 
+    /// Returns the shared `StatusRegistry` tracking runtime plugin health.
     pub fn status_registry(&self) -> Arc<crate::status::StatusRegistry> {
         Arc::clone(&self.statuses)
     }
 
+    /// Returns the current `PluginStatus` for `plugin_id` (canonical string), if known.
     pub fn plugin_status(&self, plugin_id: &str) -> Option<crate::status::PluginStatus> {
         let plugin_key = parse_plugin_key_for_lookup(plugin_id, "read plugin status")?;
         self.statuses.get(&plugin_key)
     }
 
+    /// Returns the current `PluginStatus` for `plugin_key`, if known.
     pub fn plugin_status_by_key(
         &self,
         plugin_id: &PluginKey,
@@ -424,14 +443,17 @@ impl PluginHost {
         self.statuses.get(plugin_id)
     }
 
+    /// Returns runtime status snapshots for all configured and loaded plugins.
     pub fn plugin_statuses(&self) -> Vec<crate::status::PluginStatus> {
         self.statuses.list()
     }
 
+    /// Returns the shared `PluginLogStore` recording plugin and host diagnostics.
     pub fn log_store(&self) -> Arc<PluginLogStore> {
         Arc::clone(&self.logs)
     }
 
+    /// Returns tool-registry change events recorded since `since_generation`.
     pub fn tool_registry_events_since(
         &self,
         after_generation: Option<u64>,
@@ -441,6 +463,7 @@ impl PluginHost {
             .tool_registry_events_since(after_generation, limit)
     }
 
+    /// Appends a structured diagnostic log entry attributed to `plugin_id`.
     pub fn append_plugin_log(
         &self,
         plugin_id: impl Into<String>,
@@ -457,6 +480,8 @@ impl PluginHost {
         )
     }
 
+    /// Queries recent plugin log entries, optionally filtered by `plugin_id`
+    /// and bounded by `limit`.
     pub fn plugin_logs(
         &self,
         plugin_id: &str,
@@ -469,6 +494,9 @@ impl PluginHost {
         self.logs.list(&plugin_key, after_seq, limit)
     }
 
+    /// Builds a complete `PluginArchitectureCatalog` describing active
+    /// profiles, reload decisions, plugins, dependencies, effects, pipelines,
+    /// and scoped registrations.
     pub fn architecture_catalog(&self) -> PluginArchitectureCatalog {
         let mut plugins = Vec::new();
         let mut dependencies = Vec::new();
@@ -693,6 +721,9 @@ impl PluginHost {
         }
     }
 
+    /// Builds a detailed `PluginInspect` snapshot for a single plugin by
+    /// canonical `plugin_id`, or `None` if the plugin is neither configured
+    /// nor loaded.
     pub fn plugin_inspect(&self, plugin_id: &str) -> Option<PluginInspect> {
         let status = self.plugin_status(plugin_id)?;
         let plugin_key = parse_plugin_key_for_lookup(plugin_id, "inspect plugin")?;
@@ -941,6 +972,8 @@ impl PluginHost {
         ))
     }
 
+    /// Registers an around-middleware handler on the command dispatch pipeline,
+    /// owned by `plugin_id`'s active effect scope.
     pub fn register_command_middleware<F, Fut>(
         &self,
         owner_plugin_id: &str,
@@ -971,6 +1004,8 @@ impl PluginHost {
             .map_err(|error| PluginError::internal_error(&error))
     }
 
+    /// Invokes a plugin-declared slash command through the command middleware
+    /// pipeline and delivers `command/invoke` to the owning plugin transport.
     pub async fn invoke_plugin_command_async(
         &self,
         plugin_id: &str,
@@ -1220,6 +1255,8 @@ impl PluginHost {
         })
     }
 
+    /// Dispatches `shell.env` hooks in activation order, accumulating
+    /// environment variable patches for shell execution.
     pub async fn dispatch_shell_env(
         &self,
         input: ShellEnvInput,
@@ -1265,6 +1302,8 @@ impl PluginHost {
 
     // -------------- async-only helpers for chat / permission etc. --------------
 
+    /// Dispatches `chat.message` hooks in activation order, allowing plugins
+    /// to inspect or transform chat message content and metadata.
     pub async fn dispatch_chat_message(
         &self,
         input: ChatMessageInput,
@@ -1294,6 +1333,7 @@ impl PluginHost {
         result.map_err(transport_to_plugin_error)
     }
 
+    /// Dispatches `chat.params` hooks to transform model request parameters.
     pub async fn dispatch_chat_params(
         &self,
         input: ChatParamsInput,
@@ -1301,6 +1341,7 @@ impl PluginHost {
         self.dispatch_chat_params_cancellable(input, None).await
     }
 
+    /// Dispatches `chat.params` hooks with cooperative `cancellation`.
     pub async fn dispatch_chat_params_cancellable(
         &self,
         input: ChatParamsInput,
@@ -1330,6 +1371,7 @@ impl PluginHost {
         result.map_err(transport_to_plugin_error)
     }
 
+    /// Dispatches `chat.headers` hooks to transform outbound provider HTTP headers.
     pub async fn dispatch_chat_headers(
         &self,
         input: ChatHeadersInput,
@@ -1337,6 +1379,7 @@ impl PluginHost {
         self.dispatch_chat_headers_cancellable(input, None).await
     }
 
+    /// Dispatches `chat.headers` hooks with cooperative `cancellation`.
     pub async fn dispatch_chat_headers_cancellable(
         &self,
         input: ChatHeadersInput,
@@ -1378,6 +1421,8 @@ impl PluginHost {
         result.map_err(transport_to_plugin_error)
     }
 
+    /// Dispatches `chat.system.transform` hooks to inspect or augment the
+    /// system prompt segments before model execution.
     pub async fn dispatch_chat_system_transform(
         &self,
         input: ChatSystemTransformInput,
@@ -1423,6 +1468,7 @@ impl PluginHost {
         result.map_err(transport_to_plugin_error)
     }
 
+    /// Broadcasts a `notification` event to all subscribed plugins.
     pub async fn broadcast_notification(&self, input: NotificationInput) {
         let timeout = Duration::from_secs(5);
         let mut notifications = Vec::new();
@@ -1484,6 +1530,9 @@ impl PluginHost {
         futures_util::future::join_all(notifications).await;
     }
 
+    /// Dispatches `command.before` hooks before executing a slash command,
+    /// allowing plugins to rewrite arguments, short-circuit with a response,
+    /// or abort execution.
     pub async fn dispatch_command_before(
         &self,
         input: CommandBeforeInput,
@@ -1572,6 +1621,8 @@ impl PluginHost {
         Ok(CommandBeforeOutcome::Continue(current))
     }
 
+    /// Dispatches `provider.list` hooks so plugins can filter or augment the
+    /// discovered provider catalog.
     pub async fn dispatch_provider_list(
         &self,
         input: ProviderListInput,
@@ -1623,6 +1674,8 @@ impl PluginHost {
         Ok(ProviderListPatch { add, remove })
     }
 
+    /// Dispatches `config` hooks so plugins can inspect or patch runtime
+    /// configuration payloads.
     pub async fn dispatch_config(&self, input: ConfigInput) -> Result<ConfigInput, PluginError> {
         let timeout = self.timeouts.fast_or(Duration::from_secs(2));
         let mut runs = Vec::new();
@@ -1647,6 +1700,7 @@ impl PluginHost {
 
     // ── run lifecycle ──────────────────────────────────────────────────────
 
+    /// Broadcasts `run.pre` to all subscribed plugins before an agent run starts.
     pub async fn broadcast_pre_run(&self, input: PreRunInput) {
         self.broadcast_lifecycle(
             method::HOOK_PRE_RUN,
@@ -1657,6 +1711,7 @@ impl PluginHost {
         .await;
     }
 
+    /// Broadcasts `run.post` to all subscribed plugins after an agent run finishes.
     pub async fn broadcast_post_run(&self, input: PostRunInput) {
         self.broadcast_lifecycle(
             method::HOOK_POST_RUN,
@@ -1733,6 +1788,8 @@ impl PluginHost {
 
     // ── session.start ──────────────────────────────────────────────────────
 
+    /// Dispatches `session.start` hooks when a session starts or resumes,
+    /// returning accumulated session-start patches.
     pub async fn dispatch_session_start(
         &self,
         input: SessionStartInput,
@@ -1805,6 +1862,7 @@ impl PluginHost {
 
     // ── session.end ────────────────────────────────────────────────────────
 
+    /// Broadcasts `session.end` to all subscribed plugins when a session closes.
     pub async fn broadcast_session_end(&self, input: SessionEndInput) {
         let timeout = Duration::from_secs(5);
         let mut notifications = Vec::new();
@@ -1873,6 +1931,8 @@ impl PluginHost {
 
     // ── prompt.submit ─────────────────────────────────────────────────
 
+    /// Dispatches `user.prompt.submit` hooks before a user prompt enters the
+    /// model loop.
     pub async fn dispatch_user_prompt_submit(
         &self,
         input: UserPromptSubmitInput,
@@ -1881,6 +1941,8 @@ impl PluginHost {
             .await
     }
 
+    /// Dispatches `user.prompt.submit` hooks with cooperative `cancellation`,
+    /// allowing plugins to augment or block the submitted prompt.
     pub async fn dispatch_user_prompt_submit_cancellable(
         &self,
         input: UserPromptSubmitInput,
@@ -1960,6 +2022,7 @@ impl PluginHost {
 
     // ── tool.failure ───────────────────────────────────────────────
 
+    /// Broadcasts `tool.failure` to all subscribed plugins after a tool call fails.
     pub async fn broadcast_tool_failure(&self, input: ToolFailureInput) {
         let timeout = Duration::from_secs(5);
         let mut notifications = Vec::new();
@@ -2019,6 +2082,8 @@ impl PluginHost {
 
     // ── tool.definition ────────────────────────────────────────────────────
 
+    /// Dispatches `tool.definition` hooks for a single tool definition so
+    /// plugins can adjust its schema or presentation metadata.
     pub async fn dispatch_tool_definition(
         &self,
         input: ToolDefinitionInput,
@@ -2115,6 +2180,8 @@ impl PluginHost {
 
     // ── agent.stop ─────────────────────────────────────────────────────────
 
+    /// Dispatches `agent.stop` hooks to determine whether any plugin wants to
+    /// block stopping and inject a continuation prompt.
     pub async fn dispatch_agent_stop(
         &self,
         input: AgentStopInput,
@@ -2125,6 +2192,8 @@ impl PluginHost {
             .patch)
     }
 
+    /// Dispatches `agent.stop` hooks with cooperative `cancellation`,
+    /// returning the aggregated `AgentStopDispatch` outcome and per-plugin runs.
     pub async fn dispatch_agent_stop_cancellable(
         &self,
         input: AgentStopInput,
@@ -2317,6 +2386,8 @@ impl PluginHost {
 
     // ── shell.after ──────────────────────────────────────────────
 
+    /// Dispatches `command.after` hooks after a command completes, allowing
+    /// plugins to patch the command output.
     pub async fn dispatch_command_after(
         &self,
         input: CommandAfterInput,
@@ -2360,6 +2431,8 @@ impl PluginHost {
 
     // ── chat.messages ────────────────────────────────────────────
 
+    /// Dispatches `chat.messages.transform` hooks to inspect or transform the
+    /// outbound conversation message list.
     pub async fn dispatch_chat_messages_transform(
         &self,
         input: ChatMessagesTransformInput,
@@ -2556,10 +2629,12 @@ impl PluginHost {
         Arc::clone(&self._host_handle)
     }
 
+    /// Returns all active declarative UI display contributions published by plugins.
     pub fn display_contributions(&self) -> Vec<HostDisplayContribution> {
         self.surface_catalog().terminal.display
     }
 
+    /// Returns all theme palettes registered by loaded plugins.
     pub fn theme_palettes(&self) -> Vec<HostThemePalette> {
         self.surface_catalog().terminal.themes
     }
@@ -2571,6 +2646,7 @@ impl PluginHost {
         self._host_handle.host_notifications()
     }
 
+    /// Returns the merged global catalog of all plugin-declared slash commands.
     pub fn command_catalog(&self) -> Vec<CommandCatalogItem> {
         let mut commands = self
             .command_registry
@@ -2582,6 +2658,7 @@ impl PluginHost {
         commands
     }
 
+    /// Returns the slash-command catalog visible within `scope`.
     pub fn command_catalog_for_scope(&self, scope: &PluginScopeKey) -> Vec<CommandCatalogItem> {
         let mut commands = self
             .command_registry
@@ -2593,6 +2670,7 @@ impl PluginHost {
         commands
     }
 
+    /// Declares a hierarchical command registry scope under an optional `parent`.
     pub fn declare_command_scope(
         &self,
         scope: PluginScopeKey,
@@ -2615,10 +2693,13 @@ impl PluginHost {
         }
     }
 
+    /// Removes a previously declared command scope and its scoped overrides.
     pub fn remove_command_scope(&self, scope: &PluginScopeKey) -> Result<bool, String> {
         Ok(self.command_registry.clear_parent(scope).is_some())
     }
 
+    /// Builds the aggregated `PluginSurfaceCatalog` of web pages, terminal
+    /// panes, commands, display contributions, and themes across all plugins.
     pub fn surface_catalog(&self) -> PluginSurfaceCatalog {
         let mut display_by_key = BTreeMap::<(PluginKey, String), HostDisplayContribution>::new();
         // Theme IDs are scoped by plugin in the manifest. Keep the owner in
@@ -2684,6 +2765,8 @@ impl PluginHost {
         }
     }
 
+    /// Resolves a command definition by `plugin_id` and `command_id` from the
+    /// global command catalog.
     pub fn resolve_command(&self, plugin_id: &str, command_id: &str) -> Option<CommandDefinition> {
         let plugin_key = parse_plugin_key_for_lookup(plugin_id, "resolve plugin command")?;
         let name = command_registry_name(&plugin_key, command_id);
@@ -2692,6 +2775,7 @@ impl PluginHost {
             .map(|entry| entry.value.command)
     }
 
+    /// Resolves a command definition by `plugin_id` and `command_id` within `scope`.
     pub fn resolve_command_for_scope(
         &self,
         scope: &PluginScopeKey,
@@ -2708,6 +2792,7 @@ impl PluginHost {
             .map(|entry| entry.value.command))
     }
 
+    /// Resolves a plugin's local tool name to its `RegisteredTool` entry.
     pub fn resolve_registered_tool_for_plugin_tool(
         &self,
         plugin_id: &str,

@@ -1,47 +1,117 @@
 //! # agena-tui-components
 //!
-//! Reusable terminal UI components for Agena.
+//! Reusable, application-agnostic terminal UI widgets, layouts, state
+//! primitives, and themes for Agena.
 //!
-//! A ratatui widget/component library: dialogs, editors, panels, workbench
-//! layouts, lists, keymaps, scroll/search state, themes, and the shared
-//! surfaces used by the Agena TUI. Components are intentionally
-//! application-agnostic so they can be reused outside the TUI app crate.
+//! ## Architecture Position
+//!
+//! This crate forms the lowest-level UI foundation of the Agena TUI stack,
+//! depending only on `ratatui`, `crossterm`, and Unicode/wrapping utilities.
+//! Higher-level crates—[`agena_tui`](../agena_tui/index.html),
+//! [`agena_tui_transcript`](../agena_tui_transcript/index.html),
+//! [`agena_tui_session`](../agena_tui_session/index.html),
+//! [`agena_tui_plugin_workbench`](../agena_tui_plugin_workbench/index.html),
+//! and [`agena_tui_app`](../agena_tui_app/index.html)—compose these widgets,
+//! dialogs, editors, pickers, and color palettes without coupling UI building
+//! blocks to domain or client transport types in [`agena_client`](../agena_client/index.html).
+//!
+//! ## Module Index
+//!
+//! - **Dialogs & overlays**: `confirm_dialog`, `confirm_state`,
+//!   `decision_dialog`, `detail_dialog`, `editor_dialog`,
+//!   `editor_preview_dialog`, `help_dialog`, `input_dialog`, `input_state`,
+//!   `question_flow_dialog`, `stacked_dialog`, `text_dialog`.
+//! - **Editors & pickers**: `editor`, `editor_panel`, `editor_state`,
+//!   `search_picker`, `question_flow`.
+//! - **Workbenches & dashboards**: `dashboard`, `dashboard_selection`,
+//!   `list_workbench_state`, `workbench`, `workbench_frame`.
+//! - **Lists, selection & scrolling**: `panels`, `scroll_state`,
+//!   `sectioned_list`, `selectable_list`, `selection`.
+//! - **Layout, surfaces, input & theming**: `frame`, `keymap`, `layout`,
+//!   `pointer`, `shortcut_bar`, `surface`, `text`, `detail_text`, `theme`,
+//!   `titles`.
+//!
+//! ## Related Crates
+//!
+//! - [agena_docs](../agena_docs/index.html) — Workspace architecture and documentation index.
+//! - [agena_tui](../agena_tui/index.html) — Core terminal presentation primitives, terminal stack, and domain overlays.
+//! - [agena_tui_transcript](../agena_tui_transcript/index.html) — Transcript rendering, markdown/math layout, and navigation.
+//! - [agena_tui_session](../agena_tui_session/index.html) — Session hub, list, lineage, and search views.
+//! - [agena_tui_plugin_workbench](../agena_tui_plugin_workbench/index.html) — Plugin workbench presentation and config editing.
+//! - [agena_tui_app](../agena_tui_app/index.html) — Top-level TUI application shell and event loop.
+//! - [agena_client](../agena_client/index.html) — Runtime client transport and RPC bindings.
 
+/// Confirmation modal dialog layout and renderer.
 pub mod confirm_dialog;
+/// State container for confirmation dialogs.
 pub mod confirm_state;
+/// Multi-pane dashboard workbench layout and renderer.
 pub mod dashboard;
+/// Three-pane focus and selection state for dashboards.
 pub mod dashboard_selection;
+/// Decision modal dialog specification and renderer.
 pub mod decision_dialog;
+/// Key-value detail text modal dialog renderer.
 pub mod detail_dialog;
+/// Structured label-value detail text builders.
 pub mod detail_text;
+/// Single-line and multiline terminal text editor with atomic elements.
 pub mod editor;
+/// Modal editor and line-input dialog renderers.
 pub mod editor_dialog;
+/// Embedded bordered editor panel widget renderer.
 pub mod editor_panel;
+/// Editor dialog paired with a live preview or help pane.
 pub mod editor_preview_dialog;
+/// State and key driver for modal editor dialogs.
 pub mod editor_state;
+/// Framed surface container rendering helper.
 pub mod frame;
+/// Keyboard shortcut help modal dialog renderer.
 pub mod help_dialog;
+/// Single-line modal text input dialog renderer.
 pub mod input_dialog;
+/// State and key driver for single-line input dialogs.
 pub mod input_state;
+/// Generic list navigation and input dialog key classifiers.
 pub mod keymap;
+/// Responsive modal sizing, detail splitting, and text height calculations.
 pub mod layout;
+/// State wrapper pairing a selectable list with an optional editor.
 pub mod list_workbench_state;
+/// Reusable list panels, text panels, two-line items, and dividers.
 pub mod panels;
+/// Multi-question and review screen cursor state machine.
 pub mod question_flow;
+/// Modal dialog renderer for multi-question flows.
 pub mod question_flow_dialog;
+/// Vertical scroll offset state and navigation key handlers.
 pub mod scroll_state;
+/// Generic fuzzy/filtered search picker state and dialog renderer.
 pub mod search_picker;
+/// Two-level navigation-and-items sectioned list state.
 pub mod sectioned_list;
+/// Single-level selectable list state and navigation helpers.
 pub mod selectable_list;
+/// Selection cursor and bounded index arithmetic helpers.
 pub mod selection;
+/// Inline keyboard shortcut hint bar builder.
 pub mod shortcut_bar;
+/// Stacked vertical section modal dialog renderer.
 pub mod stacked_dialog;
+/// Header-body-footer and composer surface layouts and renderers.
 pub mod surface;
+/// Display-width measurement, truncation, wrapping, and terminal text sanitization.
 pub mod text;
+/// Scrollable styled line-text modal dialog renderer.
 pub mod text_dialog;
+/// Adaptive light/dark color palettes, styles, and color parsing.
 pub mod theme;
+/// Responsive title-with-summary formatting helpers.
 pub mod titles;
+/// List and sectioned workbench dialog specifications and renderers.
 pub mod workbench;
+/// Outer workbench frame chrome specification and renderer.
 pub mod workbench_frame;
 
 pub use confirm_dialog::{confirm_dialog_area, render_confirm_dialog};
@@ -150,6 +220,7 @@ pub use workbench_frame::{
     WorkbenchFrame, WorkbenchFrameSpec, render_workbench_frame, workbench_navigation_width,
 };
 
+/// Mouse hit-test target registration and pointer action dispatch.
 pub mod pointer;
 
 pub use shortcut_bar::render_shortcut_footer;

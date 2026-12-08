@@ -30,6 +30,8 @@ pub fn plugin_secret_full_key(plugin_id: &PluginKey, name: &str) -> String {
     )
 }
 
+/// Return `true` when `value` is the masked [`STORED_SENSITIVE_SENTINEL`]
+/// string (or a single-element array containing it).
 pub fn is_sentinel_value(value: &Value) -> bool {
     match value {
         Value::String(text) => text == STORED_SENSITIVE_SENTINEL,

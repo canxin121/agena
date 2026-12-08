@@ -41,15 +41,18 @@ fn normalize_non_empty(
 
 macro_rules! define_string_identifier {
     ($name:ident, $field:literal, $expect_message:literal) => {
+        /// Non-empty, trimmed string identifier validated at construction.
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
 
         impl $name {
+            /// Construct a validated identifier, panicking if `value` is empty or whitespace-only.
             pub fn new(value: impl Into<String>) -> Self {
                 Self::try_new(value).expect($expect_message)
             }
 
+            /// Trim and validate `value`, returning [`IdentifierError`] if empty.
             pub fn try_new(value: impl Into<String>) -> Result<Self, IdentifierError> {
                 Ok(Self(normalize_non_empty(value, $field)?))
             }
@@ -111,10 +114,12 @@ pub struct ModelRef {
 }
 
 impl ModelRef {
+    /// Construct a `provider/model` reference without an adapter, panicking on empty identifiers.
     pub fn new(provider_id: impl Into<String>, model_id: impl Into<String>) -> Self {
         Self::try_new(provider_id, model_id).expect("model reference must be valid")
     }
 
+    /// Fallibly construct a `provider/model` reference without an adapter.
     pub fn try_new(
         provider_id: impl Into<String>,
         model_id: impl Into<String>,
@@ -126,6 +131,7 @@ impl ModelRef {
         })
     }
 
+    /// Construct a `provider/adapter/model` reference, panicking on empty identifiers.
     pub fn new_with_adapter(
         provider_id: impl Into<String>,
         adapter_id: impl Into<String>,
@@ -135,6 +141,7 @@ impl ModelRef {
             .expect("model reference must be valid")
     }
 
+    /// Fallibly construct a `provider/adapter/model` reference.
     pub fn try_new_with_adapter(
         provider_id: impl Into<String>,
         adapter_id: impl Into<String>,

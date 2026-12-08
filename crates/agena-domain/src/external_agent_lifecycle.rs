@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ExternalAgent;
 
+/// Workspace-level lifecycle command targeting an external ACP agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalAgentWorkspaceAction {
@@ -55,6 +56,7 @@ pub enum ExternalAgentWorkspaceAction {
     },
 }
 
+/// Response returned by an [`ExternalAgentWorkspaceAction`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExternalAgentWorkspaceResult {
@@ -96,6 +98,7 @@ pub enum ExternalAgentWorkspaceResult {
     },
 }
 
+/// Paginated turn preview of an external agent's native conversation history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalAgentHistoryPreview {
     pub turns: Vec<ExternalAgentHistoryPreviewTurn>,
@@ -103,21 +106,27 @@ pub struct ExternalAgentHistoryPreview {
     pub omitted_content: bool,
 }
 
+/// Single user/reply exchange in an [`ExternalAgentHistoryPreview`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExternalAgentHistoryPreviewTurn {
     pub user: String,
     pub reply: String,
 }
 
+/// Archive filter for listing indexed external agent sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentArchiveFilter {
+    /// Return only active, unarchived sessions.
     #[default]
     Unarchived,
+    /// Return only archived sessions.
     Archived,
+    /// Return both archived and unarchived sessions.
     All,
 }
 
+/// Capabilities supported by an external agent's workspace session index.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ExternalAgentIndexCapabilities {
     pub index: bool,
@@ -132,6 +141,7 @@ pub struct ExternalAgentIndexCapabilities {
     pub fork: bool,
 }
 
+/// Summary metadata for a native external agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentSessionInfo {
     pub native_id: String,
@@ -142,6 +152,7 @@ pub struct ExternalAgentSessionInfo {
     pub additional_directories: Vec<PathBuf>,
 }
 
+/// Indexed external agent session enriched with Agena binding and status fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentIndexedSession {
     #[serde(flatten)]
@@ -170,6 +181,7 @@ impl From<ExternalAgentSessionInfo> for ExternalAgentIndexedSession {
     }
 }
 
+/// Mutable metadata fields for an external agent session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentSessionMetadata {
@@ -180,11 +192,13 @@ pub struct ExternalAgentSessionMetadata {
 }
 
 impl ExternalAgentSessionMetadata {
+    /// Return `true` when neither `title` nor `updated_at` is set.
     pub fn is_empty(&self) -> bool {
         self.title.is_none() && self.updated_at.is_none()
     }
 }
 
+/// Session-scoped lifecycle command targeting an opened external ACP session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExternalAgentSessionAction {
@@ -206,6 +220,7 @@ pub enum ExternalAgentSessionAction {
     },
 }
 
+/// Response returned by an [`ExternalAgentSessionAction`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -236,12 +251,14 @@ pub enum ExternalAgentSessionResult {
     },
 }
 
+/// Message boundary at which an external agent session can be forked or rewound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentForkPoint {
     pub message_id: i64,
     pub label: String,
 }
 
+/// Lifecycle capabilities advertised by an opened external ACP session.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentSessionCapabilities {

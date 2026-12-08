@@ -4,15 +4,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The kind of access being evaluated: read or write.
 pub enum AccessKind {
+    /// Read-only access.
     Read,
+    /// Mutating write access.
     Write,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Selector for access kinds: matches read access, write access, or either.
 pub enum AccessSelector {
+    /// Matches only read operations.
     Read,
+    /// Matches only write operations.
     Write,
+    /// Matches both read and write operations.
     Any,
 }
 
@@ -24,7 +29,9 @@ pub enum AccessSelector {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PathKind {
+    /// Read-only path access.
     Read,
+    /// Mutating path access.
     Write,
 }
 

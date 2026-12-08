@@ -27,13 +27,17 @@ use crate::ProviderError;
 /// Host-side operations for a provider authentication method.
 #[async_trait]
 pub trait ProviderAuthMethod: Send + Sync {
+    /// Returns the static descriptor declaring this method's ID, flows, schema, and capabilities.
     fn descriptor(&self) -> &AuthMethodDescriptor;
 
+    /// Begins an interactive login flow and returns the initial `AuthFlowStep`.
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError>;
+    /// Advances an in-progress login flow with user input, OAuth callback data, or a poll tick.
     async fn flow_continue(
         &self,
         req: AuthFlowContinueRequest,
     ) -> Result<AuthFlowStep, ProviderError>;
+    /// Resolves request-time authentication headers, query parameters, or endpoint overrides.
     async fn resolve(&self, req: AuthResolveRequest) -> Result<AuthResolveResponse, ProviderError>;
 
     /// Resolve within the endpoint scope of a configured provider. The explicit
@@ -47,10 +51,12 @@ pub trait ProviderAuthMethod: Send + Sync {
         self.resolve(req).await
     }
 
+    /// Signs an outgoing HTTP request when `supports_request_signing` is enabled.
     async fn sign_request(&self, _req: AuthSignRequest) -> Result<AuthSignResponse, ProviderError> {
         Err(unsupported(self.descriptor(), "request signing"))
     }
 
+    /// Discovers available models through the auth method when `supports_model_discovery` is enabled.
     async fn discover_models(
         &self,
         _req: AuthDiscoverModelsRequest,
@@ -58,6 +64,7 @@ pub trait ProviderAuthMethod: Send + Sync {
         Err(unsupported(self.descriptor(), "model discovery"))
     }
 
+    /// Revokes a stored credential upstream when supported by the method.
     async fn revoke(&self, _req: AuthRevokeRequest) -> Result<AuthRevokeResponse, ProviderError> {
         Ok(AuthRevokeResponse { revoked: false })
     }
@@ -185,6 +192,7 @@ pub struct PluginAuthMethodAdapter {
 }
 
 impl PluginAuthMethodAdapter {
+    /// Creates a plugin-backed auth adapter after verifying the method ID belongs to `plugin_id`.
     pub fn new(
         host: Arc<PluginHost>,
         plugin_id: String,
@@ -344,25 +352,32 @@ impl ProviderAuthMethod for PluginAuthMethodAdapter {
     }
 }
 
+/// Error encountered while describing or registering a plugin-exported auth method.
 #[derive(Debug, thiserror::Error)]
 #[error("provider-auth registration for plugin {plugin_id} failed: {error}")]
 pub struct PluginAuthRegistrationError {
+    /// Plugin key that exported or attempted to export the auth method.
     pub plugin_id: String,
+    /// Method identifier that failed registration, if discovery succeeded.
     pub method_id: Option<AuthMethodId>,
+    /// Underlying registration or validation failure.
     #[source]
     pub error: ProviderError,
 }
 
+/// Registry of built-in and plugin-exported `ProviderAuthMethod` implementations.
 #[derive(Default)]
 pub struct AuthMethodRegistry {
     methods: BTreeMap<AuthMethodId, Arc<dyn ProviderAuthMethod>>,
 }
 
 impl AuthMethodRegistry {
+    /// Creates an empty `AuthMethodRegistry`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Registers `method`, failing if its `AuthMethodId` is already present.
     pub fn register(&mut self, method: Arc<dyn ProviderAuthMethod>) -> Result<(), ProviderError> {
         let id = &method.descriptor().id;
         match self.methods.entry(id.clone()) {
@@ -376,6 +391,7 @@ impl AuthMethodRegistry {
         }
     }
 
+    /// Discovers and registers all provider-auth methods exported by plugins in `host`.
     pub async fn register_from_plugin_host(
         &mut self,
         host: &Arc<PluginHost>,
@@ -410,10 +426,12 @@ impl AuthMethodRegistry {
         errors
     }
 
+    /// Looks up a registered `ProviderAuthMethod` by `id`.
     pub fn get(&self, id: &AuthMethodId) -> Option<Arc<dyn ProviderAuthMethod>> {
         self.methods.get(id).cloned()
     }
 
+    /// Returns descriptors for all registered authentication methods.
     pub fn list_descriptors(&self) -> Vec<AuthMethodDescriptor> {
         self.methods
             .values()
@@ -421,6 +439,7 @@ impl AuthMethodRegistry {
             .collect()
     }
 
+    /// Validates a provider's auth configuration and enabled adapter protocols against the registered method.
     pub fn validate_provider_config(
         &self,
         provider_id: &str,

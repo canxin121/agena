@@ -32,6 +32,7 @@ impl fmt::Debug for ResolvedProviderAuthConfig {
 }
 
 impl ResolvedProviderAuthConfig {
+    /// Returns a copy of this auth configuration with secret fields masked for display or plugin use.
     pub fn redacted(&self) -> Self {
         Self {
             method: self.method.clone(),
@@ -40,6 +41,7 @@ impl ResolvedProviderAuthConfig {
         }
     }
 
+    /// Returns the trimmed, non-empty string value for `key` in `self.config`, if present.
     pub fn config_str(&self, key: &str) -> Option<&str> {
         self.config
             .get(key)
@@ -67,6 +69,7 @@ pub struct ResolvedProviderConfig {
 }
 
 impl ResolvedProviderConfig {
+    /// Returns a clone of this provider configuration with authentication secrets redacted.
     pub fn redacted(&self) -> Self {
         Self {
             auth: self.auth.redacted(),

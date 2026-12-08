@@ -19,6 +19,7 @@ pub struct EditorPreviewHelpSpec<'a> {
 }
 
 impl<'a> EditorPreviewHelpSpec<'a> {
+    /// Creates an `EditorPreviewHelpSpec` with body text and height bounds.
     pub fn new(
         body: &'a Text<'a>,
         height_bounds: (u16, u16),
@@ -50,6 +51,7 @@ pub struct EditorPreviewDialogSpec<'a> {
 
 impl<'a> EditorPreviewDialogSpec<'a> {
     #[allow(clippy::too_many_arguments)]
+    /// Creates an `EditorPreviewDialogSpec` configuring an editor dialog with preview.
     pub fn new(
         title: Cow<'a, str>,
         target_width: u16,
@@ -77,6 +79,7 @@ impl<'a> EditorPreviewDialogSpec<'a> {
     }
 }
 
+/// Renders an editor-with-preview modal dialog into `area`.
 pub fn render_editor_preview_dialog(
     frame: &mut Frame,
     area: Rect,

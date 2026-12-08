@@ -116,6 +116,7 @@ pub struct ResolveWorkspaceParams {
 
 // ─── session ─────────────────────────────────────────────────────────────
 
+/// Parameters for inspecting or updating an external agent's native options.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentOptionsParams {

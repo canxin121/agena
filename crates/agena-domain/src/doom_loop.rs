@@ -17,12 +17,14 @@ impl Default for DoomLoopPolicy {
 }
 
 impl DoomLoopPolicy {
+    /// Returns a policy with doom-loop detection disabled.
     pub const fn disabled() -> Self {
         Self {
             repeat_threshold: 0,
         }
     }
 
+    /// Returns `true` when `repeat_threshold` is at least 2.
     pub const fn is_enabled(&self) -> bool {
         self.repeat_threshold >= 2
     }
@@ -36,6 +38,7 @@ pub struct DoomLoopHit {
 }
 
 impl DoomLoopHit {
+    /// Formats the diagnostic message explaining which tool triggered the doom-loop abort.
     pub fn message(&self) -> String {
         format!(
             "doom-loop detected: tool `{}` returned the same result for the same input {} times; aborting run",

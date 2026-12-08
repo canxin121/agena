@@ -1,3 +1,6 @@
+//! Built-in user-interaction plugin (`agena.interaction`) for structured
+//! questions and explicit user notifications.
+
 use std::sync::{Arc, OnceLock};
 
 use crate::workflow::invoke_ask_user;
@@ -7,8 +10,10 @@ use agena_plugin_host::sdk::{
 };
 use agena_runtime_contracts::part::{AskUserToolInput, InteractionNotifyToolInput};
 
+/// Canonical plugin ID for the bundled user-interaction plugin (`agena.interaction`).
 pub const INTERACTION_PLUGIN_ID: &str = "agena.interaction";
 
+/// Built-in plugin exposing structured user-input and notification tools.
 pub struct InteractionPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -37,6 +42,7 @@ pub struct InteractionPlugin {
     ),
 )]
 impl InteractionPlugin {
+    /// Creates a new `InteractionPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

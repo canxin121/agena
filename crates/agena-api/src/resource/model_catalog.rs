@@ -11,6 +11,8 @@ use agena_provider::{
 };
 use serde_json::Value as JsonValue;
 
+/// Returns the first catalog model matching any candidate in `model_ids`,
+/// preserving candidate specificity order.
 pub fn preferred_catalog_model_for_lookup_ids<'a>(
     models: &'a [super::CatalogModelResource],
     model_ids: &[String],
@@ -24,6 +26,7 @@ pub fn preferred_catalog_model_for_lookup_ids<'a>(
     })
 }
 
+/// Resolves the preferred catalog entry for a live provider model.
 pub fn preferred_catalog_model_for_provider_model<'a>(
     models: &'a [super::CatalogModelResource],
     provider_model: &super::ProviderModelResource,
@@ -77,6 +80,7 @@ pub fn provider_model_catalog_lookup_candidates(
     lookup_ids
 }
 
+/// Returns the normalized catalog lookup key for a raw model identifier.
 pub fn catalog_lookup_id_for_model_id(model_id: &str) -> String {
     agena_provider::normalized_catalog_model_id(model_id)
 }
@@ -162,6 +166,8 @@ fn strip_catalog_version_tail(model_id: &str) -> Option<String> {
     }
 }
 
+/// Builds a JSON representation of the resolved provider model overlay for
+/// `model_id`, falling back to `provider_model` metadata when unmatched.
 pub fn provider_model_json_for_model_id(
     catalog_entries: &[super::CatalogModelResource],
     model_id: &str,
@@ -174,6 +180,8 @@ pub fn provider_model_json_for_model_id(
     ))
 }
 
+/// Resolves an editable `ResolvedProviderModelConfig` overlay for `model_id`
+/// from `catalog_entries` and optional live `provider_model` metadata.
 pub fn provider_model_overlay_for_model_id(
     catalog_entries: &[super::CatalogModelResource],
     model_id: &str,
@@ -204,6 +212,8 @@ pub fn provider_model_overlay_for_model_id(
     overlay
 }
 
+/// Serializes a `ResolvedProviderModelConfig` overlay to JSON, omitting the
+/// redundant default `enabled: true` flag.
 pub fn provider_model_overlay_to_json(
     overlay: agena_provider::ResolvedProviderModelConfig,
 ) -> Result<JsonValue, serde_json::Error> {
@@ -219,6 +229,8 @@ pub fn provider_model_overlay_to_json(
     }
 }
 
+/// Converts a `CatalogModelResource` into a `ResolvedProviderModelConfig`
+/// overlay scoped to the optional `provider_id`.
 pub fn catalog_model_to_provider_model_overlay(
     model: &super::CatalogModelResource,
     provider_id: Option<&str>,
@@ -242,6 +254,7 @@ pub fn catalog_model_to_provider_model_overlay(
     overlay
 }
 
+/// Converts a public `CatalogModelResource` into a provider `CatalogModelDefinition`.
 pub fn catalog_model_to_catalog_definition(
     model: &super::CatalogModelResource,
 ) -> CatalogModelDefinition {
@@ -276,6 +289,8 @@ pub fn catalog_model_to_catalog_definition(
     definition
 }
 
+/// Clones and deduplicates a `ModelCapabilityPatch`, removing overlapping
+/// supported and unsupported entries.
 pub fn sanitized_catalog_capability_patch(
     patch: &agena_provider::ModelCapabilityPatch,
 ) -> agena_provider::ModelCapabilityPatch {
@@ -286,6 +301,8 @@ pub fn sanitized_catalog_capability_patch(
     patch
 }
 
+/// Deduplicates a `CapabilitySelectionPatch` and strips entries from
+/// `unsupported` that already appear in `supported`.
 pub fn sanitize_selection_patch<T: Clone + PartialEq>(
     patch: Option<agena_provider::CapabilitySelectionPatch<T>>,
 ) -> Option<agena_provider::CapabilitySelectionPatch<T>> {
@@ -312,6 +329,8 @@ pub fn sanitize_selection_patch<T: Clone + PartialEq>(
     }
 }
 
+/// Builds a fallback `ResolvedProviderModelConfig` overlay directly from a
+/// live `ProviderModelResource` when no catalog match exists.
 pub fn provider_model_to_provider_model_overlay(
     model: &super::ProviderModelResource,
 ) -> agena_provider::ResolvedProviderModelConfig {
@@ -492,6 +511,7 @@ fn push_capability_support<T>(
     }
 }
 
+/// Removes duplicate elements from `values` in place while preserving order.
 pub fn dedupe_vec<T: PartialEq>(values: &mut Vec<T>) {
     let mut index = 0;
     while index < values.len() {

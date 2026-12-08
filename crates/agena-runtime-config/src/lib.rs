@@ -2,30 +2,53 @@
 //!
 //! Stable configuration contracts for runtime composition.
 //!
-//! Defines the configuration model (`agena.json` + environment overlays):
-//! typed config values ([`config_values`]), environment handling
-//! ([`config_environment`]), CLI `--set` overrides ([`config_override`]),
-//! path resolution ([`config_paths`]), error types ([`config_error`]), and
-//! the services that read and resolve configuration at runtime
-//! ([`runtime_configuration_service`], [`runtime_config_settings_service`]).
-//! LSP and MCP plugin configuration live in [`lsp_config`] and
-//! [`mcp_config`].
+//! This crate owns the layered configuration schema, loader, validation, and
+//! settings-mutation services consumed during runtime bootstrap and hot reload:
+//!
+//! - **Layered loading & resolution** ([`config`], [`config_values`],
+//!   [`config_override`], [`config_environment`], [`config_paths`]): merges
+//!   built-in defaults, global `agena.json`, workspace `.agena/agena.json`,
+//!   process environment variables, and CLI `--set` overrides into a validated
+//!   [`ResolvedConfig`] with provenance metadata ([`ConfigResolutionMeta`]).
+//! - **Agent profiles & prompt layers** ([`agent_profiles`], [`prompts`]):
+//!   resolves built-in and user-defined role profiles with inheritance and
+//!   validates global/workspace prompt fragment libraries.
+//! - **Runtime settings & projection services**
+//!   ([`runtime_configuration_service`], [`runtime_config_settings_service`]):
+//!   exposes read-only redacted configuration snapshots and path-based
+//!   layered settings edits for CLI, TUI, and API callers.
+//! - **Subsystem configs** ([`lsp_config`], [`mcp_config`],
+//!   [`mcp_connections`], [`config_error`]): typed LSP/MCP plugin schemas,
+//!   MCP connection store management, and shared configuration errors.
 
+/// Agent profile schemas, inheritance resolution, and workspace validation.
 pub mod agent_profiles;
 mod builtin_profiles;
+/// Layered configuration loading, raw schema parsing, overrides, and file edits.
 pub mod config;
+/// Configuration load, parse, validation, and settings error types.
 pub mod config_error;
 mod config_file;
+/// Parsed CLI `--set` configuration override expressions and load requests.
 pub mod config_override;
+/// Resolved, validated configuration value types for providers and runtime.
 pub mod config_values;
+/// Typed configuration schema for the built-in LSP plugin (`agena.lsp`).
 pub mod lsp_config;
+/// Typed configuration schema and validation for the built-in MCP plugin (`agena.mcp`).
 pub mod mcp_config;
+/// Managed MCP connection catalog, CRUD, redaction, and import helpers.
 pub mod mcp_connections;
+/// Global and workspace prompt layer configuration and fragment library I/O.
 pub mod prompts;
+/// Path-based runtime settings read, write, patch, delete, and validate service.
 pub mod runtime_config_settings_service;
+/// Read-only effective runtime configuration snapshot service.
 pub mod runtime_configuration_service;
 
+/// Environment variable and storage-layout abstraction for configuration loading.
 pub mod config_environment;
+/// Default global and project configuration file and workspace root paths.
 pub mod config_paths;
 
 pub use agent_profiles::{

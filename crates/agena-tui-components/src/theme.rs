@@ -32,10 +32,12 @@ pub struct TerminalRgb {
 }
 
 impl TerminalRgb {
+    /// Creates a `TerminalRgb` color from 8-bit RGB channels.
     pub const fn new(red: u8, green: u8, blue: u8) -> Self {
         Self { red, green, blue }
     }
 
+    /// Returns `true` if this RGB color has high relative luminance (light background).
     pub fn is_light(self) -> bool {
         // At this crossover either black or white can still reach WCAG's 4.5:1
         // normal-text contrast target. It is more reliable than classifying
@@ -105,6 +107,7 @@ impl Default for ThemePalette {
 }
 
 impl ThemePalette {
+    /// Builds the default `ThemePalette` for a named `ColorScheme`.
     pub fn for_scheme(scheme: ColorScheme) -> Self {
         Self::for_scheme_and_background(scheme, scheme.reference_background())
     }
@@ -162,6 +165,7 @@ impl ThemePalette {
         }
     }
 
+    /// Builds an adaptive `ThemePalette` tuned for the detected `background` RGB color.
     pub fn for_background(background: TerminalRgb) -> Self {
         let scheme = if background.is_light() {
             ColorScheme::Light
@@ -181,6 +185,7 @@ impl ThemePalette {
         palette
     }
 
+    /// Applies user `ThemeOverrides` on top of this palette.
     pub fn with_overrides(mut self, overrides: ThemeOverrides) -> Self {
         apply_color_override(&mut self.muted, overrides.muted);
         apply_color_override(&mut self.accent, overrides.accent);
@@ -269,6 +274,7 @@ fn palette_lock() -> &'static RwLock<ThemePalette> {
     ACTIVE_PALETTE.get_or_init(|| RwLock::new(ThemePalette::for_scheme(ColorScheme::Dark)))
 }
 
+/// Updates the process-wide active `ThemePalette` used by TUI widgets.
 pub fn set_active_palette(palette: ThemePalette) {
     match palette_lock().write() {
         Ok(mut active) => *active = palette,
@@ -276,6 +282,7 @@ pub fn set_active_palette(palette: ThemePalette) {
     }
 }
 
+/// Returns a copy of the currently active `ThemePalette`.
 pub fn active_palette() -> ThemePalette {
     match palette_lock().read() {
         Ok(active) => *active,
@@ -283,38 +290,47 @@ pub fn active_palette() -> ThemePalette {
     }
 }
 
+/// Returns the muted foreground color from the active palette.
 pub fn muted_color() -> Color {
     active_palette().muted
 }
 
+/// Returns the primary accent color from the active palette.
 pub fn accent_color() -> Color {
     active_palette().accent
 }
 
+/// Returns the informational semantic color from the active palette.
 pub fn info_color() -> Color {
     active_palette().info
 }
 
+/// Returns the success semantic color from the active palette.
 pub fn success_color() -> Color {
     active_palette().success
 }
 
+/// Returns the warning semantic color from the active palette.
 pub fn warning_color() -> Color {
     active_palette().warning
 }
 
+/// Returns the danger/error semantic color from the active palette.
 pub fn danger_color() -> Color {
     active_palette().danger
 }
 
+/// Returns the special highlight color from the active palette.
 pub fn special_color() -> Color {
     active_palette().special
 }
 
+/// Returns a ratatui `Style` using the active palette's muted foreground color.
 pub fn muted_style() -> Style {
     Style::default().fg(muted_color())
 }
 
+/// Returns the ratatui `Style` used to highlight selected list rows.
 pub fn selection_style() -> Style {
     let palette = active_palette();
     Style::default()
@@ -323,11 +339,13 @@ pub fn selection_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// Returns the foreground and background `Style` for modal dialog surfaces.
 pub fn modal_surface_style() -> Style {
     let palette = active_palette();
     Style::default().fg(palette.modal_fg).bg(palette.modal_bg)
 }
 
+/// Returns the `Style` for modal dialog borders.
 pub fn modal_border_style() -> Style {
     let palette = active_palette();
     Style::default()
@@ -346,6 +364,7 @@ pub fn status_chip_style() -> Style {
     Style::default().fg(foreground).bg(palette.modal_bg)
 }
 
+/// Parses a named ANSI color or `#RRGGBB` hex string into a ratatui `Color`.
 pub fn parse_color(value: &str) -> Option<Color> {
     let value = value.trim();
     match value {

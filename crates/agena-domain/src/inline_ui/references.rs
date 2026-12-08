@@ -4,11 +4,15 @@ use comrak::{Arena, Options, nodes::NodeValue, parse_document};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range};
 
+/// Map from opaque inline UI reference tokens to their validated `InlineDocument`s.
 pub type InlineUiReferences = BTreeMap<String, InlineDocument>;
+/// Maximum number of inline UI references resolved in a single reply.
 pub const INLINE_UI_MAX_REFERENCES: usize = 32;
+/// Opening Markdown code-fence prefix used to embed an inline UI reference.
 pub const INLINE_UI_REFERENCE_PREFIX: &str = "```inline-ui";
 const INLINE_UI_FENCE_LANGUAGE: &str = "inline-ui";
 
+/// Validated inline UI document paired with its opaque reference token.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedInlineUi {
@@ -17,15 +21,18 @@ pub struct PreparedInlineUi {
 }
 
 impl PreparedInlineUi {
+    /// Validates both the opaque reference format and the inner `InlineDocument`.
     pub fn validate(&self) -> Result<(), String> {
         inline_reference_tool_id(&self.reference).ok_or("invalid inline UI reference")?;
         self.document.validate()
     }
+    /// Formats the fenced Markdown marker block referencing this prepared UI document.
     pub fn marker(&self) -> String {
         format!("```inline-ui\n{}\n```", self.reference)
     }
 }
 
+/// Returns `true` if `name` is the canonical or compact inline UI preparation tool name.
 pub fn is_inline_ui_prepare_tool(name: &str) -> bool {
     matches!(name, "agena.inline_ui.prepare" | "inline_ui.prepare")
 }
@@ -74,6 +81,7 @@ pub fn inline_reference_candidates(text: &str) -> Vec<String> {
     refs
 }
 
+/// Byte span of an `inline-ui` fenced block found in Markdown text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineReferenceSpan {
     pub range: Range<usize>,
@@ -141,6 +149,7 @@ pub fn expand_inline_references(text: &str, refs: &InlineUiReferences, streaming
     expand_inline_references_with(text, refs, streaming, |_, document| document.to_markdown())
 }
 
+/// Expands `inline-ui` fenced references in `text` using a custom `render` callback.
 pub fn expand_inline_references_with(
     text: &str,
     refs: &InlineUiReferences,

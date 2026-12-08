@@ -18,6 +18,8 @@ static DEFAULT_PERMISSION_PROFILE: LazyLock<PermissionProfile> =
         ..PermissionProfile::default()
     });
 
+/// Instance-level access control catalog mapping named permission profiles to
+/// external chat users and conversations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccessControlConfig {
@@ -26,6 +28,7 @@ pub struct AccessControlConfig {
     pub conversations: Vec<PermissionConversationBinding>,
 }
 
+/// Named permission profile assignable to channel users or conversations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PermissionProfile {
@@ -86,6 +89,7 @@ impl Default for PermissionProfile {
     }
 }
 
+/// Exact binding assigning a `PermissionProfile` to one actor in one conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionUserBinding {
@@ -97,6 +101,7 @@ pub struct PermissionUserBinding {
     pub profile_id: String,
 }
 
+/// Exact binding assigning a default `PermissionProfile` to a conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PermissionConversationBinding {
@@ -122,6 +127,7 @@ pub struct ResolvedAccessControl {
 }
 
 impl AccessControlConfig {
+    /// Inserts the built-in `@default` profile if it is not already present.
     pub fn with_default_profile(mut self) -> Self {
         self.profiles
             .entry(DEFAULT_PERMISSION_PROFILE_ID.into())
@@ -129,14 +135,17 @@ impl AccessControlConfig {
         self
     }
 
+    /// Returns the named profile's `PermissionConfig` expanded into a standalone policy.
     pub fn standalone_permission(&self, id: &str) -> Result<PermissionConfig, String> {
         Ok(self.profile(id)?.permission.standalone())
     }
 
+    /// Returns `true` when no profiles, user bindings, or conversation bindings exist.
     pub fn is_empty(&self) -> bool {
         self.profiles.is_empty() && self.users.is_empty() && self.conversations.is_empty()
     }
 
+    /// Validates profile definitions, capacity bounds, and binding referential integrity.
     pub fn validate(&self) -> Result<(), String> {
         if self.profiles.len()
             - usize::from(self.profiles.contains_key(DEFAULT_PERMISSION_PROFILE_ID))

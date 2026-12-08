@@ -69,6 +69,7 @@ pub enum TranscriptActivitySection {
 }
 
 impl TranscriptNodeKey {
+    /// Returns the `TranscriptEntryId` that owns this transcript node.
     pub const fn entry_id(&self) -> crate::TranscriptEntryId {
         match self {
             Self::Entry { entry_id }
@@ -80,6 +81,7 @@ impl TranscriptNodeKey {
         }
     }
 
+    /// Returns `true` if this key refers to a top-level entry container node.
     pub const fn is_entry_container(&self) -> bool {
         matches!(self, Self::Entry { .. })
     }
@@ -104,6 +106,7 @@ pub enum TranscriptNodeKind {
 }
 
 impl TranscriptNodeKind {
+    /// Returns `true` if cursor navigation should treat this node kind as an atomic block.
     pub fn uses_atomic_navigation(self) -> bool {
         matches!(
             self,
@@ -112,6 +115,7 @@ impl TranscriptNodeKind {
     }
 }
 
+/// Returns the localized display label for a `TranscriptNodeKind`.
 pub fn transcript_node_kind_label(i18n: &I18n, kind: TranscriptNodeKind) -> String {
     let key = match kind {
         TranscriptNodeKind::Message => "transcript-node-kind-message",
@@ -172,6 +176,7 @@ impl RenderedTranscriptNode {
     }
 }
 
+/// Returns the line range to highlight for the node identified by `key`.
 pub fn transcript_node_highlight_range(
     nodes: &[RenderedTranscriptNode],
     key: &TranscriptNodeKey,
@@ -190,6 +195,7 @@ pub enum TranscriptVerticalNavigationStep {
     MoveToLine(usize),
 }
 
+/// Computes the semantic line range surrounding `line` within `node`.
 pub fn transcript_semantic_line_range(
     lines: &[impl AsRef<RenderedLine>],
     node: &RenderedTranscriptNode,
@@ -382,6 +388,7 @@ pub fn transcript_vertical_navigation_step(
         .or_else(|| adjacent_message_parent(selected, direction).map(select_node))
 }
 
+/// Computes the next cursor line when stepping vertically across semantic transcript nodes.
 pub fn transcript_vertical_line_navigation_step(
     nodes: &[RenderedTranscriptNode],
     lines: &[impl AsRef<RenderedLine>],
@@ -463,6 +470,7 @@ pub fn transcript_vertical_line_navigation_step(
     }
 }
 
+/// Returns `true` if vertical navigation at `cursor_line` should fall back to message-level jumps.
 pub fn transcript_should_fall_back_to_message_navigation(
     nodes: &[RenderedTranscriptNode],
     cursor_line: usize,
@@ -474,6 +482,7 @@ pub fn transcript_should_fall_back_to_message_navigation(
     })
 }
 
+/// Resolves the target message node when stepping between messages.
 pub fn transcript_message_navigation_target(
     nodes: &[RenderedTranscriptNode],
     cursor_line: usize,
@@ -528,6 +537,7 @@ pub fn transcript_message_navigation_target(
     }
 }
 
+/// Chooses the initial match index in `matches` relative to `cursor_line` and search direction.
 pub fn initial_search_match_index(matches: &[usize], cursor_line: usize, forward: bool) -> usize {
     if forward {
         let index = matches.partition_point(|line| *line <= cursor_line);
@@ -540,6 +550,7 @@ pub fn initial_search_match_index(matches: &[usize], cursor_line: usize, forward
     }
 }
 
+/// Computes a scroll offset that brings `[start_line, end_line)` into view.
 pub fn transcript_selection_scroll_position(
     total_lines: usize,
     start_line: usize,

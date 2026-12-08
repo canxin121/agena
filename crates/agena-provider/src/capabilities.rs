@@ -155,6 +155,7 @@ impl Default for CapabilityRegistry {
 }
 
 impl CapabilityRegistry {
+    /// Resolves inferred `ModelCapabilities` for `model` within the given `CapabilityFamily`.
     pub fn capabilities_for_family(
         &self,
         family: CapabilityFamily,
@@ -252,6 +253,7 @@ impl ModelMatcher {
     }
 }
 
+/// Returns the process-wide default `CapabilityRegistry`.
 pub fn default_capability_registry() -> &'static CapabilityRegistry {
     static REGISTRY: LazyLock<CapabilityRegistry> = LazyLock::new(CapabilityRegistry::default);
     &REGISTRY

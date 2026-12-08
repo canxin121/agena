@@ -55,6 +55,7 @@ impl Default for RuntimeSessionManagerConfig {
 }
 
 impl RuntimeSessionManagerConfig {
+    /// Resolves a named agent profile from the active catalog with its permission profile applied.
     pub fn resolve_profile(
         &self,
         name: Option<&str>,
@@ -66,6 +67,7 @@ impl RuntimeSessionManagerConfig {
         .transpose()
     }
 
+    /// Returns the effective agent profile name for a session, falling back to configured defaults.
     pub fn effective_profile_name<'a>(
         &self,
         profile: Option<&'a str>,
@@ -78,6 +80,7 @@ impl RuntimeSessionManagerConfig {
         })
     }
 
+    /// Resolves the full `ResolvedAgentProfile` for a session given its optional profile override and role.
     pub fn resolve_session_profile(
         &self,
         profile: Option<&str>,
@@ -126,6 +129,7 @@ impl RuntimeSessionManagerConfig {
         Ok(resolved)
     }
 
+    /// Computes the inherited `PermissionConfig` baseline for a session before profile/session overlays.
     pub fn inherited_permission(
         &self,
         configuration: &SessionConfiguration,
@@ -137,6 +141,7 @@ impl RuntimeSessionManagerConfig {
         Ok(profile.effective_permission(&self.permission))
     }
 
+    /// Computes the final effective `PermissionConfig` for a session combining global, profile, and session rules.
     pub fn effective_permission(
         &self,
         configuration: &SessionConfiguration,
@@ -178,6 +183,7 @@ impl RuntimeSessionManagerConfig {
         }
     }
 
+    /// Resolves the effective `ExecutionSelection` (provider, adapter, model, variants) for a session.
     pub fn session_selection(
         &self,
         configuration: &SessionConfiguration,

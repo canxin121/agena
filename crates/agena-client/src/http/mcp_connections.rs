@@ -33,11 +33,13 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Lists all configured MCP connections and their projected runtime statuses.
     pub async fn list_mcp_connections(&self) -> Result<McpConnectionCatalog, ClientError> {
         self.mcp_connection_request(reqwest::Method::GET, &[], None, &[])
             .await
     }
 
+    /// Enables or disables the global MCP bridge.
     pub async fn set_mcp_bridge_enabled(
         &self,
         enabled: bool,
@@ -52,11 +54,13 @@ impl AgenaClient {
         .await
     }
 
+    /// Fetches detailed configuration, capabilities, and OAuth health for one MCP connection.
     pub async fn get_mcp_connection(&self, id: &str) -> Result<McpConnectionDetail, ClientError> {
         self.mcp_connection_request(reqwest::Method::GET, &[id], None, &[])
             .await
     }
 
+    /// Creates a new MCP connection configuration.
     pub async fn create_mcp_connection(
         &self,
         name: &str,
@@ -72,6 +76,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Updates an existing MCP connection configuration.
     pub async fn update_mcp_connection(
         &self,
         id: &str,
@@ -84,6 +89,7 @@ impl AgenaClient {
         })), &[]).await
     }
 
+    /// Deletes an MCP connection configuration by `id`.
     pub async fn delete_mcp_connection(
         &self,
         id: &str,
@@ -98,6 +104,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Enables or disables a single MCP connection by `id`.
     pub async fn set_mcp_connection_enabled(
         &self,
         id: &str,
@@ -113,6 +120,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Triggers an immediate reconnect for an MCP connection.
     pub async fn reconnect_mcp_connection(
         &self,
         id: &str,
@@ -126,11 +134,13 @@ impl AgenaClient {
         .await
     }
 
+    /// Probes an MCP connection in isolation and returns diagnostic results.
     pub async fn test_mcp_connection(&self, id: &str) -> Result<McpTestResult, ClientError> {
         self.mcp_connection_request(reqwest::Method::POST, &[id, "test"], Some(json!({})), &[])
             .await
     }
 
+    /// Lists a paginated slice of tools, resources, templates, or prompts for an MCP connection.
     pub async fn mcp_connection_capabilities(
         &self,
         id: &str,
@@ -145,6 +155,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Reads a resource by URI from a connected MCP server.
     pub async fn read_mcp_connection_resource(
         &self,
         id: &str,
@@ -159,6 +170,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Renders a prompt with string arguments from a connected MCP server.
     pub async fn get_mcp_connection_prompt(
         &self,
         id: &str,
@@ -174,6 +186,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Previews MCP connection definitions parsed from an import payload without saving.
     pub async fn preview_mcp_connection_import(
         &self,
         scope: McpConnectionScope,
@@ -188,6 +201,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Imports one or more MCP connection definitions from an external configuration payload.
     pub async fn import_mcp_connections(
         &self,
         scope: McpConnectionScope,
@@ -208,6 +222,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Stores a manual bearer credential for an MCP connection.
     pub async fn set_mcp_connection_credential(
         &self,
         id: &str,
@@ -222,6 +237,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Deletes stored credentials (bearer or OAuth) for an MCP connection.
     pub async fn delete_mcp_connection_credential(
         &self,
         id: &str,
@@ -230,10 +246,12 @@ impl AgenaClient {
             .await
     }
 
+    /// Returns the server's OAuth callback redirect URI for MCP authorization flows.
     pub fn mcp_authorization_redirect_uri(&self) -> String {
         self.endpoint("/settings/mcp-connections").to_string()
     }
 
+    /// Starts an interactive browser PKCE OAuth authorization flow for an MCP connection.
     pub async fn start_mcp_authorization(
         &self,
         id: &str,
@@ -248,6 +266,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Starts an OAuth 2.0 device-code authorization flow for an MCP connection.
     pub async fn start_mcp_device_authorization(
         &self,
         id: &str,
@@ -261,6 +280,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Polls an active MCP OAuth device-code authorization flow.
     pub async fn poll_mcp_device_authorization(
         &self,
         id: &str,
@@ -275,6 +295,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Lists persisted async MCP tasks across connected servers.
     pub async fn list_mcp_tasks(&self) -> Result<McpTaskListResponse, ClientError> {
         let url = self.endpoint("/api/v1/mcp/tasks");
         let response = self
@@ -283,6 +304,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Resumes a persisted async MCP task by `local_id`.
     pub async fn resume_mcp_task(&self, local_id: &str) -> Result<McpPersistedTask, ClientError> {
         let mut url = self.endpoint("/api/v1/mcp/tasks");
         {
@@ -299,6 +321,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Cancels a persisted async MCP task by `local_id`.
     pub async fn cancel_mcp_task(&self, local_id: &str) -> Result<McpPersistedTask, ClientError> {
         let mut url = self.endpoint("/api/v1/mcp/tasks");
         {
@@ -315,6 +338,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Completes a pending browser PKCE OAuth authorization flow for an MCP connection.
     pub async fn complete_mcp_authorization(
         &self,
         id: &str,
@@ -330,6 +354,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Cancels a pending OAuth authorization flow for an MCP connection.
     pub async fn cancel_mcp_authorization(
         &self,
         id: &str,

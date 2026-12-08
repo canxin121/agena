@@ -12,9 +12,13 @@ use std::{collections::BTreeMap, fmt};
 #[serde(rename_all = "snake_case")]
 /// Run state of a plugin.
 pub enum PluginRunState {
+    /// Plugin is initialized and actively handling requests.
     Running,
+    /// Plugin process exited and is currently being restarted by the host.
     Restarting,
+    /// Plugin failed initialization or exhausted its restart budget.
     Failed,
+    /// Plugin was cleanly stopped or disabled.
     Stopped,
 }
 
@@ -51,6 +55,7 @@ pub struct PluginStatus {
 }
 
 impl PluginStatus {
+    /// Construct an initial [`PluginRunState::Running`] status snapshot for `plugin_id`.
     pub fn initial(plugin_id: &PluginKey, kind: impl Into<String>) -> Self {
         Self {
             plugin_id: plugin_id.clone(),
@@ -64,6 +69,7 @@ impl PluginStatus {
         }
     }
 
+    /// Return a cloned [`PluginKey`] for this status entry.
     pub fn key(&self) -> PluginKey {
         self.plugin_id.clone()
     }
@@ -81,24 +87,35 @@ pub struct PluginLogRecord {
     pub fields: serde_json::Value,
 }
 
+/// Lifecycle state of a plugin's host-managed effect scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginEffectScopeState {
+    /// Scope is open and accepting new registered effects.
     Active,
+    /// Scope is currently tearing down registered effects.
     Disposing,
+    /// All registered effects have been disposed.
     Disposed,
+    /// One or more effects failed during disposal.
     Failed,
 }
 
+/// Lifecycle state of one individual host-tracked plugin effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginEffectState {
+    /// Effect is currently active.
     Active,
+    /// Effect disposal is in progress.
     Disposing,
+    /// Effect has been cleanly disposed.
     Disposed,
+    /// Effect failed during disposal.
     Failed,
 }
 
+/// Read-only inspection descriptor for one registered plugin effect (e.g. background task or resource).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEffectDescriptor {
     pub id: u64,
@@ -110,6 +127,7 @@ pub struct PluginEffectDescriptor {
     pub error: Option<String>,
 }
 
+/// Read-only snapshot of a plugin generation's effect scope and active leases.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEffectScopeInspect {
     pub plugin_id: PluginKey,
@@ -153,6 +171,7 @@ pub struct PluginInspect {
     pub effects: Option<PluginEffectScopeInspect>,
 }
 
+/// Inspection view of a plugin's exported services and resolved service imports.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginServiceInspect {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -161,6 +180,7 @@ pub struct PluginServiceInspect {
     pub imports: Vec<PluginServiceImportInspect>,
 }
 
+/// Inspection view of one declared service import and its host-resolved provider binding.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PluginServiceImportInspect {
     #[serde(flatten)]
@@ -249,8 +269,11 @@ pub struct CommandCatalogItem {
 #[serde(rename_all = "snake_case")]
 /// Status of an explicit user-driven plugin tool invocation.
 pub enum PluginToolInvokeStatus {
+    /// Tool executed and produced a response.
     Completed,
+    /// A required host capability was unavailable for this invocation.
     CapabilityUnavailable,
+    /// The requested tool was not registered or not available.
     ToolUnavailable,
 }
 

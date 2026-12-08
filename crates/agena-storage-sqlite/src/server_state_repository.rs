@@ -16,10 +16,15 @@ pub struct ServerStateRepository {
 }
 
 impl ServerStateRepository {
+    /// Creates an instance-state repository using the same connection pool for
+    /// reads and writes.
     pub async fn new(database: Arc<DatabaseConnection>) -> Result<Self, DbErr> {
         Self::with_reader(database.clone(), database).await
     }
 
+    /// Creates an instance-state repository with separate writer and
+    /// `query_only` reader pools, resolving the backing database path from
+    /// `PRAGMA database_list`.
     pub async fn with_reader(
         database: Arc<DatabaseConnection>,
         reader: Arc<DatabaseConnection>,

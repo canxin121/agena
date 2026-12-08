@@ -35,6 +35,7 @@ pub struct MarketplacePluginResource {
     pub featured: bool,
 }
 
+/// Identity metadata for a marketplace registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketplaceIdentityResource {
     pub name: String,

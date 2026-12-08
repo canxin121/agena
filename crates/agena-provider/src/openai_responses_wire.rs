@@ -26,6 +26,7 @@ pub struct OpenAiResponsesResponse {
 }
 
 impl OpenAiResponsesResponse {
+    /// Returns a JSON failure payload when this response has an error or a failed/cancelled status.
     pub fn failure_event(&self) -> Option<serde_json::Value> {
         let status = self.status.as_deref();
         if self.error.is_none() && !matches!(status, Some("failed" | "cancelled")) {
@@ -40,6 +41,7 @@ impl OpenAiResponsesResponse {
         }))
     }
 
+    /// Returns the terminal stop or incomplete reason reported by this response, if any.
     pub fn terminal_reason(&self) -> Option<&str> {
         self.stop_reason
             .as_deref()
@@ -74,6 +76,7 @@ impl OpenAiResponsesResponse {
             })
     }
 
+    /// Returns the response status if it is not a recognized terminal non-streaming status.
     pub fn unexpected_nonstream_status(&self) -> Option<&str> {
         self.status.as_deref().filter(|status| {
             !matches!(*status, "completed" | "incomplete" | "failed" | "cancelled")
@@ -156,10 +159,13 @@ pub struct OpenAiUsage {
     pub cost_in_usd_ticks: Option<u64>,
 }
 
+/// Alias for OpenAI Responses API output token detail counters.
 pub type OpenAiOutputTokenDetails = crate::ChatOutputTokensDetails;
 
+/// Alias for OpenAI Responses API input token detail counters.
 pub type OpenAiInputTokenDetails = crate::ChatInputTokensDetails;
 
+/// Converts an `OpenAiUsage` payload into a provider-agnostic `CompletionUsage`.
 pub fn openai_responses_usage_to_completion(usage: OpenAiUsage) -> crate::CompletionUsage {
     crate::chat_usage_to_completion(crate::ChatUsage {
         input_tokens: usage.input_tokens,
@@ -173,6 +179,7 @@ pub fn openai_responses_usage_to_completion(usage: OpenAiUsage) -> crate::Comple
     })
 }
 
+/// Extracts a reasoning text delta from an OpenAI Responses streaming event, if present.
 pub fn openai_responses_reasoning_delta(event: &serde_json::Value) -> Option<String> {
     let event_type = event.get("type")?.as_str()?;
     if event_type == "response.reasoning_summary_text.delta"

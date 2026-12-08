@@ -1,3 +1,5 @@
+//! Line-delimited JSON-RPC 2.0 server dispatcher and stdio runner.
+
 use std::sync::Arc;
 
 use agena_api::{content::ReadContentParams, live::SessionPartsResource, queries::ReadPartsParams};
@@ -77,12 +79,14 @@ impl<B> AppServer<B>
 where
     B: AppServerBackend,
 {
+    /// Creates a new JSON-RPC `AppServer` wrapping the given backend implementation.
     pub fn new(backend: B) -> Self {
         Self {
             backend: Arc::new(backend),
         }
     }
 
+    /// Reads newline-delimited JSON-RPC messages from `reader` and writes responses to `writer` until EOF.
     pub async fn serve_stdio<R, W>(&self, reader: R, writer: W) -> Result<(), AppServerError>
     where
         R: AsyncBufRead + Unpin,
@@ -137,6 +141,7 @@ where
         Ok(())
     }
 
+    /// Dispatches a single decoded JSON-RPC value, returning `Some(response)` for requests and `None` for notifications or responses.
     pub async fn handle_value(
         &self,
         value: Value,
@@ -249,6 +254,7 @@ where
     }
 }
 
+/// Serves JSON-RPC 2.0 requests over process `stdin` and `stdout` using `backend`.
 pub async fn serve_stdio<B>(backend: B) -> Result<(), AppServerError>
 where
     B: AppServerBackend,

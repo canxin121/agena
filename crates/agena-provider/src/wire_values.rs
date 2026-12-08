@@ -57,6 +57,8 @@ pub struct ResponsesToolEvent {
     pub arguments: Option<String>,
 }
 impl ResponsesToolEvent {
+    /// Builds ordered stream-key candidates (`item:`, `idx:`, `call:`) for
+    /// correlating this event inside `ToolStreamAccumulator`.
     pub fn stream_key_candidates(&self) -> Result<Vec<String>, String> {
         let mut keys = Vec::new();
         if let Some(value) = self.item_id.as_ref() {
@@ -89,6 +91,7 @@ pub struct CacheWriteTokenDetails {
 }
 
 impl CacheWriteTokenDetails {
+    /// Returns the saturating sum of all TTL-bucketed cache-write token counts.
     pub fn total(&self) -> u64 {
         [
             self.ttl_5m_tokens,

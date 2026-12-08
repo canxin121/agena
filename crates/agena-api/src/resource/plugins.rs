@@ -24,12 +24,14 @@ pub struct PluginListItem {
     pub translations: std::collections::BTreeMap<String, PluginSummaryTranslation>,
 }
 
+/// Localized plugin summary text for a specific locale.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginSummaryTranslation {
     pub summary: String,
 }
 
 impl PluginListItem {
+    /// Builds a `PluginListItem` from runtime status and optional manifest metadata.
     pub fn new(
         status: agena_plugin_sdk::inspection::PluginStatus,
         manifest: Option<agena_plugin_sdk::PluginManifest>,
@@ -135,12 +137,14 @@ pub struct PluginWebCommandRequest {
     pub session_id: Option<i64>,
 }
 
+/// Query parameters identifying the active plugin generation for web settings reads.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginWebSettingsQuery {
     pub generation: String,
 }
 
+/// Request payload to update plugin settings from a plugin-hosted web page.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginWebSettingsUpdateRequest {
@@ -208,6 +212,7 @@ pub struct PluginLogListQuery {
 pub use agena_plugin_sdk::inspection::HostNotification;
 use serde::{Deserialize, Serialize};
 
+/// Response listing loaded plugins and their summary metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginListResponse {
     pub items: Vec<PluginListItem>,

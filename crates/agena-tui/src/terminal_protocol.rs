@@ -13,6 +13,7 @@ const MAX_PROTOCOL_FRAME_BYTES: usize = 1024 * 1024;
 pub struct TerminalProtocolBroker;
 
 impl TerminalProtocolBroker {
+    /// Writes a single terminal protocol query frame through the broker.
     pub fn write_frame(&mut self, output: &mut impl Write, frame: &[u8]) -> Result<()> {
         self.write_transaction(output, &[frame])
     }

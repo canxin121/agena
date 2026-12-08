@@ -7,6 +7,7 @@ use axum::{
     routing::post,
 };
 
+/// Builds the generic `/api/v1/queries` and `/api/v1/commands` operation routes.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/queries", post(query))

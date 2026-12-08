@@ -27,6 +27,7 @@ use agena_plugin_host::sdk::{
     UserPromptSubmitInput, UserPromptSubmitPatch,
 };
 
+/// Canonical plugin ID for the bundled notifications plugin (`agena.notifications`).
 pub const NOTIFICATIONS_PLUGIN_ID: &str = "agena.notifications";
 
 /// Display contribution id published by this plugin. The TUI reads exactly
@@ -46,11 +47,16 @@ pub const ACTIVITY_CONTRIBUTION_PRIORITY: i32 = i32::MAX - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalActivity {
+    /// No active runs or pending user interactions across visible sessions.
     Idle,
+    /// At least one visible session is actively executing work.
     Running,
+    /// At least one visible session is waiting on user input or approval.
     Blocked,
 }
 
+/// Built-in plugin that turns canonical kernel execution and interaction facts
+/// into persisted `host.notify` intents and projects terminal activity state.
 pub struct NotificationsPlugin {
     host: RwLock<Option<Arc<dyn HostClient>>>,
     activity: Arc<RwLock<TerminalActivity>>,
@@ -131,6 +137,8 @@ fn recover_write<'a, T>(lock: &'a RwLock<T>, context: &str) -> std::sync::RwLock
     ),
 )]
 impl NotificationsPlugin {
+    /// Creates a new `NotificationsPlugin` using the lifecycle-hook fallback
+    /// until a `NotificationSource` is attached via `with_notifications`.
     pub fn new() -> Self {
         Self {
             host: RwLock::new(None),
@@ -141,6 +149,8 @@ impl NotificationsPlugin {
         }
     }
 
+    /// Attaches a canonical `NotificationSource` for kernel-driven attention
+    /// and terminal activity observation.
     pub fn with_notifications(mut self, source: Option<NotificationSource>) -> Self {
         self.notification_source = source;
         self

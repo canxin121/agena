@@ -9,12 +9,16 @@ use serde::{Deserialize, Serialize};
 /// never uses that tool name as a provider function name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ToolApiFunction {
+    /// Lists available execution tools (`tools_list`).
     #[serde(rename = "tools_list")]
     List,
+    /// Retrieves schema and usage help for one or more tools (`tools_help`).
     #[serde(rename = "tools_help")]
     Help,
+    /// Invokes a named execution tool (`tools_call`).
     #[serde(rename = "tools_call")]
     Call,
+    /// Lists installed plugins and their exposed tools (`plugins_list`).
     #[serde(rename = "plugins_list")]
     PluginsList,
 }
@@ -69,6 +73,7 @@ impl ToolApiFunction {
         }
     }
 
+    /// Parses a provider-facing gateway function name into a `ToolApiFunction`.
     pub fn from_function_name(name: &str) -> Option<Self> {
         match name {
             "tools_list" => Some(Self::List),

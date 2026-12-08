@@ -55,7 +55,9 @@ fn now_ms() -> i64 {
 /// Runtime capabilities supplied at the bundled-plugin composition boundary.
 #[derive(Clone)]
 pub struct NotificationSource {
+    /// Read-only kernel observer used to watch session execution and interaction events.
     pub reader: KernelReader,
+    /// Persistent instance-state repository used to store attention leases and cursors.
     pub state: Arc<dyn InstanceStateRepository>,
 }
 

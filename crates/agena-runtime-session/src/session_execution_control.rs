@@ -15,6 +15,7 @@ pub struct SessionExecutionControlError {
 }
 
 impl SessionExecutionControlError {
+    /// Creates an internal execution-control error from a diagnostic value.
     pub fn internal(diagnostic: impl std::fmt::Display) -> Self {
         Self {
             failure: crate::service_failure::unexpected_service_failure(
@@ -25,6 +26,7 @@ impl SessionExecutionControlError {
         }
     }
 
+    /// Creates an internal execution-control error from an error's formatted source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::internal(agena_failure::diagnostic::format_error_chain(error))
     }

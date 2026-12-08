@@ -4,6 +4,7 @@
 
 use super::*;
 
+/// Frozen tool-call and result summary included in a `PromptEntry`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptTool {
     pub id: ToolId,
@@ -13,6 +14,7 @@ pub struct PromptTool {
     pub result: Option<serde_json::Value>,
 }
 
+/// Single transcript entry paired with its round, tool, and interaction facts in a `PromptView`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptEntry {
     pub entry: EntryView,
@@ -21,6 +23,7 @@ pub struct PromptEntry {
     pub interaction: Option<InteractionView>,
 }
 
+/// Opaque provider-state replay record captured for a prior round in a `PromptView`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptReplay {
     pub round_id: RoundId,
@@ -44,6 +47,7 @@ pub struct PromptView {
 }
 
 impl RoundHandle {
+    /// Reads the immutable `PromptView` manifest captured when this round began.
     pub async fn prompt(&self) -> Result<ReadView<PromptView>> {
         self.attempt
             .inner

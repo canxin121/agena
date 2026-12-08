@@ -15,8 +15,11 @@ use crate::sdk::PluginKey;
 /// A configured plugin that cannot enter its initialization phase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginActivationBlock {
+    /// Canonical plugin id that was blocked from activation.
     pub plugin_id: String,
+    /// Stable machine-readable reason code (e.g. `required_dependency_unavailable`).
     pub code: &'static str,
+    /// Human-readable diagnostic explaining why activation was blocked.
     pub message: String,
     /// Required dependency ids directly responsible for the block.
     pub dependencies: Vec<String>,
@@ -25,7 +28,9 @@ pub struct PluginActivationBlock {
 /// Stable activation order and plugins rejected before transport loading.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginActivationPlan {
+    /// Enabled, unblocked plugin ids in deterministic activation order.
     pub ordered: Vec<String>,
+    /// Enabled plugin ids blocked from activation, keyed by plugin id.
     pub blocked: BTreeMap<String, PluginActivationBlock>,
 }
 
@@ -264,36 +269,58 @@ fn after_ids(configured: &ConfiguredPlugin) -> impl Iterator<Item = String> + '_
     configured.activation.after.iter().map(ToString::to_string)
 }
 
+/// Action the host reload planner selects for a single configured plugin.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginReloadAction {
+    /// Load a newly added enabled plugin.
     Add,
+    /// Keep the existing live plugin instance without restarting it.
     Reuse,
+    /// Shut down the previous instance and start a fresh one.
     Restart,
+    /// Shut down and remove a plugin that is no longer configured.
     Remove,
+    /// Leave the plugin unloaded because it is disabled in the target config.
     Disabled,
+    /// Leave the plugin unloaded because activation dependencies are blocked.
     Blocked,
 }
 
+/// Reason contributing to a [`PluginReloadDecision`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginReloadReason {
+    /// Plugin was not present in the previous configuration.
     Added,
+    /// Plugin was removed from the target configuration.
     Removed,
+    /// Plugin transitioned from disabled to enabled.
     Enabled,
+    /// Plugin is disabled in the target configuration.
     Disabled,
+    /// Plugin configuration changed relative to the previous snapshot.
     ConfigurationChanged,
+    /// Recursive activation epoch changed due to an upstream dependency update.
     DependencyEpochChanged,
+    /// Declared service binding changed.
     ServiceBindingChanged,
+    /// Activation blocker status changed between snapshots.
     BlockerChanged,
+    /// Static in-process plugins are always recreated on reload.
     InProcessStatic,
+    /// Previous live runtime instance was unavailable for reuse.
     RuntimeUnavailable,
 }
 
+/// Planned reload action and causal diagnostics for one plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginReloadDecision {
+    /// Canonical key of the plugin this decision applies to.
     pub plugin_id: PluginKey,
+    /// Selected reload action.
     pub action: PluginReloadAction,
+    /// Ordered reasons that produced `action`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<PluginReloadReason>,
     /// Direct upstream plugins whose changed activation/provider epoch forced
@@ -302,13 +329,16 @@ pub struct PluginReloadDecision {
     pub triggered_by: Vec<PluginKey>,
 }
 
+/// Complete reload diff across all plugins present in the previous or target config.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginReloadPlan {
+    /// Per-plugin reload decisions sorted by plugin id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<PluginReloadDecision>,
 }
 
 impl PluginReloadPlan {
+    /// Return the set of plugin ids whose existing live instances can be reused.
     pub fn reusable_plugin_ids(&self) -> BTreeSet<String> {
         self.decisions
             .iter()
@@ -317,6 +347,7 @@ impl PluginReloadPlan {
             .collect()
     }
 
+    /// Look up the reload decision for `plugin_id`.
     pub fn decision(&self, plugin_id: &str) -> Option<&PluginReloadDecision> {
         self.decisions
             .iter()

@@ -56,6 +56,7 @@ pub struct GeminiInteractionsGenerationConfig {
 }
 
 impl GeminiInteractionsGenerationConfig {
+    /// Returns `true` when no Gemini Interactions generation overrides are configured.
     pub fn is_empty(&self) -> bool {
         self.thinking_level.is_none()
             && self.thinking_summaries.is_none()

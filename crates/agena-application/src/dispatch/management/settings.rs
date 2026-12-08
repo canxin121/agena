@@ -23,6 +23,7 @@ struct WorkspaceSettings {
 }
 
 impl Application {
+    /// Dispatches a read-only configuration/settings query.
     pub async fn query_settings(&self, query: SettingsQuery) -> Result<Value, ApplicationError> {
         let (workspace_id, workspace_root) = match &query {
             SettingsQuery::GetLayer {
@@ -213,6 +214,7 @@ impl Application {
         .await?
     }
 
+    /// Dispatches a side-effectful configuration/settings command.
     pub async fn command_settings(
         &self,
         command: SettingsCommand,

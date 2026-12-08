@@ -29,14 +29,18 @@ pub(super) fn plugin_error_from_rpc(error: ErrorObject, context: &str) -> Plugin
 
 /// Handle to a streaming tool execution.
 pub struct ToolStreamHandle {
+    /// Unique identifier correlating stream chunks and terminal events.
     pub stream_id: String,
+    /// Receiver yielding incremental tool output chunks.
     pub chunks: tokio::sync::mpsc::Receiver<ToolStreamChunk>,
+    /// Oneshot receiver delivering the terminal stream summary or error.
     pub end: tokio::sync::oneshot::Receiver<Result<ToolStreamEnd, PluginError>>,
 }
 
 #[async_trait]
 /// Transport used by the plugin host to talk to a plugin.
 pub trait PluginTransport: Send + Sync + 'static {
+    /// Run the plugin's `meta/init` handshake using replayable `initialization` data.
     async fn initialize(
         &self,
         initialization: initialization::PluginInitialization,
@@ -44,6 +48,7 @@ pub trait PluginTransport: Send + Sync + 'static {
         initialization.initialize(self).await
     }
 
+    /// Send a JSON-RPC request for `method` with `params` and await the JSON result.
     async fn dispatch(
         &self,
         method: &str,
@@ -63,11 +68,13 @@ pub trait PluginTransport: Send + Sync + 'static {
             .map_err(|error| TransportError::Plugin(crate::schema::output_contract_error(error)))
     }
 
+    /// Send a fire-and-forget JSON-RPC notification (defaulting to `dispatch` and discarding the result).
     async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), TransportError> {
         let _ = self.dispatch(method, params).await?;
         Ok(())
     }
 
+    /// Attach a scoped [`HostClient`] callback handle to this transport.
     async fn attach_host(&self, _host: Arc<dyn HostClient>) -> Result<(), TransportError> {
         Ok(())
     }
@@ -123,6 +130,7 @@ pub trait PluginTransport: Send + Sync + 'static {
         Ok(true)
     }
 
+    /// Start a streaming tool invocation if supported by this transport, returning `Ok(None)` otherwise.
     async fn invoke_stream(
         &self,
         _input: ToolInvokeInput,
@@ -130,6 +138,7 @@ pub trait PluginTransport: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Deliver an out-of-band stream event (e.g. HTTP callback chunk/end/error) to this transport.
     async fn ingest_stream_event(
         &self,
         _method: &str,
@@ -166,6 +175,7 @@ pub trait PluginTransport: Send + Sync + 'static {
         }
     }
 
+    /// Release underlying OS resources, sockets, or child processes immediately.
     async fn close(&self) -> Result<(), TransportError> {
         Ok(())
     }

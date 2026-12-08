@@ -6,7 +6,10 @@ use agena_plugin_host::sdk::host_api::{
 use agena_plugin_host::sdk::{InitContext, InitOutcome, PluginError, Result, ToolInvokeOutput};
 use std::sync::{Arc, OnceLock};
 
+/// Canonical plugin ID for the bundled sub-agent delegation plugin (`agena.agent`).
 pub const AGENT_PLUGIN_ID: &str = "agena.agent";
+
+/// Built-in plugin exposing sub-agent communication and delegation tools.
 pub struct AgentPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -33,6 +36,7 @@ pub struct AgentPlugin {
         )
 )]
 impl AgentPlugin {
+    /// Creates a new `AgentPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

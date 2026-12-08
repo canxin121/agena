@@ -12,6 +12,7 @@ use crate::CapabilityFamily;
 pub struct ModelMetadataRegistry;
 
 impl ModelMetadataRegistry {
+    /// Infers baseline `ModelMetadata` (lifecycle, context window, and sampling defaults) for `model`.
     pub fn metadata_for_family(&self, _family: CapabilityFamily, model: &str) -> ModelMetadata {
         let normalized_model = normalize_model(model);
         ModelMetadata {
@@ -48,6 +49,7 @@ impl ModelMetadataRegistry {
     }
 }
 
+/// Returns the process-wide default `ModelMetadataRegistry`.
 pub fn default_model_metadata_registry() -> &'static ModelMetadataRegistry {
     static REGISTRY: LazyLock<ModelMetadataRegistry> =
         LazyLock::new(ModelMetadataRegistry::default);

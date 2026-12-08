@@ -23,6 +23,7 @@ pub struct SessionListItem {
 }
 
 impl SessionListItem {
+    /// Returns `true` if the session title or ID matches `query` case-insensitively.
     pub fn matches_query(&self, query: &str) -> bool {
         let query = query.to_ascii_lowercase();
         self.title.to_ascii_lowercase().contains(query.as_str())
@@ -70,6 +71,7 @@ pub struct SessionListPresentation {
 }
 
 impl SessionListPresentation {
+    /// Creates a new `SessionListPresentation` initialized with a search query.
     pub fn new(initial_search_query: impl Into<String>) -> Self {
         Self {
             search_query: initial_search_query.into(),
@@ -77,6 +79,7 @@ impl SessionListPresentation {
         }
     }
 
+    /// Returns a borrowed `SessionListView` snapshot of the current list state.
     pub fn view(&self) -> SessionListView<'_> {
         SessionListView {
             items: self.list.items.as_slice(),
@@ -86,22 +89,27 @@ impl SessionListPresentation {
         }
     }
 
+    /// Returns the active `SessionViewMode` filter.
     pub fn view_mode(&self) -> SessionViewMode {
         self.view_mode
     }
 
+    /// Returns the root session ID when filtering by subtree, if set.
     pub fn subtree_root_id(&self) -> Option<i64> {
         self.subtree_root_id
     }
 
+    /// Returns a reference to the currently selected `SessionListItem`, if any.
     pub fn current_selected(&self) -> Option<&SessionListItem> {
         self.list.selected_item()
     }
 
+    /// Returns the session ID of the currently selected item, if any.
     pub fn current_selected_id(&self) -> Option<i64> {
         self.current_selected().map(|item| item.session_id)
     }
 
+    /// Selects the visible item matching `session_id` and returns `true` if found.
     pub fn select_by_id(&mut self, session_id: i64) -> bool {
         let Some(index) = self
             .list
@@ -159,6 +167,7 @@ impl SessionListPresentation {
         }
     }
 
+    /// Updates the favorite flag for `session_id` in both source and visible items.
     pub fn set_item_favorite(&mut self, session_id: i64, favorite: bool) {
         for item in self.source_items.iter_mut().chain(&mut self.list.items) {
             if item.session_id == session_id {
@@ -212,6 +221,7 @@ impl SessionListPresentation {
         }
     }
 
+    /// Updates the list search query and refreshes the visible items.
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         let _ = self.update(SessionListAction::SetSearchQuery(query.into()));
     }

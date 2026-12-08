@@ -2,6 +2,7 @@
 
 use serde_json::Value as JsonValue;
 
+/// Pre-compiled JSON Schema validator with Agena `x-agena-aliases` expansion applied.
 pub struct CompiledSchema(jsonschema::Validator);
 
 impl std::fmt::Debug for CompiledSchema {
@@ -11,6 +12,7 @@ impl std::fmt::Debug for CompiledSchema {
 }
 
 impl CompiledSchema {
+    /// Expand Agena property aliases in `schema` and compile a format-validating JSON Schema validator.
     pub fn new(schema: &JsonValue) -> Result<Self, String> {
         let mut normalized = schema.clone();
         expand_agena_property_aliases(&mut normalized);
@@ -21,6 +23,7 @@ impl CompiledSchema {
             .map_err(|error| format!("invalid JSON Schema: {error}"))
     }
 
+    /// Validate `value` against the compiled schema, returning the first JSON-pointer error if invalid.
     pub fn validate(&self, value: &JsonValue) -> Result<(), String> {
         let Some(error) = self.0.iter_errors(value).next() else {
             return Ok(());

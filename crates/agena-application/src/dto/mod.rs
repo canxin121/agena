@@ -85,24 +85,29 @@ pub struct SearchPaginationQuery {
 }
 
 impl CursorPaginationQuery {
+    /// Returns the optional continuation cursor for this page request.
     pub fn cursor(&self) -> Option<&str> {
         self.cursor.as_deref()
     }
 
+    /// Returns the optional maximum page size requested.
     pub const fn limit(&self) -> Option<u64> {
         self.limit
     }
 }
 
 impl SearchPaginationQuery {
+    /// Returns the optional continuation cursor for this filtered page request.
     pub fn cursor(&self) -> Option<&str> {
         self.pagination.cursor()
     }
 
+    /// Returns the optional maximum page size for this filtered page request.
     pub const fn limit(&self) -> Option<u64> {
         self.pagination.limit()
     }
 
+    /// Returns the optional free-text search filter for this query.
     pub fn search(&self) -> Option<&str> {
         self.search.as_deref()
     }

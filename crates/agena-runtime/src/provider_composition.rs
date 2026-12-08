@@ -136,6 +136,7 @@ pub async fn dispatch_provider_list_patch(
         .map(Some)
 }
 
+/// Applies a provider-list diff patch in place, updating or replacing entries according to configured rules.
 pub fn apply_provider_list_patch<T>(
     target: &mut T,
     patch: ProviderListPatch,

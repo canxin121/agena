@@ -5,25 +5,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Maximum number of tasks allowed in a single agent team board.
 pub const MAX_TEAM_TASKS: usize = 256;
+/// Maximum serialized byte size of a team's persisted state.
 pub const MAX_TEAM_STATE_BYTES: usize = 512 * 1024;
+/// Maximum character length of a team identifier.
 pub const MAX_TEAM_NAME_LEN: usize = 64;
+/// Maximum character length of a team task title.
 pub const MAX_TASK_TITLE_LEN: usize = 200;
+/// Maximum character length of a team task description.
 pub const MAX_TASK_DESCRIPTION_LEN: usize = 8 * 1024;
+/// Maximum character length of a completed task's result summary.
 pub const MAX_TASK_SUMMARY_LEN: usize = 4 * 1024;
 
+/// Lifecycle status of a task on an agent team's task board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentTeamTaskStatus {
+    /// Waiting to be claimed or unblocked.
     #[default]
     Pending,
+    /// Actively being worked on by an assigned teammate.
     InProgress,
+    /// Finished successfully.
     Completed,
+    /// Explicitly marked blocked pending external resolution.
     Blocked,
+    /// Cancelled and will not be executed.
     Cancelled,
 }
 
 impl AgentTeamTaskStatus {
+    /// Returns the canonical snake_case representation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -34,11 +47,13 @@ impl AgentTeamTaskStatus {
         }
     }
 
+    /// Returns `true` when the task has reached a terminal state (`Completed` or `Cancelled`).
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Cancelled)
     }
 }
 
+/// Durable record for one task on an agent team board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamTask {
     pub id: String,
@@ -57,6 +72,7 @@ pub struct AgentTeamTask {
     pub updated_at_ms: i64,
 }
 
+/// Projected view of an `AgentTeamTask` enriched with dependency readiness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamTaskView {
     #[serde(flatten)]
@@ -68,6 +84,7 @@ pub struct AgentTeamTaskView {
     pub open_blockers: Vec<String>,
 }
 
+/// Point-in-time status snapshot of one member in an agent team.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamMemberSnapshot {
     pub name: String,
@@ -87,6 +104,7 @@ pub struct AgentTeamMemberSnapshot {
     pub joined_at_ms: i64,
 }
 
+/// Aggregate resource-budget usage and limits for an agent team.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamBudgetSnapshot {
     pub active_subagents: usize,
@@ -121,6 +139,7 @@ impl PartialEq for AgentTeamBudgetSnapshot {
 
 impl Eq for AgentTeamBudgetSnapshot {}
 
+/// Summary task counts grouped by status and readiness.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamTaskCounts {
     pub total: usize,
@@ -132,6 +151,7 @@ pub struct AgentTeamTaskCounts {
     pub cancelled: usize,
 }
 
+/// Full read-model snapshot of an agent team's membership, tasks, and budget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamSnapshot {
     pub name: String,
@@ -150,6 +170,7 @@ pub struct AgentTeamSnapshot {
     pub budget: Option<AgentTeamBudgetSnapshot>,
 }
 
+/// HTTP request body for shutting down a teammate or disbanding a team.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentTeamShutdownHttpRequest {
@@ -161,12 +182,14 @@ pub struct AgentTeamShutdownHttpRequest {
     pub summary: Option<String>,
 }
 
+/// HTTP response payload returning the active team attached to a session, if any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamSessionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<AgentTeamSnapshot>,
 }
 
+/// Single file status entry inside a teammate's Git worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamWorktreeStatusEntry {
     pub path: String,
@@ -174,6 +197,7 @@ pub struct AgentTeamWorktreeStatusEntry {
     pub status: String,
 }
 
+/// Diff summary and patch text for a teammate's isolated Git worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamWorktreeDiff {
     pub member_name: String,
@@ -190,6 +214,7 @@ pub struct AgentTeamWorktreeDiff {
     pub truncated: bool,
 }
 
+/// HTTP request body for integrating a teammate's worktree changes into the parent workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentTeamWorktreeIntegrateHttpRequest {
@@ -201,6 +226,7 @@ pub struct AgentTeamWorktreeIntegrateHttpRequest {
     pub cleanup_after: bool,
 }
 
+/// Result of checking or applying a teammate's worktree changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamWorktreeIntegrateResult {
     pub member_name: String,
@@ -213,6 +239,7 @@ pub struct AgentTeamWorktreeIntegrateResult {
     pub message: String,
 }
 
+/// HTTP request body for discarding a teammate's isolated worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentTeamWorktreeDiscardHttpRequest {
@@ -221,6 +248,7 @@ pub struct AgentTeamWorktreeDiscardHttpRequest {
     pub force: bool,
 }
 
+/// Result of discarding a teammate's isolated worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentTeamWorktreeDiscardResult {
     pub member_name: String,

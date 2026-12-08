@@ -48,14 +48,19 @@ pub struct SessionOwner {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SessionSurface {
+    /// Local authenticated surface (Web, TUI, CLI, or API).
     #[default]
     Local,
+    /// One-to-one external chat conversation.
     Direct,
+    /// Multi-party external chat room or interactive channel.
     Group,
+    /// One-to-many broadcast surface.
     Broadcast,
 }
 
 impl SessionSurface {
+    /// Returns the canonical snake_case surface name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
@@ -65,6 +70,7 @@ impl SessionSurface {
         }
     }
 
+    /// Parses a canonical snake_case surface name.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "local" => Some(Self::Local),

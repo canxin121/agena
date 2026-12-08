@@ -14,6 +14,7 @@ pub struct InputDialogState<TAction> {
 }
 
 impl<TAction> InputDialogState<TAction> {
+    /// Creates a new `InputDialogState` with title, prompt, editor, and submit action.
     pub fn new(title: String, prompt: String, input: Editor, action: TAction) -> Self {
         Self {
             title,
@@ -32,6 +33,7 @@ pub enum InputDialogKeyResult<TAction> {
     Submit(TAction, String),
 }
 
+/// Handles a `KeyEvent` for an `InputDialogState` and returns the resulting outcome.
 pub fn drive_input_dialog_key<TAction: Clone>(
     dialog: &mut InputDialogState<TAction>,
     key: KeyEvent,

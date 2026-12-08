@@ -17,6 +17,7 @@ impl PartialEq for ExecutionTool {
 }
 
 impl ExecutionTool {
+    /// Wraps a `RegisteredTool` into an `ExecutionTool` without an explicit alias override.
     pub fn from_registered_tool(registered: RegisteredTool) -> Self {
         Self {
             registered,
@@ -24,10 +25,12 @@ impl ExecutionTool {
         }
     }
 
+    /// Returns a reference to the underlying `RegisteredTool` descriptor.
     pub fn registered(&self) -> &RegisteredTool {
         &self.registered
     }
 
+    /// Consumes this wrapper and returns the underlying `RegisteredTool`.
     pub fn into_registered(self) -> RegisteredTool {
         self.registered
     }
@@ -88,6 +91,7 @@ pub(super) struct FrozenToolCatalog {
 }
 
 impl FrozenToolCatalog {
+    /// Builds an immutable, indexed tool catalog from the given registered tool entries.
     pub fn new(entries: Vec<RegisteredTool>) -> Self {
         let mut canonical = std::collections::HashMap::with_capacity(entries.len());
         let mut aliases = std::collections::HashMap::with_capacity(entries.len());
@@ -121,6 +125,7 @@ impl FrozenToolCatalog {
         }
     }
 
+    /// Resolves a canonical or unambiguous short tool name to its `RegisteredTool`.
     pub fn lookup(&self, name: &str) -> Option<&RegisteredTool> {
         let index = self
             .canonical
@@ -130,10 +135,12 @@ impl FrozenToolCatalog {
         self.entries.get(index)
     }
 
+    /// Returns `true` if `name` is a unique (non-colliding) short tool name in this catalog.
     pub fn short_is_unique(&self, name: &str) -> bool {
         self.short_counts.get(name) == Some(&1)
     }
 
+    /// Constructs an `ExecutionTool` with the catalog's resolved callable name for `index`.
     pub fn named(&self, index: usize, registered: RegisteredTool) -> ExecutionTool {
         ExecutionTool {
             registered,
@@ -142,6 +149,7 @@ impl FrozenToolCatalog {
     }
 }
 
+/// Suggests up to `limit` similar candidate tool names for an unknown `requested` name.
 pub fn suggest_tool_names<I, T>(requested: &str, candidates: I, limit: usize) -> Vec<String>
 where
     I: IntoIterator<Item = T>,
@@ -208,6 +216,7 @@ pub(crate) fn unknown_tool_hint(requested: &str, suggestions: Vec<String>) -> To
     }))
 }
 
+/// Returns `true` if `name` matches `registered_tool`'s canonical name or compact call name.
 pub fn registered_tool_matches_name(registered_tool: &RegisteredTool, name: &str) -> bool {
     registered_tool.canonical_name() == name
         || compact_tool_call_name(registered_tool.canonical_name().as_str()) == name
@@ -352,6 +361,7 @@ impl ToolError {
         }
     }
 
+    /// Returns an actionable user/model-facing diagnostic message for recoverable input or patch errors.
     pub fn actionable_message(&self) -> Option<String> {
         match self {
             Self::InvalidPatch(diagnostic) => Some(diagnostic.to_string()),
@@ -370,10 +380,12 @@ impl ToolError {
         }
     }
 
+    /// Creates a `ToolError::InvalidPatch` from a diagnostic value.
     pub fn invalid_patch(diagnostic: impl std::fmt::Display) -> Self {
         Self::InvalidPatch(ToolDiagnostic(diagnostic.to_string()))
     }
 
+    /// Creates a `ToolError::InvalidInput` from a diagnostic value.
     pub fn invalid_input(diagnostic: impl std::fmt::Display) -> Self {
         Self::InvalidInput {
             diagnostic: ToolDiagnostic(diagnostic.to_string()),
@@ -381,6 +393,7 @@ impl ToolError {
         }
     }
 
+    /// Creates a `ToolError::InvalidInput` from an error's formatted source chain.
     pub fn invalid_input_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::invalid_input(agena_failure::diagnostic::format_error_chain(error))
     }
@@ -422,6 +435,7 @@ impl ToolError {
         Self::trusted_worker_failure(public, message)
     }
 
+    /// Creates a `ToolError::InvalidInput` recording a structured field validation issue.
     pub fn invalid_field(
         field: impl AsRef<str>,
         kind: agena_failure::FieldIssueKind,
@@ -433,14 +447,17 @@ impl ToolError {
         }
     }
 
+    /// Creates a `ToolError` wrapping an internal plugin diagnostic message.
     pub fn plugin(diagnostic: impl std::fmt::Display) -> Self {
         Self::from_plugin_error(agena_plugin_host::sdk::PluginError::internal(diagnostic))
     }
 
+    /// Creates a `ToolError` wrapping an error's formatted source chain as a plugin error.
     pub fn plugin_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::from_plugin_error(agena_plugin_host::sdk::PluginError::internal_error(error))
     }
 
+    /// Converts a `PluginError` into the corresponding `ToolError` variant.
     pub fn from_plugin_error(error: agena_plugin_host::sdk::PluginError) -> Self {
         if error.kind == agena_plugin_host::sdk::PluginErrorKind::Cancelled {
             return Self::Cancelled;
@@ -826,12 +843,14 @@ const _: fn(&ToolExecutor) = |executor| {
 unsafe impl Send for ToolExecutor {}
 unsafe impl Sync for ToolExecutor {}
 
+/// Callback that verifies read permission for a resolved filesystem path.
 pub type ReadPathAuthorizer = dyn Fn(&std::path::Path) -> Result<(), ToolError> + Send + Sync;
 
 /// Bound to one invocation's existing approval authority, never model input.
 pub type PathEffectAuthorizer =
     dyn Fn(agena_domain::AccessKind, &std::path::Path) -> Result<(), ToolError> + Send + Sync;
 
+/// Callback that validates and binds an ingested media `AttachmentItem` to the active session.
 pub type MediaInputBinder = dyn Fn(agena_domain::AttachmentItem) -> Result<agena_domain::AttachmentItem, ToolError>
     + Send
     + Sync;

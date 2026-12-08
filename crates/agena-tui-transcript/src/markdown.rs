@@ -19,6 +19,7 @@ use ratatui::{
 use unicode_linebreak::linebreaks;
 use unicode_width::UnicodeWidthStr;
 
+/// Appends prefixed plain multiline text to `out`, wrapping to `width`.
 pub fn push_multiline(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -36,6 +37,7 @@ pub fn push_multiline(
     }
 }
 
+/// Sanitizes and renders markdown `text` into prefixed `RenderedLine` rows.
 pub fn push_markdown(out: &mut Vec<RenderedLine>, prefix: &str, text: &str, width: u16) {
     let sanitized = sanitize_terminal_text(text);
     let markdown = trim_empty_line_edges(sanitized.as_str());
@@ -92,6 +94,7 @@ pub fn push_markdown(out: &mut Vec<RenderedLine>, prefix: &str, text: &str, widt
     flush_markdown_chunk(out, prefix, &mut chunk, width);
 }
 
+/// Wraps a plain text line with distinct initial and continuation prefixes.
 pub fn push_wrapped_line(
     out: &mut Vec<RenderedLine>,
     initial_prefix: &str,
@@ -118,6 +121,7 @@ pub fn push_wrapped_line(
     }
 }
 
+/// Wraps a styled `Line` with distinct initial and continuation prefixes.
 pub fn push_wrapped_rich_line(
     out: &mut Vec<RenderedLine>,
     initial_prefix: &str,
@@ -191,6 +195,7 @@ pub fn push_wrapped_rich_line(
     }
 }
 
+/// Prepends `prefix` to a styled `Line` if `prefix` is non-empty.
 pub fn prefix_rich_line(prefix: &str, line: Line<'static>) -> Line<'static> {
     if prefix.is_empty() {
         return line;
@@ -207,6 +212,7 @@ pub fn prefix_rich_line(prefix: &str, line: Line<'static>) -> Line<'static> {
     }
 }
 
+/// Converts a borrowed ratatui `Line` into an owned `'static` `Line`.
 pub fn owned_line(line: &Line<'_>) -> Line<'static> {
     Line {
         style: line.style,
@@ -226,6 +232,7 @@ pub fn truncate_rich_line(line: Line<'static>, max_width: usize) -> Line<'static
     truncate_line_display_width(line, max_width, Some("…")).0
 }
 
+/// Flushes an accumulated slice of markdown lines into `out` and clears `chunk`.
 pub fn flush_markdown_chunk(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -263,6 +270,7 @@ pub enum TableColumnAlignment {
 const MARKDOWN_TABLE_HORIZONTAL_PADDING: usize = 1;
 const MARKDOWN_TABLE_MIN_CONTENT_WIDTH: usize = 1;
 
+/// Detects a fenced code block delimiter on `line`, returning its fence metadata.
 pub fn markdown_fence_delimiter(line: &str) -> Option<MarkdownFence> {
     let trimmed = line.trim_start();
     let marker = trimmed.chars().next()?;
@@ -273,6 +281,7 @@ pub fn markdown_fence_delimiter(line: &str) -> Option<MarkdownFence> {
     (len >= 3).then_some(MarkdownFence { marker, len })
 }
 
+/// Returns `true` if `header` and `delimiter` form a valid markdown table header.
 pub fn is_markdown_table_header(header: &str, delimiter: &str) -> bool {
     if !header.contains('|') {
         return false;
@@ -280,11 +289,13 @@ pub fn is_markdown_table_header(header: &str, delimiter: &str) -> bool {
     parse_markdown_table_alignment(delimiter).is_some()
 }
 
+/// Returns `true` if `line` appears to be a pipe-delimited markdown table row.
 pub fn looks_like_markdown_table_row(line: &str) -> bool {
     let trimmed = line.trim();
     !trimmed.is_empty() && trimmed.contains('|')
 }
 
+/// Parses and renders a markdown table into box-drawn or fallback `RenderedLine` rows.
 pub fn push_markdown_table(out: &mut Vec<RenderedLine>, prefix: &str, lines: &[&str], width: u16) {
     if lines.len() < 2 {
         for line in lines {
@@ -407,6 +418,7 @@ pub fn push_markdown_table(out: &mut Vec<RenderedLine>, prefix: &str, lines: &[&
     );
 }
 
+/// Renders a markdown table in a compact stacked fallback format for narrow widths.
 pub fn push_markdown_table_fallback(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -440,6 +452,7 @@ pub fn push_markdown_table_fallback(
     }
 }
 
+/// Parses column alignment markers from a markdown table delimiter row.
 pub fn parse_markdown_table_alignment(line: &str) -> Option<Vec<TableColumnAlignment>> {
     let cells = parse_markdown_table_row(line);
     if cells.is_empty() {
@@ -465,6 +478,7 @@ pub fn parse_markdown_table_alignment(line: &str) -> Option<Vec<TableColumnAlign
         .collect()
 }
 
+/// Splits a markdown table row into trimmed cell strings.
 pub fn parse_markdown_table_row(line: &str) -> Vec<String> {
     let trimmed = line.trim();
     let content = trimmed.strip_prefix('|').unwrap_or(trimmed);
@@ -495,6 +509,7 @@ pub fn parse_markdown_table_row(line: &str) -> Vec<String> {
     cells
 }
 
+/// Pads or truncates column alignments to match `column_count`.
 pub fn normalize_table_alignments(
     mut alignments: Vec<TableColumnAlignment>,
     column_count: usize,
@@ -503,6 +518,7 @@ pub fn normalize_table_alignments(
     alignments
 }
 
+/// Renders inline math and markdown inside a table cell to plain display text.
 pub fn markdown_table_cell_text(cell: &str) -> String {
     let cell = inline_math_unicode_text(cell);
     let rendered = agena_tui::markdown::render_compact_markdown_lines(&cell);
@@ -516,6 +532,7 @@ pub fn markdown_table_cell_text(cell: &str) -> String {
         .to_string()
 }
 
+/// Computes balanced column widths fitting within the available character `budget`.
 pub fn compute_table_column_widths(rows: &[Vec<String>], budget: usize) -> Vec<usize> {
     if rows.is_empty() {
         return Vec::new();
@@ -583,6 +600,7 @@ pub fn fit_table_column_widths(natural_widths: &[usize], budget: usize) -> Vec<u
     widths
 }
 
+/// Renders a single wrapped table row with column borders and alignment.
 pub fn render_table_row(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -634,6 +652,7 @@ pub fn render_table_row(
     }
 }
 
+/// Appends a horizontal table border line matching `widths`.
 pub fn push_table_border(
     out: &mut Vec<RenderedLine>,
     prefix: &str,
@@ -663,6 +682,7 @@ pub fn push_table_border(
     );
 }
 
+/// Wraps a table cell string to fit within `width` display columns.
 pub fn wrap_table_cell(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return vec![String::new()];
@@ -680,6 +700,7 @@ pub fn wrap_table_cell(text: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
+/// Truncates and aligns a table cell string to exactly `width` display columns.
 pub fn pad_table_cell(text: &str, width: usize, alignment: TableColumnAlignment) -> String {
     let visible = truncate_display_width(text, width);
     let visible_width = UnicodeWidthStr::width(visible.as_str());
@@ -695,6 +716,7 @@ pub fn pad_table_cell(text: &str, width: usize, alignment: TableColumnAlignment)
     }
 }
 
+/// Wraps styled `Span` slices across lines with initial and continuation widths.
 pub fn wrap_rich_line(
     spans: &[Span<'static>],
     initial_width: usize,

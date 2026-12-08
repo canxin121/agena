@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 #[error("constraint violation: {0}")]
 pub struct ContentBlockError(String);
 
+/// Default target size (32 KiB) for sealed immutable UTF-8 text blocks.
 pub const DEFAULT_TEXT_BLOCK_BYTES: usize = 32 * 1024;
 const MAX_TEXT_BLOCK_BYTES: usize = 1024 * 1024;
 
@@ -28,6 +29,8 @@ pub struct ImmutableTextBlock {
 }
 
 impl ImmutableTextBlock {
+    /// Reconstructs and validates a persisted text block against its byte range,
+    /// UTF-8 validity, size cap, and SHA-256 digest.
     pub fn from_stored(
         start: u64,
         end: u64,
@@ -52,15 +55,19 @@ impl ImmutableTextBlock {
         })
     }
 
+    /// Inclusive starting byte offset within the text stream.
     pub fn start(&self) -> u64 {
         self.start
     }
+    /// Exclusive ending byte offset within the text stream.
     pub fn end(&self) -> u64 {
         self.end
     }
+    /// Raw UTF-8 bytes contained in this block.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    /// SHA-256 digest of `bytes`.
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
@@ -86,6 +93,8 @@ pub struct TextBlockPush {
     pub block: Option<ImmutableTextBlock>,
 }
 
+/// Incremental UTF-8 text block assembler that seals blocks on byte budgets
+/// and explicit checkpoints without splitting multi-byte code points.
 pub struct TextBlockAssembler {
     target_bytes: usize,
     emitted_head: u64,
@@ -93,6 +102,7 @@ pub struct TextBlockAssembler {
 }
 
 impl TextBlockAssembler {
+    /// Creates a new assembler starting at byte offset `start` with block target `target_bytes`.
     pub fn new(start: u64, target_bytes: usize) -> Result<Self, ContentBlockError> {
         if !(4..=MAX_TEXT_BLOCK_BYTES).contains(&target_bytes) {
             return Err(ContentBlockError(
@@ -106,9 +116,11 @@ impl TextBlockAssembler {
         })
     }
 
+    /// Number of uncommitted bytes currently buffered.
     pub fn pending_bytes(&self) -> usize {
         self.pending.len()
     }
+    /// Uncommitted UTF-8 text currently buffered.
     pub fn pending_text(&self) -> &str {
         &self.pending
     }
@@ -117,6 +129,8 @@ impl TextBlockAssembler {
         self.emitted_head + self.pending.len() as u64
     }
 
+    /// Admits up to one block's remaining capacity from `input`, sealing a block
+    /// when the target size is reached or the next code point does not fit.
     pub fn push(&mut self, input: &str) -> Result<TextBlockPush, ContentBlockError> {
         let mut take = input.len().min(self.target_bytes - self.pending.len());
         while !input.is_char_boundary(take) {

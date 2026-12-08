@@ -19,11 +19,14 @@ const MAX_PROFILE_COUNT: usize = 128;
 const MAX_PROFILE_EXTENDS: usize = 32;
 const MAX_PROFILE_ENTRIES: usize = 512;
 
+/// Named deployment profile that layers mutations over `plugins.list`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginProfile {
+    /// Parent profile ids applied before this profile's own entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extends: Vec<String>,
+    /// Per-plugin profile operations keyed by canonical plugin id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, PluginProfileEntry>,
 }
@@ -75,44 +78,62 @@ fn escape_pointer_segment(value: &str) -> String {
     value.replace('~', "~0").replace('/', "~1")
 }
 
+/// Mutation applied by a [`PluginProfile`] to a single plugin entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginProfileEntry {
     /// Add a new stable-id row or replace an existing row completely.
     Replace {
+        /// Full replacement plugin configuration.
         plugin: ConfiguredPlugin,
     },
     /// Patch an existing row. `settings_patch` uses JSON Merge Patch semantics:
     /// object keys merge recursively and nested null values delete keys.
     Patch {
+        /// Optional override for the plugin's enabled flag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
+        /// Optional replacement for the plugin package/transport specification.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         package: Option<PluginPackage>,
+        /// Optional RFC 7396 JSON Merge Patch applied to `settings`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings_patch: Option<Value>,
+        /// Optional override for per-plugin timeout budgets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeouts: Option<TimeoutsConfig>,
+        /// Optional override for activation dependency declarations.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activation: Option<PluginActivationConfig>,
     },
+    /// Set `enabled = false` on an existing plugin row.
     Disable,
+    /// Remove an existing plugin row from the resolved list.
     Remove,
 }
 
+/// Summary discriminant of the operation performed by a profile entry.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginProfileAction {
+    /// Inserted or replaced the entire plugin row.
     Replace,
+    /// Patched selected fields of an existing plugin row.
     Patch,
+    /// Disabled an existing plugin row.
     Disable,
+    /// Removed an existing plugin row.
     Remove,
 }
 
+/// Provenance record describing one mutation applied during profile resolution.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginProfileChange {
+    /// Profile id that applied this change.
     pub profile: String,
+    /// Canonical plugin id affected by this change.
     pub plugin_id: String,
+    /// Action performed on `plugin_id`.
     pub action: PluginProfileAction,
     /// Stable JSON-pointer-like paths changed by this profile step. `$`
     /// denotes whole-row insertion/removal/replacement.
@@ -120,30 +141,38 @@ pub struct PluginProfileChange {
     pub paths: Vec<String>,
 }
 
+/// Non-wire provenance metadata attached after resolving active plugin profiles.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PluginProfileResolutionMeta {
     /// Runtime-only sentinel preventing a resolved config from being applied a
     /// second time when it crosses the Runtime/Host composition boundary.
     #[serde(default, skip_serializing)]
     pub resolved: bool,
+    /// Ordered list of profiles applied, including expanded `extends` parents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_profiles: Vec<String>,
+    /// Deterministic trace of every per-plugin change applied during resolution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<PluginProfileChange>,
 }
 
 impl PluginProfileResolutionMeta {
+    /// Return `true` when no profiles were applied and no changes were recorded.
     pub fn is_empty(&self) -> bool {
         self.applied_profiles.is_empty() && self.changes.is_empty()
     }
 }
 
+/// Resolved plugin configuration list paired with profile provenance metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginProfileResolution {
+    /// Effective plugin map after applying all active profiles.
     pub list: BTreeMap<String, ConfiguredPlugin>,
+    /// Provenance metadata describing the applied profiles and changed paths.
     pub meta: PluginProfileResolutionMeta,
 }
 
+/// Validate and apply `active_profiles` (including `extends` ancestors) on top of `base`.
 pub fn resolve_plugin_profiles(
     base: &BTreeMap<String, ConfiguredPlugin>,
     profiles: &BTreeMap<String, PluginProfile>,
@@ -196,6 +225,7 @@ pub fn resolve_plugin_profiles(
     })
 }
 
+/// Validate profile identifiers, cardinality limits, parent references, and acyclicity.
 pub fn validate_profiles(
     profiles: &BTreeMap<String, PluginProfile>,
     active_profiles: &[String],

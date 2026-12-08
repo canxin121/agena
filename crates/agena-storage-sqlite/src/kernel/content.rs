@@ -240,6 +240,7 @@ impl LiveContent {
         }
         Ok(guard)
     }
+    /// Retains a producer reference on an open content stream matching `scope` and `stream`.
     pub fn retain(&self, scope: OutputScope, stream: &ContentStreamView) -> Result<()> {
         let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(source) = registry.sources.get_mut(&stream.id) {
@@ -255,6 +256,7 @@ impl LiveContent {
         Ok(())
     }
 
+    /// Releases a producer reference on `content` for `scope`, marking it abandoned when none remain.
     pub fn release(&self, scope: OutputScope, content: ContentId) {
         let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(source) = registry.sources.get_mut(&content)
@@ -268,6 +270,7 @@ impl LiveContent {
         }
     }
 
+    /// Registers an open content stream in the staging registry if not already tracked.
     pub fn install_open(
         &self,
         scope: OutputScope,
@@ -344,6 +347,7 @@ impl LiveContent {
         self.append_inner(append, false)
             .expect("blocking memory lock cannot be busy")
     }
+    /// Attempts to stage `append` synchronously without blocking on admission backpressure.
     pub fn try_append(&self, append: Append) -> Result<Option<Append>> {
         self.append_inner(append, true)
     }
@@ -436,6 +440,7 @@ impl LiveContent {
         }
     }
 
+    /// Collects and returns staged content sources eligible for checkpointing.
     pub fn checkpoint(&self, timed: bool, closing: bool) -> Vec<StagedSource> {
         let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut staged = Vec::new();
@@ -476,6 +481,7 @@ impl LiveContent {
         staged
     }
 
+    /// Computes the next deadline by which staged content sources should be checkpointed.
     pub fn next_checkpoint(&self) -> tokio::time::Instant {
         let registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -725,6 +731,7 @@ impl LiveContent {
             .map(|source| ContentWatch::from_receiver(source.sender.subscribe()))
     }
 
+    /// Interrupts all staged open content streams with `diagnostic` and clears the registry.
     pub fn fail_closed(&self, diagnostic: &str) {
         let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for source in registry.sources.values_mut() {
@@ -1109,6 +1116,7 @@ pub(super) enum CheckpointError {
 }
 
 impl CheckpointError {
+    /// Returns `true` when recovering from this checkpoint error requires reopening the database.
     pub fn requires_reopen(&self) -> bool {
         matches!(
             self,

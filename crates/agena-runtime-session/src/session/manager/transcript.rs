@@ -238,6 +238,7 @@ impl SessionManager {
         }
     }
 
+    /// Searches persisted transcript messages and tool outputs across a session.
     pub fn search_session_transcript(
         &self,
         source: i64,
@@ -613,6 +614,7 @@ impl SessionManager {
         Ok(page)
     }
 
+    /// Reads a paginated slice of persisted transcript entries for a session.
     pub fn read_session_transcript(
         &self,
         source: i64,

@@ -117,10 +117,12 @@ impl ChoicePresentationStyle {
     }
 }
 
+/// Search picker overlay specialized for choice selection with optional custom values.
 pub type ChoicePresentation =
     SearchPicker<ChoicePickerItem, ChoiceCustomValue, ChoicePresentationMeta, Editor>;
 
 #[allow(clippy::too_many_arguments)]
+/// Constructs a configured `ChoicePresentation` picker.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -180,6 +182,7 @@ pub enum ChoicePresentationEffect {
     KeepOpen,
 }
 
+/// Applies a `ChoicePresentationAction` and returns the resulting effect.
 pub fn reduce(
     presentation: &mut ChoicePresentation,
     action: ChoicePresentationAction,
@@ -227,15 +230,18 @@ pub fn render_overlay(frame: &mut Frame<'_>, area: Rect, dialog: &ChoicePresenta
     render_search_picker_dialog(frame, area, dialog, &spec, sanitize_picker_text);
 }
 
+/// Refreshes the picker's filtered rows from the current input text.
 pub fn refresh(presentation: &mut ChoicePresentation) {
     presentation.refresh_results();
 }
 
+/// Refreshes picker rows and moves selection to the row matching the query.
 pub fn sync_input(presentation: &mut ChoicePresentation) {
     refresh(presentation);
     select_query_row(presentation);
 }
 
+/// Selects the item marked as current, if present.
 pub fn select_current(presentation: &mut ChoicePresentation) {
     if presentation.select_item_where(|item| item.current) {
         return;
@@ -266,6 +272,7 @@ fn mark_current_item(items: &mut [ChoicePickerItem], current_value: Option<&str>
     }
 }
 
+/// Selects the item or custom row matching the current trimmed input query.
 pub fn select_query_row(presentation: &mut ChoicePresentation) {
     let trimmed = presentation.input.text().trim().to_owned();
     if trimmed.is_empty() {
@@ -291,6 +298,7 @@ pub fn select_query_row(presentation: &mut ChoicePresentation) {
     }
 }
 
+/// Returns the currently highlighted `ChoiceSelection`, if any.
 pub fn selection(presentation: &ChoicePresentation) -> Option<ChoiceSelection> {
     match presentation.selected_row()? {
         SearchPickerSelection::Clear(_) => Some(ChoiceSelection::Clear),

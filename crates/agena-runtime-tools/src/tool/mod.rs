@@ -1,31 +1,38 @@
 //! Builtin tool execution contracts and executors.
 
 pub(crate) mod apply_patch;
+/// Interactive user-question tool validation and answer/timeout execution builders.
 pub mod ask_user;
 pub(crate) mod bash;
 pub(crate) mod cron;
+/// JSON schema construction and metadata enrichment helpers for tool inputs.
 pub mod definition;
 mod discovery;
 mod executor;
 pub(crate) mod file_attachment;
 pub(crate) mod glob;
 pub(crate) mod grep;
+/// Structured human-facing presentation builders for tool execution results.
 pub mod human_view;
 pub(crate) mod lsp;
 pub(crate) mod orchestrator;
 mod output_helpers;
 mod output_streams;
+/// Strongly typed input and output payload enums for built-in tools.
 pub mod payload;
 mod post_edit;
 pub(crate) mod powershell;
 pub(crate) mod read;
 mod read_media;
+/// Tool execution result wrappers combining structured payloads with human views.
 pub mod result;
+/// Direct built-in tool invocation routing and plugin-SDK output conversion.
 pub mod router;
 pub(crate) mod shell;
 pub(crate) mod shell_tool;
 pub(crate) mod shell_tools;
 mod terminal_tool;
+/// Tool registry, `ToolExecutor`, name resolution, and `ToolError` definitions.
 pub mod tool_registry;
 pub(crate) mod tool_search;
 

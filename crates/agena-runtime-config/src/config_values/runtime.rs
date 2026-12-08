@@ -53,6 +53,7 @@ pub struct SubagentBudgetConfig {
 }
 
 impl SubagentBudgetConfig {
+    /// Returns `true` if any cumulative tree limit (tokens, cost, or rollout units) is configured.
     pub fn has_cumulative_limit(&self) -> bool {
         self.max_tree_tokens.is_some()
             || self.max_tree_cost_microusd.is_some()

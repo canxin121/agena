@@ -26,6 +26,7 @@ pub enum ProviderDraftUserAgentEdit {
 }
 
 impl ProviderDraftUserAgentEdit {
+    /// Returns the trimmed custom `User-Agent`, or `None` when resetting to the default.
     pub fn user_agent(&self) -> Option<&str> {
         match self {
             Self::Default => None,
@@ -68,10 +69,13 @@ impl From<ProviderConfiguredAuth> for ProviderDraftAuth {
     }
 }
 
+/// Editable network timeout settings staged in a provider draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderNetworkDraft {
+    /// Overall HTTP request timeout in seconds.
     pub request_timeout_secs: u64,
+    /// TCP/TLS connection timeout in seconds.
     pub connect_timeout_secs: u64,
 }
 
@@ -85,6 +89,7 @@ impl Default for ProviderNetworkDraft {
     }
 }
 
+/// Editable per-adapter settings and staged `User-Agent` changes for a provider draft.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderAdapterDraft {
@@ -98,20 +103,30 @@ pub struct ProviderAdapterDraft {
     pub configured_user_agent: Option<ProviderConfiguredAdapterUserAgent>,
 }
 
+/// Editable draft representation of a provider configuration before validation and save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfigDraft {
+    /// Target provider identifier to create or save.
     pub provider_id: String,
+    /// Existing provider identifier being edited or renamed, if any.
     pub source_provider_id: Option<String>,
+    /// Whether the provider is enabled for model routing.
     pub enabled: bool,
+    /// Base URL and protocol path overrides.
     pub endpoint: ProviderEndpointConfig,
+    /// Selected authentication method, vault reference, and non-secret config.
     pub auth: ProviderDraftAuth,
+    /// Optional dialect patch overriding protocol quirks.
     pub dialect: Option<AdapterDialectPatch>,
+    /// Network timeout settings for provider requests.
     pub network: ProviderNetworkDraft,
+    /// Per-adapter settings and `User-Agent` edits keyed by adapter ID.
     pub adapters: BTreeMap<String, ProviderAdapterDraft>,
 }
 
 impl ProviderConfigDraft {
+    /// Creates a new empty provider draft with default endpoint, network, and `core.none` auth.
     pub fn new_empty() -> Self {
         Self {
             provider_id: String::new(),
@@ -130,6 +145,7 @@ impl ProviderConfigDraft {
         }
     }
 
+    /// Builds an editable draft initialized from an existing configured provider editor view.
     pub fn from_configured_editor(provider: ProviderConfiguredEditor) -> Self {
         Self {
             source_provider_id: Some(provider.provider_id.clone()),

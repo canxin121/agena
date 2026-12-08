@@ -4,6 +4,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::truncate_display_text;
 
+/// Combines `title` and `summary` into a single header string that fits within `width`.
 pub fn title_with_summary(title: &str, summary: &str, width: u16) -> String {
     let title = title.trim().to_string();
     let summary = summary.trim().to_string();

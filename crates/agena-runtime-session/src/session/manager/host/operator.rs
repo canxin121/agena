@@ -23,6 +23,7 @@ impl Drop for OperatorInvocationScope {
 }
 
 impl SessionManager {
+    /// Executes an unscoped operator tool call outside a specific session using the given policy.
     pub fn execute_unscoped_tool(
         &self,
         invocation: ToolInvocation,

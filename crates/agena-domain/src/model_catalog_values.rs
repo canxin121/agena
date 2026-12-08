@@ -9,6 +9,7 @@ use crate::{
 
 macro_rules! define_model_mode {
     ($name:ident, fields { $($extra_fields:tt)* }, init { $($extra_init:tt)* }) => {
+        /// Configurable inference mode entry attached to a catalog [`Model`].
         #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
         pub struct $name {
             #[serde(default, rename = "default", skip_serializing_if = "std::ops::Not::not")]
@@ -76,6 +77,7 @@ impl ModelThinkingMode {
         }
     }
 
+    /// Return `true` when `preset` redundantly duplicates a selector already derived from `thinking`.
     pub fn has_invalid_custom_preset(&self) -> bool {
         self.preset.is_some()
             && matches!(
@@ -174,6 +176,7 @@ pub struct Model {
 }
 
 impl Model {
+    /// Construct a minimal catalog [`Model`] with default capabilities and empty metadata.
     pub fn new(provider_id: impl Into<String>, id: impl Into<String>) -> Self {
         Self {
             provider_id: ProviderId::new(provider_id),
@@ -189,6 +192,7 @@ impl Model {
         }
     }
 
+    /// Build the [`ModelRef`] identifying this model's provider, optional adapter, and model ID.
     pub fn reference(&self) -> ModelRef {
         ModelRef {
             provider_id: self.provider_id.clone(),
@@ -197,12 +201,14 @@ impl Model {
         }
     }
 
+    /// Replace the model's thinking modes and sort them by ascending reasoning strength.
     pub fn using_thinking_modes(mut self, thinking_modes: Vec<ModelThinkingMode>) -> Self {
         self.thinking_modes = thinking_modes;
         self.thinking_modes.sort_by(compare_thinking_mode_strength);
         self
     }
 
+    /// Append a thinking mode and re-sort all modes by ascending reasoning strength.
     pub fn using_thinking_mode(mut self, thinking_mode: ModelThinkingMode) -> Self {
         self.thinking_modes.push(thinking_mode);
         self.thinking_modes.sort_by(compare_thinking_mode_strength);

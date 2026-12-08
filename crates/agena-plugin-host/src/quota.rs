@@ -1,5 +1,5 @@
 //! Per-plugin token-bucket rate limiter and concurrency cap for host
-//! callbacks. Each plugin gets a [`PluginQuotaState`] and every host call
+//! callbacks. Each plugin gets a `PluginQuotaState` and every host call
 //! goes through [`QuotaRegistry::acquire`], which returns a guard that
 //! must outlive the callback.
 //!
@@ -32,10 +32,12 @@ pub struct QuotaConfig {
 }
 
 impl QuotaConfig {
+    /// Return `true` when rate, burst, and concurrency limits are all disabled (`0`).
     pub fn is_unlimited(&self) -> bool {
         self.rate_per_sec == 0 && self.burst == 0 && self.max_concurrent == 0
     }
 
+    /// Reference-taking helper suitable for `#[serde(skip_serializing_if = ...)]`.
     pub fn is_unlimited_ref(value: &QuotaConfig) -> bool {
         value.is_unlimited()
     }
@@ -128,6 +130,7 @@ pub struct QuotaRegistry {
 }
 
 impl QuotaRegistry {
+    /// Create a quota registry with `default` applied to plugins lacking an override.
     pub fn new(default: QuotaConfig) -> Self {
         Self {
             default,
@@ -135,11 +138,13 @@ impl QuotaRegistry {
         }
     }
 
+    /// Install or replace the quota configuration for `plugin_id`.
     pub fn set_plugin(&self, plugin_id: PluginKey, config: QuotaConfig) {
         let mut plugins = self.plugins.lock().expect("plugins poisoned");
         plugins.insert(plugin_id, PluginQuotaState::new(config));
     }
 
+    /// Remove any per-plugin quota state for `plugin_id`.
     pub fn remove_plugin(&self, plugin_id: &PluginKey) {
         let mut plugins = self.plugins.lock().expect("plugins poisoned");
         plugins.remove(plugin_id);
@@ -206,8 +211,10 @@ impl<'a> Drop for QuotaGuard<'a> {
 #[derive(Debug, thiserror::Error)]
 /// Error from the plugin quota system.
 pub enum QuotaError {
+    /// Token bucket was exhausted for the plugin's configured rate and burst.
     #[error("plugin host call rate exceeded: rate={rate_per_sec}/s burst={burst}")]
     RateExceeded { rate_per_sec: u32, burst: u32 },
+    /// In-flight host calls reached the plugin's configured concurrency cap.
     #[error("plugin host call concurrency exceeded: limit={limit}")]
     ConcurrencyExceeded { limit: u32 },
 }

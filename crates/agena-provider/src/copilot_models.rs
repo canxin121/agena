@@ -20,6 +20,7 @@ pub struct CopilotModelExtension {
 }
 
 impl CopilotModelExtension {
+    /// Returns `true` if the model is enabled in the picker and not disabled by policy.
     pub fn visible(&self) -> bool {
         self.model_picker_enabled.unwrap_or(true)
             && !self
@@ -29,12 +30,14 @@ impl CopilotModelExtension {
                 .is_some_and(|state| state.eq_ignore_ascii_case("disabled"))
     }
 
+    /// Returns `true` if the model advertises the `/v1/messages` endpoint.
     pub fn uses_messages_endpoint(&self) -> bool {
         self.supported_endpoints
             .iter()
             .any(|endpoint| endpoint == "/v1/messages")
     }
 
+    /// Projects Copilot token limits and version metadata into a domain `ModelMetadata`.
     pub fn metadata(&self, model_id: &str) -> ModelMetadata {
         let Some(capabilities) = self.capabilities.as_ref() else {
             return self.metadata_with_limits(ModelTokenLimits::default(), model_id);
@@ -51,6 +54,7 @@ impl CopilotModelExtension {
         self.metadata_with_limits(limits, model_id)
     }
 
+    /// Projects Copilot capability flags into domain `ModelCapabilities`.
     pub fn capabilities(&self) -> ModelCapabilities {
         let Some(capabilities) = self.capabilities.as_ref() else {
             return ModelCapabilities::default();

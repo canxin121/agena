@@ -1,6 +1,12 @@
+//! Provider authentication methods, interactive login flows, OAuth helpers, and credential vault.
+
+/// Interactive login flow execution engine and state management.
 pub mod flows;
+/// Built-in OAuth and device-code helpers for supported providers.
 pub mod oauth;
+/// Authentication method trait, plugin RPC adapter, and method registry.
 pub mod registry;
+/// Host-owned encrypted/file-backed credential vault with optimistic CAS updates.
 pub mod vault;
 
 pub use flows::{

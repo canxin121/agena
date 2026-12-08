@@ -33,6 +33,7 @@ pub struct KernelProviderState {
 impl KernelProviderState {
     pub(crate) const VERSION: u8 = 1;
 
+    /// Creates a replay entry pairing `model` with its raw provider-specific replay JSON.
     pub fn new(model: ModelRef, replay: Value) -> Self {
         Self {
             version: Self::VERSION,

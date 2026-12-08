@@ -19,6 +19,7 @@ pub struct ToolExecutionView {
 }
 
 impl ToolExecutionView {
+    /// Constructs a simple `ToolExecutionView` with a title, summary, and neutral output text.
     pub fn simple(
         title: impl Into<String>,
         summary: impl Into<String>,
@@ -76,6 +77,7 @@ impl ToolExecutionView {
             .filter(|(key, _)| !matches!(key.as_str(), APP_METADATA_KEY | APP_RESULT_METADATA_KEY))
     }
 
+    /// Builds a `RawOutput` combining the serialized `output` payload with this view's attachments and metadata.
     pub fn raw_output(&self, output: &ToolOutput) -> RawOutput {
         self.raw_output_with_payload(
             output.to_json_payload(),
@@ -177,19 +179,23 @@ impl ToolExecutionView {
         self.metadata.extend(metadata);
     }
 
+    /// Replaces the neutral plain-text output string stored on this view.
     pub fn set_neutral_output(&mut self, output_text: String) {
         self.output_text = output_text;
     }
 
+    /// Sets and normalizes the human-facing title of this tool execution view.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = agena_tool::normalize_tool_title(title.into());
     }
 
+    /// Normalizes both title and summary text according to Agena's presentation rules.
     pub fn normalize_presentation(&mut self) {
         self.title = agena_tool::normalize_tool_title(&self.title);
         self.summary = agena_tool::normalize_tool_summary(&self.summary);
     }
 
+    /// Inserts a neutral string metadata entry onto this view.
     pub fn insert_neutral_metadata(&mut self, key: impl Into<String>, value: impl Into<String>) {
         self.metadata.insert(key.into(), value.into());
     }
@@ -222,6 +228,7 @@ pub struct ToolPayloadExecution {
 }
 
 impl ToolPayloadExecution {
+    /// Pairs a typed `ToolPayloadOutput` with its human-facing `ToolExecutionView`.
     pub fn new(output: ToolPayloadOutput, view: ToolExecutionView) -> Self {
         Self {
             output,
@@ -245,6 +252,7 @@ pub struct ToolInvocationExecution {
 }
 
 impl ToolInvocationExecution {
+    /// Pairs a resolved `ToolOutput` with its human-facing `ToolExecutionView`.
     pub fn new(output: ToolOutput, view: ToolExecutionView) -> Self {
         Self {
             output,

@@ -6,12 +6,14 @@ use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 const COMPLETE_TEXT_PAGE_BYTES: usize = 64 * 1024;
 
+/// Active SSE subscription streaming cursor-paginated `ContentPage` updates.
 pub struct ContentSubscription {
     rx: mpsc::Receiver<Result<ContentPage, ClientError>>,
     task: JoinHandle<()>,
 }
 
 impl ContentSubscription {
+    /// Receives the next `ContentPage` update or terminal stream error.
     pub async fn recv(&mut self) -> Option<Result<ContentPage, ClientError>> {
         self.rx.recv().await
     }
@@ -536,6 +538,7 @@ impl AgenaClient {
         url
     }
 
+    /// Fetches a single page of a cursor-based content resource.
     pub async fn read_content(
         &self,
         session_id: i64,
@@ -554,6 +557,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Fetches a content resource page and returns its concatenated UTF-8 text payload.
     pub async fn read_content_text(
         &self,
         params: agena_api::content::ReadContentTextParams,

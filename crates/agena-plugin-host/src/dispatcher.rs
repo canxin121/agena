@@ -49,6 +49,9 @@ where
     .await
 }
 
+/// Sequential `Option<Patch>` chain that establishes a per-plugin
+/// `HostCallbackContext` (optionally authorized via `authority`) around each
+/// subscribed plugin invocation.
 #[allow(clippy::too_many_arguments)]
 pub async fn chain_patch_in_context<I, P, F, C>(
     plugins: &[std::sync::Arc<LoadedPlugin>],
@@ -171,6 +174,8 @@ fn record_transport_failure(
     runs.push(transport_failure_record(hook, plugin_id, session_id, err));
 }
 
+/// Dispatch a single JSON-RPC method to `plugin` bounded by `timeout`
+/// (pausing the timeout while permission waits are active).
 pub async fn call_with_timeout(
     plugin: &LoadedPlugin,
     method_name: &str,
@@ -256,6 +261,7 @@ pub fn merge_string_map(into: &mut BTreeMap<String, String>, from: BTreeMap<Stri
     }
 }
 
+/// Re-exported JSON-RPC hook and lifecycle method name constants.
 pub mod methods {
     pub use super::method::*;
 }

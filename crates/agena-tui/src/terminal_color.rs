@@ -22,6 +22,7 @@ pub enum TerminalColorSource {
 }
 
 impl TerminalColorSource {
+    /// Returns the i18n message key for this terminal color detection source.
     pub const fn localization_key(self) -> &'static str {
         match self {
             Self::Osc11 => "terminal-diagnostics-color-source-osc11",
@@ -33,6 +34,7 @@ impl TerminalColorSource {
         }
     }
 
+    /// Returns the short technical label for this color detection source.
     pub const fn diagnostic_label(self) -> &'static str {
         match self {
             Self::Osc11 => "OSC 11",
@@ -44,6 +46,7 @@ impl TerminalColorSource {
         }
     }
 
+    /// Returns `true` if this color source can be re-queried dynamically at runtime.
     pub const fn supports_live_refresh(self) -> bool {
         matches!(self, Self::Osc11 | Self::Iterm2Osc4)
     }
@@ -115,6 +118,7 @@ pub struct QueryTransaction {
 }
 
 impl QueryTransaction {
+    /// Returns the two-frame `[request, barrier]` byte slices for this color query transaction.
     pub fn frames(&self) -> [&[u8]; 2] {
         [&self.request, &self.barrier]
     }

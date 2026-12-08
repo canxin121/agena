@@ -16,6 +16,7 @@ pub use agena_provider::{
 };
 
 #[derive(Debug)]
+/// Error returned when validating or saving a Provider Studio draft fails.
 pub enum ProviderStudioSaveError {
     Validation(ProviderStudioValidationProblem),
     Other(ApplicationError),

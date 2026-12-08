@@ -3,6 +3,7 @@
 mod edit;
 mod loader;
 mod overrides;
+/// Raw on-disk configuration schema, merging, and resolution logic.
 pub mod raw;
 pub use edit::{
     ConfigSettingsDeleteInput, ConfigSettingsEditOptions, ConfigSettingsGetInput,

@@ -37,6 +37,7 @@ impl SessionManager {
         .await
     }
 
+    /// Resolves an MCP App view's elicitation request by routing it through the host UI/session.
     pub fn resolve_mcp_app_elicitation<'a>(
         &'a self,
         scope: &'a McpAppViewScope,
@@ -94,6 +95,7 @@ impl SessionManager {
         })
     }
 
+    /// Invokes a tool on behalf of an open MCP App view with session authorization checks.
     pub fn call_mcp_app_view_tool(
         &self,
         session: i64,

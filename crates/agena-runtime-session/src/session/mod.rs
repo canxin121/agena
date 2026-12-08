@@ -1,4 +1,5 @@
 //! Session orchestration and bounded kernel projections.
+/// Transactional session kernel bridge, bounded input projection, and replay helpers.
 pub mod kernel;
 mod manager;
 pub use agena_runtime_session_core::model;

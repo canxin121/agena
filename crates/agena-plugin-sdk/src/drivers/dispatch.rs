@@ -23,6 +23,7 @@ pub struct PluginDispatcher<P: Plugin> {
 }
 
 impl<P: Plugin> PluginDispatcher<P> {
+    /// Creates a new dispatcher wrapping `plugin` with no host client attached yet.
     pub fn new(plugin: P) -> Self {
         Self {
             plugin: Arc::new(plugin),
@@ -31,6 +32,7 @@ impl<P: Plugin> PluginDispatcher<P> {
         }
     }
 
+    /// Creates a new dispatcher from an existing `Arc<P>`.
     pub fn from_arc(plugin: Arc<P>) -> Self {
         Self {
             plugin,
@@ -39,6 +41,7 @@ impl<P: Plugin> PluginDispatcher<P> {
         }
     }
 
+    /// Creates a new dispatcher with `host` pre-attached.
     pub fn with_host(plugin: P, host: Arc<dyn HostClient>) -> Self {
         Self {
             plugin: Arc::new(plugin),
@@ -47,14 +50,17 @@ impl<P: Plugin> PluginDispatcher<P> {
         }
     }
 
+    /// Replaces the [`HostClient`] passed to `Plugin::init`.
     pub async fn set_host(&self, host: Arc<dyn HostClient>) {
         *self.host.write().await = Some(host);
     }
 
+    /// Registers an active request ID and returns its cancellation scope.
     pub fn begin_request(&self, id: crate::rpc::RequestId) -> Result<RequestScope> {
         self.requests.begin(id)
     }
 
+    /// Cancels an active or early-cancelled request ID, returning `true` if recognized.
     pub fn cancel_request(&self, id: &crate::rpc::RequestId) -> bool {
         self.requests.cancel(id)
     }
@@ -465,6 +471,8 @@ impl<P: Plugin> PluginDispatcher<P> {
         self.dispatch_stream_with_lifetime(input, ())
     }
 
+    /// Starts a streaming tool invocation bound to `request`'s cancellation
+    /// token while retaining `lifetime` until the plugin future completes.
     pub fn dispatch_stream_request(
         self: &Arc<Self>,
         input: ToolInvokeInput,

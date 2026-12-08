@@ -1,4 +1,5 @@
 impl ToolExecutor {
+    /// Runs plugin `shell.env` hooks asynchronously to gather environment variable overrides for `cwd`.
     pub async fn shell_env_overrides_async(
         &self,
         cwd: &Path,
@@ -262,6 +263,7 @@ impl ToolExecutor {
         self.plugins.render_tool(&registered, input).await
     }
 
+    /// Returns `true` if `invocation` resolves to a registered built-in, plugin, or MCP tool.
     pub fn has_registered_tool(&self, invocation: &ToolInvocation) -> bool {
         self.invocation_definition(invocation).is_some()
     }
@@ -371,6 +373,7 @@ impl ToolExecutor {
         rendered
     }
 
+    /// Broadcasts a lifecycle notification payload to subscribed plugins asynchronously.
     pub async fn broadcast_notification(
         &self,
         kind: impl Into<String>,

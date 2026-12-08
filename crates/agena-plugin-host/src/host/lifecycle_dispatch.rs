@@ -58,6 +58,11 @@ impl PluginHost {
         }
     }
 
+    /// Dispatches `model.request.before` guard hooks for `input`.
+    ///
+    /// Skips ACP sessions. Any plugin denial or guard failure (under the
+    /// fail-closed `Deny` error policy) returns `PluginErrorKind::PolicyDenied`
+    /// and records a corresponding `HookRunRecord`.
     pub async fn dispatch_model_request_before(
         &self,
         input: ModelRequestBeforeInput,
@@ -70,6 +75,10 @@ impl PluginHost {
         self.guard_result("model.request.before", session, report)
     }
 
+    /// Broadcasts `model.request.after` observation hooks for `input`.
+    ///
+    /// Skips ACP sessions. Observer failures are recorded as failed
+    /// `HookRunRecord` entries without failing the completed model call.
     pub async fn broadcast_model_request_after(&self, input: ModelRequestAfterInput) {
         let session = input.session_id;
         if is_acp_session_id(session) {
@@ -79,6 +88,11 @@ impl PluginHost {
         self.observe_result("model.request.after", session, report);
     }
 
+    /// Dispatches `model.request.error` bail hooks for `input` and returns
+    /// `true` if any subscribed plugin requests a retry.
+    ///
+    /// Skips ACP sessions and records any handler failure without aborting
+    /// remaining error-recovery handlers.
     pub async fn dispatch_model_request_error(&self, input: ModelRequestErrorInput) -> bool {
         let session = input.session_id;
         if is_acp_session_id(session) {
@@ -98,6 +112,10 @@ impl PluginHost {
         report.value.unwrap_or(false)
     }
 
+    /// Dispatches `compaction.before` guard hooks for `input`.
+    ///
+    /// Skips ACP sessions. Returns `PluginErrorKind::PolicyDenied` if a plugin
+    /// denies compaction or a guard handler fails.
     pub async fn dispatch_compaction_before(
         &self,
         input: CompactionBeforeInput,
@@ -110,6 +128,9 @@ impl PluginHost {
         self.guard_result("compaction.before", session, report)
     }
 
+    /// Broadcasts `compaction.after` observation hooks for `input`.
+    ///
+    /// Skips ACP sessions and records observer failures as hook run records.
     pub async fn broadcast_compaction_after(&self, input: CompactionAfterInput) {
         let session = input.session_id;
         if is_acp_session_id(session) {
@@ -119,6 +140,10 @@ impl PluginHost {
         self.observe_result("compaction.after", session, report);
     }
 
+    /// Dispatches `subagent.start` guard hooks for `input`.
+    ///
+    /// Skips ACP sessions. Returns `PluginErrorKind::PolicyDenied` if a plugin
+    /// denies launching the sub-agent or a guard handler fails.
     pub async fn dispatch_subagent_start(
         &self,
         input: SubagentStartInput,
@@ -131,6 +156,9 @@ impl PluginHost {
         self.guard_result("subagent.start", session, report)
     }
 
+    /// Broadcasts `subagent.stop` observation hooks for `input`.
+    ///
+    /// Skips ACP sessions and records observer failures as hook run records.
     pub async fn broadcast_subagent_stop(&self, input: SubagentStopInput) {
         let session = input.session_id;
         if is_acp_session_id(session) {
@@ -140,6 +168,10 @@ impl PluginHost {
         self.observe_result("subagent.stop", session, report);
     }
 
+    /// Dispatches `permission.request` guard hooks for `input`.
+    ///
+    /// Skips ACP sessions. Returns `PluginErrorKind::PolicyDenied` if a plugin
+    /// denies the requested permission or a guard handler fails.
     pub async fn dispatch_permission_request(
         &self,
         input: PermissionRequestInput,

@@ -22,6 +22,7 @@ pub enum SurfaceMode {
 }
 
 impl SurfaceMode {
+    /// Computes the outer dialog width for this surface mode within `area`.
     pub fn outer_width(self, area: Rect, target_width: u16) -> u16 {
         match self {
             Self::Overlay => adaptive_modal_width(area.width, target_width),
@@ -29,10 +30,12 @@ impl SurfaceMode {
         }
     }
 
+    /// Computes the inner content width after subtracting border columns.
     pub fn content_width(self, area: Rect, target_width: u16) -> u16 {
         self.outer_width(area, target_width).saturating_sub(2)
     }
 
+    /// Computes the outer bounding `Rect` for this surface mode within `area`.
     pub fn outer_rect(self, area: Rect, target_width: u16, target_height: u16) -> Rect {
         match self {
             Self::Overlay => preferred_overlay_rect(area, target_width, target_height),
@@ -41,6 +44,7 @@ impl SurfaceMode {
     }
 }
 
+/// Computes a centered modal overlay `Rect` clamped to `area`.
 pub fn preferred_overlay_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = adaptive_modal_width(area.width, width);
     let height = adaptive_modal_height(area.height, height);
@@ -54,10 +58,12 @@ pub fn preferred_overlay_rect(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// Adds top and bottom border rows to `content_height`.
 pub fn framed_overlay_height(content_height: u16) -> u16 {
     content_height.saturating_add(2)
 }
 
+/// Allocates a top-aligned panel `Rect` of `panel_height` within `area`.
 pub fn top_aligned_panel_rect(area: Rect, panel_height: u16) -> Rect {
     top_aligned_vertical_areas(area, &[panel_height])
         .into_iter()
@@ -65,6 +71,7 @@ pub fn top_aligned_panel_rect(area: Rect, panel_height: u16) -> Rect {
         .unwrap_or(area)
 }
 
+/// Returns `area` shrunk symmetrically by `horizontal` columns and `vertical` rows.
 pub fn inset_rect(area: Rect, horizontal: u16, vertical: u16) -> Rect {
     Rect {
         x: area.x.saturating_add(horizontal),
@@ -74,6 +81,7 @@ pub fn inset_rect(area: Rect, horizontal: u16, vertical: u16) -> Rect {
     }
 }
 
+/// Computes a responsive modal width capped by `total_width` margins.
 pub fn adaptive_modal_width(total_width: u16, target: u16) -> u16 {
     let max_width = total_width.saturating_sub(2).max(1);
     if total_width <= 72 {
@@ -85,6 +93,7 @@ pub fn adaptive_modal_width(total_width: u16, target: u16) -> u16 {
     }
 }
 
+/// Computes a responsive modal height capped by `total_height` margins.
 pub fn adaptive_modal_height(total_height: u16, target: u16) -> u16 {
     let max_height = total_height.saturating_sub(2).max(1);
     if total_height <= 18 {
@@ -96,6 +105,7 @@ pub fn adaptive_modal_height(total_height: u16, target: u16) -> u16 {
     }
 }
 
+/// Computes horizontal split constraints for a two-pane detail layout.
 pub fn adaptive_detail_split(total_width: u16, left_min: u16, right_min: u16) -> [Constraint; 2] {
     if should_stack_detail_layout(total_width, left_min, right_min) {
         [Constraint::Percentage(50), Constraint::Percentage(50)]
@@ -108,11 +118,13 @@ pub fn adaptive_detail_split(total_width: u16, left_min: u16, right_min: u16) ->
     }
 }
 
+/// Returns `true` when `total_width` is too narrow for side-by-side detail panes.
 pub fn should_stack_detail_layout(total_width: u16, left_min: u16, right_min: u16) -> bool {
     let available = total_width.saturating_sub(2);
     available < left_min.saturating_add(right_min).saturating_add(8)
 }
 
+/// Estimates the left and right column widths for a horizontal detail split.
 pub fn estimated_horizontal_panel_widths(
     total_width: u16,
     left_min: u16,
@@ -128,6 +140,7 @@ pub fn estimated_horizontal_panel_widths(
     (left_width.max(1), right_width.max(1))
 }
 
+/// Calculates the number of terminal rows required to wrap `text` at `width`.
 pub fn wrapped_text_height(text: &str, width: u16) -> u16 {
     let usable_width = usize::from(width.max(1));
     text.lines()
@@ -140,16 +153,19 @@ pub fn wrapped_text_height(text: &str, width: u16) -> u16 {
         .max(1)
 }
 
+/// Computes bordered paragraph height clamped between `min_body` and `max_body`.
 pub fn bordered_paragraph_height(text: &str, width: u16, min_body: u16, max_body: u16) -> u16 {
     wrapped_text_height(text, width.saturating_sub(2))
         .clamp(min_body, max_body)
         .saturating_add(2)
 }
 
+/// Computes unbordered overlay text height clamped between `min_body` and `max_body`.
 pub fn overlay_text_height(text: &str, width: u16, min_body: u16, max_body: u16) -> u16 {
     wrapped_text_height(text, width).clamp(min_body, max_body)
 }
 
+/// Computes overlay text height, returning `0` when `text` is blank.
 pub fn optional_overlay_text_height(text: &str, width: u16, min_body: u16, max_body: u16) -> u16 {
     if text.trim().is_empty() {
         0
@@ -158,6 +174,7 @@ pub fn optional_overlay_text_height(text: &str, width: u16, min_body: u16, max_b
     }
 }
 
+/// Computes the height of a bordered list panel for `item_count` rows.
 pub fn list_panel_height(
     item_count: usize,
     lines_per_item: u16,
@@ -174,6 +191,7 @@ pub fn list_panel_height(
     lines.saturating_add(2)
 }
 
+/// Computes the bordered input panel height for single-line or multiline `editor`.
 pub fn editor_input_panel_height(editor: &Editor, multiline: bool) -> u16 {
     if !multiline {
         return 3;
@@ -199,6 +217,7 @@ impl VerticalSectionSize {
     }
 }
 
+/// Sums the minimum/base heights of a slice of `VerticalSectionSize` entries.
 pub fn vertical_sections_base_height(sections: &[VerticalSectionSize]) -> u16 {
     sections
         .iter()
@@ -207,10 +226,12 @@ pub fn vertical_sections_base_height(sections: &[VerticalSectionSize]) -> u16 {
         .fold(0_u16, u16::saturating_add)
 }
 
+/// Computes the total framed height needed to fit `sections`.
 pub fn framed_sections_target_height(sections: &[VerticalSectionSize]) -> u16 {
     framed_overlay_height(vertical_sections_base_height(sections))
 }
 
+/// Splits `area` vertically according to `sections` sizing specifications.
 pub fn split_vertical_sections(area: Rect, sections: &[VerticalSectionSize]) -> Vec<Rect> {
     let has_flexible_section = sections
         .iter()
@@ -234,6 +255,7 @@ pub fn split_vertical_sections(area: Rect, sections: &[VerticalSectionSize]) -> 
         .collect()
 }
 
+/// Splits `area` from the top into sequential bands of the requested `heights`.
 pub fn top_aligned_vertical_areas(area: Rect, heights: &[u16]) -> Vec<Rect> {
     let sections = heights
         .iter()

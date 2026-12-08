@@ -40,6 +40,7 @@ pub fn bounded_json_schema(_generator: &mut schemars::SchemaGenerator) -> schema
     schema.into()
 }
 
+/// Compile a Rust type implementing [`JsonSchema`] into a validated [`SettingsContract`].
 pub fn settings_contract_for<T>() -> Result<SettingsContract, String>
 where
     T: JsonSchema,
@@ -50,6 +51,7 @@ where
     settings_contract_from_schema(&schema)
 }
 
+/// Compile a [`JsonSchema`] type into a [`SettingsContract`] seeded with `default` as the root default.
 pub fn settings_contract_for_default<T>(default: T) -> Result<SettingsContract, String>
 where
     T: JsonSchema + Serialize,
@@ -68,6 +70,7 @@ where
     settings_contract_from_schema(&schema)
 }
 
+/// Compile a normalized JSON Schema value into a validated closed [`SettingsContract`].
 pub fn settings_contract_from_schema(schema: &Value) -> Result<SettingsContract, String> {
     let defs = schema
         .get("$defs")

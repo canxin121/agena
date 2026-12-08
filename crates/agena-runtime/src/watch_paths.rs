@@ -9,10 +9,12 @@ pub struct WatchPathSet {
 }
 
 impl WatchPathSet {
+    /// Creates an empty watch-path set.
     pub fn new() -> Self {
         Self { paths: Vec::new() }
     }
 
+    /// Builds a sorted, deduplicated `WatchPathSet` from `paths`.
     pub fn from_paths(mut paths: Vec<PathBuf>) -> Self {
         paths.sort();
         paths.dedup();
@@ -27,6 +29,7 @@ impl WatchPathSet {
         }
     }
 
+    /// Returns the watched paths as an ordered slice.
     pub fn as_slice(&self) -> &[PathBuf] {
         &self.paths
     }

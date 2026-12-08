@@ -5,14 +5,23 @@ use serde::{Deserialize, Serialize, de};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Built-in auth method ID for unauthenticated endpoints.
 pub const CORE_NONE: &str = "core.none";
+/// Built-in auth method ID for static API key authentication.
 pub const CORE_API_KEY: &str = "core.api_key";
+/// Built-in auth method ID for Cline accounts.
 pub const BUILTIN_CLINE: &str = "builtin.cline";
+/// Built-in auth method ID for OpenAI ChatGPT OAuth accounts.
 pub const BUILTIN_OPENAI_CHATGPT: &str = "builtin.openai_chatgpt";
+/// Built-in auth method ID for GitHub Copilot OAuth accounts.
 pub const BUILTIN_GITHUB_COPILOT: &str = "builtin.github_copilot";
+/// Built-in auth method ID for GitLab Duo authentication.
 pub const BUILTIN_GITLAB_DUO: &str = "builtin.gitlab_duo";
+/// Built-in auth method ID for AWS SigV4 request signing.
 pub const BUILTIN_AWS_SIGV4: &str = "builtin.aws_sigv4";
+/// Built-in auth method ID for Google Application Default Credentials.
 pub const BUILTIN_GOOGLE_ADC: &str = "builtin.google_adc";
+/// Built-in auth method ID for SAP AI Core service keys.
 pub const BUILTIN_SAP_AI_CORE: &str = "builtin.sap_ai_core";
 
 const MAX_ID_LENGTH: usize = 128;
@@ -27,6 +36,7 @@ pub struct AuthMethodId(
     String,
 );
 
+/// Error returned when parsing an invalid `AuthMethodId`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error(
     "auth method ID must have at least two dot-separated lowercase ASCII segments and at most 128 bytes"
@@ -34,46 +44,58 @@ pub struct AuthMethodId(
 pub struct InvalidAuthMethodId;
 
 impl AuthMethodId {
+    /// Returns the built-in `CORE_NONE` authentication method identifier.
     pub fn core_none() -> Self {
         Self(CORE_NONE.to_owned())
     }
 
+    /// Returns the built-in `CORE_API_KEY` authentication method identifier.
     pub fn core_api_key() -> Self {
         Self(CORE_API_KEY.to_owned())
     }
 
+    /// Returns the built-in Cline authentication method identifier.
     pub fn builtin_cline() -> Self {
         Self(BUILTIN_CLINE.to_owned())
     }
 
+    /// Returns the built-in OpenAI ChatGPT authentication method identifier.
     pub fn builtin_openai_chatgpt() -> Self {
         Self(BUILTIN_OPENAI_CHATGPT.to_owned())
     }
 
+    /// Returns the built-in GitHub Copilot authentication method identifier.
     pub fn builtin_github_copilot() -> Self {
         Self(BUILTIN_GITHUB_COPILOT.to_owned())
     }
 
+    /// Returns the built-in GitLab Duo authentication method identifier.
     pub fn builtin_gitlab_duo() -> Self {
         Self(BUILTIN_GITLAB_DUO.to_owned())
     }
 
+    /// Returns the built-in AWS SigV4 authentication method identifier.
     pub fn builtin_aws_sigv4() -> Self {
         Self(BUILTIN_AWS_SIGV4.to_owned())
     }
 
+    /// Returns the built-in Google Application Default Credentials authentication method identifier.
     pub fn builtin_google_adc() -> Self {
         Self(BUILTIN_GOOGLE_ADC.to_owned())
     }
 
+    /// Returns the built-in SAP AI Core authentication method identifier.
     pub fn builtin_sap_ai_core() -> Self {
         Self(BUILTIN_SAP_AI_CORE.to_owned())
     }
 
+    /// Returns `true` if this method belongs to the reserved `core.*` or
+    /// `builtin.*` namespaces.
     pub fn is_core_or_builtin(&self) -> bool {
         self.0.starts_with("core.") || self.0.starts_with("builtin.")
     }
 
+    /// Returns `true` if `plugin_id` is permitted to register this auth method ID.
     pub fn is_allowed_for_plugin(&self, plugin_id: &str) -> bool {
         !self.is_core_or_builtin()
             && self
@@ -139,6 +161,7 @@ pub struct CredentialId(
     String,
 );
 
+/// Error returned when parsing an invalid `CredentialId`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error(
     "credential ID must contain 1–128 ASCII letters, digits, dots, underscores, colons, or hyphens"
@@ -146,6 +169,7 @@ pub struct CredentialId(
 pub struct InvalidCredentialId;
 
 impl CredentialId {
+    /// Generates a new random vault credential identifier (`cred_<uuid>`).
     pub fn generate() -> Self {
         Self(format!("cred_{}", Uuid::new_v4().simple()))
     }

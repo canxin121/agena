@@ -13,11 +13,13 @@ pub struct ModelTokenLimits {
     pub max_output_tokens: Option<u32>,
 }
 impl ModelTokenLimits {
+    /// Return `true` when no token limit fields are populated.
     pub fn is_empty(&self) -> bool {
         self.context_window_tokens.is_none()
             && self.max_input_tokens.is_none()
             && self.max_output_tokens.is_none()
     }
+    /// Fill unset token limit fields in `self` from `fallback`.
     pub fn merged_with_fallbacks_from(self, fallback: &Self) -> Self {
         Self {
             context_window_tokens: self
@@ -44,6 +46,7 @@ pub struct ModelPricing {
     pub tiers: Vec<ModelPricingTier>,
 }
 impl ModelPricing {
+    /// Return `true` when no per-million-token prices or tiers are populated.
     pub fn is_empty(&self) -> bool {
         self.input_usd_per_million_tokens.is_none()
             && self.output_usd_per_million_tokens.is_none()
@@ -70,6 +73,7 @@ pub struct ModelPricingTier {
     pub cache_write_usd_per_million_tokens: Option<String>,
 }
 impl ModelPricingTier {
+    /// Return `true` when all tier fields are unset.
     pub fn is_empty(&self) -> bool {
         self.tier_type.is_none()
             && self.size_tokens.is_none()
@@ -123,6 +127,7 @@ pub struct ModelMetadata {
     pub pricing: Option<ModelPricing>,
 }
 impl ModelMetadata {
+    /// Return `true` when all metadata fields are unset or empty.
     pub fn is_empty(&self) -> bool {
         self.lifecycle.is_none()
             && self.limits.is_empty()
@@ -144,6 +149,7 @@ impl ModelMetadata {
             && self.output_modalities.is_empty()
             && self.pricing.is_none()
     }
+    /// Return normalized supported verbosity levels for the model, including `default_verbosity` if present.
     pub fn supported_verbosity_levels_for_model(&self, _model_id: &ModelId) -> Vec<String> {
         if self.supports_verbosity == Some(false) {
             return Vec::new();
@@ -162,25 +168,30 @@ impl ModelMetadata {
         }
         levels
     }
+    /// Return `true` when `verbosity` (case-insensitive) is supported by this model.
     pub fn supports_verbosity_level_for_model(&self, model_id: &ModelId, verbosity: &str) -> bool {
         let normalized = verbosity.trim().to_ascii_lowercase();
         self.supported_verbosity_levels_for_model(model_id)
             .into_iter()
             .any(|v| v == normalized)
     }
+    /// Return `true` when the model explicitly declares parallel tool-call support.
     pub fn supports_parallel_tool_calls_for_model(&self) -> bool {
         self.supports_parallel_tool_calls.unwrap_or(false)
     }
+    /// Parse `default_temperature` as a finite non-negative `f32`, if valid.
     pub fn parsed_default_temperature(&self) -> Option<f32> {
         parse_optional_f32(self.default_temperature.as_deref(), |v| {
             v.is_finite() && v >= 0.0
         })
     }
+    /// Parse `default_top_p` as a finite `f32` in `(0.0, 1.0]`, if valid.
     pub fn parsed_default_top_p(&self) -> Option<f32> {
         parse_optional_f32(self.default_top_p.as_deref(), |v| {
             v.is_finite() && v > 0.0 && v <= 1.0
         })
     }
+    /// Fill unset or empty metadata fields in `self` from `f`.
     pub fn merged_with_fallbacks_from(self, f: &Self) -> Self {
         Self {
             lifecycle: self.lifecycle.or(f.lifecycle),
@@ -240,21 +251,26 @@ fn parse_optional_f32(value: Option<&str>, predicate: impl Fn(f32) -> bool) -> O
         .and_then(|v| v.trim().parse().ok())
         .filter(|v| predicate(*v))
 }
+/// Trim and validate an optional decimal temperature string (`>= 0.0`).
 pub fn normalize_model_default_temperature(value: Option<String>) -> Option<String> {
     normalize_decimal(value, |v| v.is_finite() && v >= 0.0)
 }
+/// Trim and validate an optional decimal `top_p` string (`0.0 < v <= 1.0`).
 pub fn normalize_model_default_top_p(value: Option<String>) -> Option<String> {
     normalize_decimal(value, |v| v.is_finite() && v > 0.0 && v <= 1.0)
 }
+/// Filter out zero values from an optional `top_k` setting.
 pub fn normalize_model_default_top_k(value: Option<u32>) -> Option<u32> {
     value.filter(|v| *v > 0)
 }
+/// Normalize an assistant reasoning replay field name to `"reasoning_content"` or `"reasoning_details"`.
 pub fn normalize_model_assistant_reasoning_field(value: Option<String>) -> Option<String> {
     value.and_then(|raw| {
         let v = raw.trim().to_ascii_lowercase();
         matches!(v.as_str(), "reasoning_content" | "reasoning_details").then_some(v)
     })
 }
+/// Trim and discard empty output modality strings.
 pub fn normalize_model_output_modalities(values: impl IntoIterator<Item = String>) -> Vec<String> {
     values
         .into_iter()
@@ -264,6 +280,7 @@ pub fn normalize_model_output_modalities(values: impl IntoIterator<Item = String
         })
         .collect()
 }
+/// Return `None` when `pricing` is empty, otherwise keep `Some(pricing)`.
 pub fn non_empty_model_pricing(pricing: Option<ModelPricing>) -> Option<ModelPricing> {
     pricing.filter(|v| !v.is_empty())
 }

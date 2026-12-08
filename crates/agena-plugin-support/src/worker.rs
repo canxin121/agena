@@ -10,23 +10,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
+/// Internal CLI flag passed when spawning the current executable in bundled
+/// worker mode.
 pub const ARGUMENT: &str = "--agena-plugin-worker";
+
+/// Maximum serialized request or response payload size (256 MiB) accepted over
+/// the bundled worker stdio pipe.
 pub const MAX_TRANSFER: usize = 256 * 1024 * 1024;
 
+/// JSON request envelope written to a bundled worker subprocess on `stdin`.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    /// Named worker operation to dispatch (for example, `memory.store`).
     pub operation: String,
+    /// JSON object payload for the operation, enriched with the host permission snapshot.
     pub input: Value,
 }
 
+/// JSON response envelope read from a bundled worker subprocess on `stdout`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
+    /// Successful operation output carrying the serialized JSON `result`.
     Ok { result: Value },
+    /// Structured failure carrying the `PluginError` returned by the worker.
     Error { error: PluginError },
 }
 
+/// Validates `operation` as a supported bundled worker operation and returns
+/// `true` if that operation requires outbound network access.
 pub fn network_operation(operation: &str) -> SdkResult<bool> {
     match operation {
         "skills.manager" | "skills.source" | "memory.store" => Ok(false),
@@ -37,6 +50,8 @@ pub fn network_operation(operation: &str) -> SdkResult<bool> {
     }
 }
 
+/// Prepares a host-authorized sandbox and executes `operation` with `input` in
+/// an isolated bundled worker subprocess.
 pub async fn execute_bundled_worker(
     host: &dyn HostClient,
     operation: &str,
@@ -48,17 +63,23 @@ pub async fn execute_bundled_worker(
     execute_prepared_bundled_worker(prepared, operation, input).await
 }
 
+/// Host-prepared sandbox policy and cancellation handle ready to launch a
+/// single bundled worker subprocess.
 pub struct PreparedBundledWorker {
     prepared: HostPreparedProcessSandbox,
     cancellation: agena_process::sandbox_http::WorkerCancellation,
 }
 
 impl PreparedBundledWorker {
+    /// Returns a clone of the cooperative cancellation token tied to the
+    /// originating plugin call.
     pub fn cancellation_token(&self) -> agena_process::sandbox_http::WorkerCancellation {
         self.cancellation.clone()
     }
 }
 
+/// Requests a sandbox policy and permission snapshot from `host` for
+/// `resources` and binds the resulting worker handle to the active plugin call.
 pub async fn prepare_bundled_worker(
     host: &dyn HostClient,
     resources: HostProcessResources,

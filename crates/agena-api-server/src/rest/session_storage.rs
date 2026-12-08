@@ -4,6 +4,7 @@ use agena_storage::kernel::{
 
 use super::*;
 
+/// HTTP handler listing storage usage summaries across sessions.
 pub async fn list_session_storage(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SessionStorageQuery>,
@@ -11,6 +12,7 @@ pub async fn list_session_storage(
     json_http(state.service().list_session_storage(query)).await
 }
 
+/// HTTP handler returning storage usage details for a single session.
 pub async fn session_storage(
     State(state): State<AppState>,
     Path(session): Path<i64>,
@@ -19,6 +21,7 @@ pub async fn session_storage(
     json_http(state.service().session_storage(session, query)).await
 }
 
+/// HTTP handler fetching status for a session storage cleanup operation.
 pub async fn session_storage_operation(
     State(state): State<AppState>,
     Path(session): Path<i64>,
@@ -26,6 +29,7 @@ pub async fn session_storage_operation(
     json_http(state.service().session_storage_operation(session)).await
 }
 
+/// HTTP handler previewing a session storage cleanup operation without mutating data.
 pub async fn preview_session_storage(
     State(state): State<AppState>,
     Path(session): Path<i64>,
@@ -34,6 +38,7 @@ pub async fn preview_session_storage(
     json_http(state.service().preview_session_storage(session, selection)).await
 }
 
+/// HTTP handler confirming and executing a previewed session storage cleanup operation.
 pub async fn confirm_session_storage(
     State(state): State<AppState>,
     Path(session): Path<i64>,
@@ -47,6 +52,7 @@ pub async fn confirm_session_storage(
     .await
 }
 
+/// HTTP handler running SQLite storage reclamation (`VACUUM` / freelist compaction).
 pub async fn reclaim_database_storage(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {

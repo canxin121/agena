@@ -99,6 +99,7 @@ fn parse_aws_profile_names(text: &str, kind: AwsProfileFileKind) -> Vec<String> 
 }
 
 impl Application {
+    /// Lists all configured model providers and their summary metadata.
     pub fn list_providers(&self) -> Vec<ProviderSummaryResource> {
         let mut availability = self.provider_auth().provider_availability();
         // The editor prefers the global layer. Summaries describe the effective
@@ -135,6 +136,7 @@ impl Application {
             .collect()
     }
 
+    /// Lists locally discovered AWS profile names available for Bedrock providers.
     pub async fn list_aws_profile_names(
         &self,
     ) -> Result<AwsProfileNamesResponse, ApplicationError> {
@@ -142,6 +144,7 @@ impl Application {
         Ok(AwsProfileNamesResponse { profiles })
     }
 
+    /// Lists models visible within a Provider Studio draft configuration.
     pub async fn list_provider_studio_draft_models(
         &self,
         req: ProviderStudioDraftModelsRequest,
@@ -162,6 +165,7 @@ impl Application {
         ))
     }
 
+    /// Lists models available from a configured provider.
     pub async fn list_provider_models(
         &self,
         provider_id: String,
@@ -216,6 +220,7 @@ impl Application {
         })
     }
 
+    /// Lists models saved under a specific provider adapter configuration.
     pub async fn list_saved_provider_adapter_models(
         &self,
         params: ListSavedProviderAdapterModelsParams,
@@ -303,6 +308,7 @@ impl Application {
     }
 }
 
+/// Converts a domain `Model` descriptor into its API `ProviderModelResource`.
 pub fn provider_model_resource_from_domain(value: Model) -> ProviderModelResource {
     let mut thinking_modes = value.thinking_modes;
     thinking_modes.sort_by(agena_domain::compare_thinking_mode_strength);

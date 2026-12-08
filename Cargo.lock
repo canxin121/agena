@@ -513,6 +513,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "agena-docs"
+version = "0.1.0"
+
+[[package]]
 name = "agena-domain"
 version = "0.1.0"
 dependencies = [

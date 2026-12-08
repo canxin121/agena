@@ -105,6 +105,7 @@ impl ScreenInput {
 }
 
 impl State {
+    /// Creates a new interactive terminal state initialized with `params` and virtual screen dimensions.
     pub fn new(
         id: String,
         params: &TerminalStartParams,
@@ -159,18 +160,22 @@ impl State {
         }
     }
 
+    /// Marks captured output as partial due to truncation or archive backpressure.
     pub fn mark_partial(&self, reason: &str) {
         if let Some(writer) = &self.output {
             writer.record_loss(agena_domain::ContentKind::Terminal, 0, reason);
         }
     }
 
+    /// Returns `true` while the terminal process is still running.
     pub fn is_running(&self) -> bool {
         lock(&self.inner).status == ProcessStatus::Running
     }
+    /// Returns `true` if `output` points to the same durable output streams attached to this terminal.
     pub fn output_matches(&self, output: &Option<crate::tool::ToolOutputStreams>) -> bool {
         self.output.as_ref() == output.as_ref()
     }
+    /// Records that the terminal PTY process has been spawned and emits its initial summary state.
     pub fn mark_spawned(&self) {
         lock(&self.inner).spawned = true;
         self.changed.notify_all();
@@ -215,6 +220,7 @@ impl State {
                 .0;
         }
     }
+    /// Returns the current `ProcessSummary` projection of this terminal.
     pub fn summary(&self) -> ProcessSummary {
         self.summary_locked(&lock(&self.inner))
     }
@@ -245,6 +251,7 @@ impl State {
         }
     }
 
+    /// Appends raw PTY output bytes into the virtual terminal screen, ring buffer, and archive queue.
     pub fn append(&self, bytes: &[u8]) {
         let event = {
             let mut inner = lock(&self.inner);
@@ -302,6 +309,7 @@ impl State {
         }
     }
 
+    /// Starts the background task that persists raw output and screen snapshots to durable streams.
     pub fn start_archive(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
         let Some(output) = self.output.clone() else {
             return;
@@ -532,10 +540,12 @@ impl State {
         }
     }
 
+    /// Drains pending virtual-terminal protocol query replies to write back to the PTY.
     pub fn take_protocol_replies(&self) -> Result<Vec<u8>, &'static str> {
         lock(&self.inner).parser.callbacks_mut().take()
     }
 
+    /// Resizes the virtual terminal emulator screen to `(rows, cols)`.
     pub fn resize_screen(&self, rows: u16, cols: u16) {
         {
             let mut inner = lock(&self.inner);
@@ -545,6 +555,7 @@ impl State {
         self.changed.notify_all();
     }
 
+    /// Transitions this terminal into a final `ProcessStatus` and notifies waiters.
     pub fn finish(&self, status: ProcessStatus, exit_code: Option<i32>, reason: &str) {
         let final_text = {
             let mut inner = lock(&self.inner);
@@ -585,10 +596,12 @@ impl State {
         }
     }
 
+    /// Returns a watch receiver that becomes `true` once the terminal exits.
     pub fn subscribe_finished(&self) -> tokio::sync::watch::Receiver<bool> {
         self.finished_tx.subscribe()
     }
 
+    /// Collects a `TerminalWaitSnapshot` with the current screen and retained events.
     pub fn collect_wait_snapshot(
         &self,
         requested_wake: crate::ShellWakeReason,
@@ -670,6 +683,7 @@ impl State {
         }
     }
 
+    /// Notifies the attached `MonitorListener` that this terminal has started.
     pub fn notify_started(&self) {
         if let Some(listener) = &self.listener {
             let summary = self.summary();
@@ -683,6 +697,7 @@ impl State {
         }
     }
 
+    /// Reads the terminal's current screen and events using default read options.
     pub fn read(
         &self,
         since: Option<u64>,
@@ -692,6 +707,7 @@ impl State {
         self.read_cancellable(since, wait_ms, limit, &CancellationToken::new())
     }
 
+    /// Reads the terminal's current screen and events with cancellation support.
     pub fn read_cancellable(
         &self,
         since: Option<u64>,
@@ -703,6 +719,7 @@ impl State {
         self.read_locked_cancellable(since, wait_ms, limit, cancel)
     }
 
+    /// Reads the terminal using explicit `ProcessReadOptions` and cancellation support.
     pub fn read_options_cancellable(
         &self,
         options: ProcessReadOptions,
@@ -713,6 +730,7 @@ impl State {
         self.read_options_locked(options, include_screen, cancel)
     }
 
+    /// Validates cursor bounds encoded inside `ProcessReadOptions` against retained events.
     pub fn validate_options_cursor(
         &self,
         options: &ProcessReadOptions,
@@ -738,6 +756,7 @@ impl State {
         Ok(())
     }
 
+    /// Validates that an optional `since` sequence cursor is still within the retained window.
     pub fn validate_cursor(&self, since: Option<u64>) -> Result<(), MonitorError> {
         if since.is_some_and(|seq| seq > lock(&self.inner).seq) {
             Err(invalid("output cursor is ahead of this terminal"))
@@ -746,6 +765,7 @@ impl State {
         }
     }
 
+    /// Reads terminal state while already holding the inner lock, honoring cancellation.
     pub fn read_locked_cancellable(
         &self,
         since: Option<u64>,
@@ -766,6 +786,7 @@ impl State {
         )
     }
 
+    /// Reads terminal state with explicit `ProcessReadOptions` while holding the inner lock.
     pub fn read_options_locked(
         &self,
         options: ProcessReadOptions,
@@ -775,6 +796,7 @@ impl State {
         self.read_selected_locked(options, include_screen, cancel, OutputSelection::Resumable)
     }
 
+    /// Reads selected terminal output streams while holding the inner lock.
     pub fn read_selected_locked(
         &self,
         options: ProcessReadOptions,
@@ -785,6 +807,7 @@ impl State {
         self.read_output(options, include_screen, cancel, selection, false)
     }
 
+    /// Waits briefly after a write for screen updates and returns the resulting `TerminalRead`.
     pub fn read_after_write(
         &self,
         options: ProcessReadOptions,
@@ -912,6 +935,7 @@ impl State {
         })
     }
 
+    /// Acquires the terminal control handle while honoring cancellation.
     pub fn control_cancellable(
         &self,
         control: Control,
@@ -945,12 +969,14 @@ impl State {
         }
     }
 
+    /// Records a stop request (`force` for SIGKILL vs graceful shutdown) on this terminal.
     pub fn request_stop(&self, force: bool) {
         self.stopping
             .fetch_max(if force { 2 } else { 1 }, Ordering::AcqRel);
         self.changed.notify_all();
     }
 
+    /// Sends a stop signal to the underlying PTY process.
     pub fn stop(&self, force: bool) -> Result<(), MonitorError> {
         self.request_stop(force);
         let deadline = Instant::now() + Duration::from_secs(4);

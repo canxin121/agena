@@ -13,6 +13,7 @@ pub struct OwnedToolCursor {
     pub through: Option<EntryId>,
 }
 
+/// Bounded page of origin-owned tool entries for a session.
 #[derive(Debug, Clone, Serialize)]
 pub struct OwnedToolPage {
     pub metadata: SessionMetadata,
@@ -21,6 +22,7 @@ pub struct OwnedToolPage {
     pub next: Option<OwnedToolCursor>,
     pub has_more: bool,
 }
+/// Entry-count summary for a single user message turn in a `MessageHistoryPage`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageHistorySummary {
     pub id: EntryId,
@@ -28,6 +30,7 @@ pub struct MessageHistorySummary {
     pub loaded_count: u64,
     pub next: Option<HistoryCursor>,
 }
+/// Message-oriented history page pairing entries with per-message summaries.
 #[derive(Debug, Clone, Serialize)]
 pub struct MessageHistoryPage {
     pub metadata: SessionMetadata,
@@ -49,6 +52,7 @@ pub enum TranscriptPosition {
     After(EntryId),
 }
 
+/// Chronological page of user and assistant plain-text transcript entries.
 #[derive(Debug, Serialize)]
 pub struct TranscriptPage {
     /// User messages and assistant text in chronological order.

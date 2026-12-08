@@ -9,6 +9,7 @@ const MUTATING_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_COMMAND_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 impl ApplicationService {
+    /// Inspects the Git repository status for the current workspace.
     pub async fn git_status(&self) -> ApplicationResult<GitStatusResource> {
         let workspace_root = PathBuf::from(&self.workspace_root);
         self.git_status_at(workspace_root).await
@@ -116,6 +117,7 @@ impl ApplicationService {
         })
     }
 
+    /// Initializes a new Git repository in the current workspace.
     pub async fn git_init(&self) -> ApplicationResult<GitStatusResource> {
         let workspace_root = PathBuf::from(&self.workspace_root);
         if !command_available("git").await {
@@ -139,6 +141,7 @@ impl ApplicationService {
         self.git_status().await
     }
 
+    /// Returns the raw unified Git diff for the current workspace.
     pub async fn vcs_diff_raw(&self) -> ApplicationResult<String> {
         let workspace_root = PathBuf::from(&self.workspace_root);
         if !command_available("git").await {
@@ -182,6 +185,7 @@ impl ApplicationService {
         Ok(chunks.join("\n"))
     }
 
+    /// Stages selected paths in the current workspace's Git index.
     pub async fn git_stage(
         &self,
         request: GitStageRequest,
@@ -219,6 +223,7 @@ impl ApplicationService {
         self.git_status().await
     }
 
+    /// Creates a Git commit in the default workspace.
     pub async fn git_commit(
         &self,
         request: GitCommitRequest,
@@ -227,6 +232,7 @@ impl ApplicationService {
         self.git_commit_at(request, workspace_root).await
     }
 
+    /// Creates a Git commit in a specific workspace.
     pub async fn git_commit_for_workspace(
         &self,
         workspace_id: i64,
@@ -277,6 +283,7 @@ impl ApplicationService {
         })
     }
 
+    /// Creates a pull request from the default workspace.
     pub async fn git_create_pull_request(
         &self,
         request: GitPullRequestCreateRequest,
@@ -286,6 +293,7 @@ impl ApplicationService {
             .await
     }
 
+    /// Creates a pull request from a specific workspace.
     pub async fn git_create_pull_request_for_workspace(
         &self,
         workspace_id: i64,

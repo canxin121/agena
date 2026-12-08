@@ -42,6 +42,7 @@ pub struct RawConfigFile {
 }
 
 impl RawConfigFile {
+    /// Reads and parses a raw configuration file from `path`, returning an empty default if missing.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         match crate::read_config_json(path)? {
             Some(value) => Self::from_document(path, value, true),
@@ -103,6 +104,7 @@ impl RawProjectMergeKeys {
     }
 }
 
+/// Parses, resolves, and validates a standalone configuration JSON document.
 pub fn validate_config_text(path: &Path, text: &str) -> Result<(), ConfigError> {
     let (config, _) = parse_raw_config_text(path, text)?;
     let global_prompts = config.prompts.clone().unwrap_or_default();
@@ -123,6 +125,7 @@ pub fn validate_config_text(path: &Path, text: &str) -> Result<(), ConfigError> 
     crate::agent_profiles::validate_agent_profiles_in_workspace(&resolved, Path::new(""))
 }
 
+/// Validates an edited global or workspace configuration document merged with its sibling layer and `env`.
 pub fn validate_layered_config_text(
     global_path: &Path,
     workspace_path: &Path,
@@ -498,6 +501,7 @@ impl RawConfig {
         }
     }
 
+    /// Merges an overlay `RawConfig` into `self` with overlay values taking precedence.
     pub fn merge_from(&mut self, overlay: Self) {
         merge_option_struct(&mut self.tracing, overlay.tracing);
         merge_option_struct(&mut self.ui, overlay.ui);
@@ -551,6 +555,7 @@ impl RawConfig {
         self.providers.merge_project_from(overlay.providers);
     }
 
+    /// Returns `true` when no configuration fields or maps are populated in this raw layer.
     pub fn is_empty(&self) -> bool {
         self.tracing.is_none()
             && self.ui.is_none()
@@ -569,6 +574,7 @@ impl RawConfig {
             && self.providers.is_empty()
     }
 
+    /// Builds a `RawConfig` overlay from recognized `AGENA_*` environment variables in `env`.
     pub fn from_env(env: &dyn ConfigEnvironment) -> Result<Self, ConfigError> {
         let tracing = {
             let filter = env.var("AGENA_LOG");
@@ -655,6 +661,7 @@ impl RawConfig {
         })
     }
 
+    /// Validates and resolves this merged `RawConfig` into a concrete `ResolvedConfig`.
     pub fn resolve(self) -> Result<ResolvedConfig, ConfigError> {
         let raw_tracing = self.tracing.unwrap_or_default();
         let database = raw_tracing
@@ -1089,6 +1096,7 @@ pub struct RawSessionConfig {
     pub subagent_budget: Option<RawSubagentBudgetConfig>,
 }
 
+/// Raw on-disk configuration for native session-tree subagent and team budget guardrails.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawSubagentBudgetConfig {
@@ -1112,6 +1120,7 @@ impl Merge for RawSubagentBudgetConfig {
     }
 }
 
+/// Raw on-disk configuration for automatic session title generation scheduling.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, DeriveMerge)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawSessionAutoTitleConfig {
@@ -1136,6 +1145,7 @@ pub struct RawSessionCompactionConfig {
 }
 
 impl SessionConfig {
+    /// Resolves a `RawSessionConfig` into a validated `SessionConfig` with defaults applied.
     pub fn from_raw(raw: RawSessionConfig) -> Self {
         let compaction = raw.compaction.unwrap_or_default();
         let title = raw.auto_title.unwrap_or_default();
@@ -1264,10 +1274,12 @@ impl_local_merge_via_crate!(
     ProviderOverlay,
 );
 
+/// Merge strategy that replaces `base` with `overlay` when `overlay` is `Some`.
 pub fn option_override<T>(base: &mut Option<T>, overlay: Option<T>) {
     merge_option(base, overlay);
 }
 
+/// Merge strategy that recursively merges two `Option<T>` structs when both are `Some`.
 pub fn merge_option_struct<T>(base: &mut Option<T>, overlay: Option<T>)
 where
     T: Merge,
@@ -1279,6 +1291,7 @@ where
     }
 }
 
+/// Alias of `merge_option_struct` used by `DeriveMerge` attributes on optional sub-structs.
 pub fn option_struct_merge<T>(base: &mut Option<T>, overlay: Option<T>)
 where
     T: Merge,
@@ -1286,6 +1299,7 @@ where
     merge_option_struct(base, overlay);
 }
 
+/// Merge strategy that merges map entries with matching keys via `Merge::merge_from`.
 pub fn merge_map<T>(base: &mut BTreeMap<String, T>, overlay: BTreeMap<String, T>)
 where
     T: Merge,
@@ -1300,6 +1314,7 @@ where
     }
 }
 
+/// Merge strategy that extends `base` with all entries from `overlay`, replacing duplicate keys.
 pub fn map_extend<K, V>(base: &mut BTreeMap<K, V>, overlay: BTreeMap<K, V>)
 where
     K: Ord,
@@ -1307,6 +1322,7 @@ where
     base.extend(overlay);
 }
 
+/// Merge strategy that extends an optional map with entries from `overlay`.
 pub fn option_map_extend<K, V>(base: &mut Option<BTreeMap<K, V>>, overlay: Option<BTreeMap<K, V>>)
 where
     K: Ord,
@@ -1423,6 +1439,7 @@ fn validate_configured_modes(
     Ok(())
 }
 
+/// Splits a `<adapter>/<model>` reference string into `(adapter_id, model_id)`.
 pub fn parse_adapter_model_ref(
     provider_id: &str,
     value: &str,

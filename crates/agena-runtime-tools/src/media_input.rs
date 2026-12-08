@@ -165,6 +165,7 @@ impl PreparedMedia {
         Ok(self)
     }
 
+    /// Encodes this validated media payload into a base64 `AttachmentItem`.
     pub fn attachment(&self, route: Option<&str>) -> AttachmentItem {
         let data = STANDARD.encode(&self.bytes);
         AttachmentItem {
@@ -188,6 +189,7 @@ impl PreparedMedia {
         }
     }
 }
+/// Reads, sniffs, and validates a local media file relative to `root`.
 pub fn read_local(
     root: &Path,
     path: &str,
@@ -241,6 +243,7 @@ pub(crate) fn read_open_media(
     }
     Ok(prepared)
 }
+/// Validates raw media bytes and constructs a `LoadedMediaInput` with detected MIME metadata.
 pub fn from_bytes(
     filename: &str,
     bytes: Vec<u8>,

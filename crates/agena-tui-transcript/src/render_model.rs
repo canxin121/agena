@@ -81,6 +81,7 @@ pub struct TranscriptEntryPart<'a> {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Title and summary pair displayed as a transcript part headline.
 pub struct TranscriptPartHeadline {
     pub title: String,
     pub summary: String,
@@ -111,6 +112,7 @@ pub struct ToolCallView {
 }
 
 impl ToolCallView {
+    /// Returns `true` if the tool call or its presentation includes attachments.
     pub fn has_attachments(&self) -> bool {
         !self.attachments().is_empty()
             || self
@@ -120,6 +122,7 @@ impl ToolCallView {
                 .any(|block| matches!(block, ViewBlock::Media { .. }))
     }
 
+    /// Returns `true` if the tool call contains any user-input or permission requests.
     pub fn has_interaction(&self) -> bool {
         !self.operation.user_input.requests.is_empty()
             || !self.operation.authorization.permissions.is_empty()
@@ -136,6 +139,7 @@ impl ToolCallView {
             })
     }
 
+    /// Returns `true` if the tool call is non-terminal and awaiting user interaction.
     pub fn has_pending_interaction(&self) -> bool {
         if self.operation.status().is_terminal() {
             return false;
@@ -153,6 +157,7 @@ impl ToolCallView {
                 .any(|record| record.reply.is_none())
     }
 
+    /// Constructs a `ToolCallView` from a domain `OperationPart` and optional presentation document.
     pub fn from_operation(operation: OperationPart, presentation: Option<PartDocument>) -> Self {
         let mut presentation = presentation.unwrap_or_else(|| {
             let title = operation
@@ -215,6 +220,7 @@ impl ToolCallView {
         }
     }
 
+    /// Constructs a `ToolCallView` from an API `ToolCallPartResource` and optional presentation document.
     pub fn from_api(
         value: ToolCallPartResource,
         presentation: Option<agena_domain::PartDocument>,
@@ -237,10 +243,12 @@ impl ToolCallView {
         )
     }
 
+    /// Returns the raw tool execution output, if present.
     pub fn raw_output(&self) -> Option<&RawOutput> {
         self.operation.output.as_ref()
     }
 
+    /// Builds a normalized `ToolOutput` view from the operation's raw output.
     pub fn details(&self) -> ToolOutput {
         let raw = self.raw_output().cloned().unwrap_or_default();
         let mut details = ToolOutput::from_json_payload(raw.payload.as_ref()).unwrap_or_default();
@@ -249,6 +257,7 @@ impl ToolCallView {
         details
     }
 
+    /// Returns the textual payload returned to the model by this tool call.
     pub fn model_text(&self) -> String {
         self.raw_output()
             .map(|raw| match raw.payload.as_ref() {
@@ -273,6 +282,7 @@ impl ToolCallView {
             .unwrap_or_default()
     }
 
+    /// Returns the presentation title, falling back to the tool invocation name.
     pub fn title(&self) -> &str {
         if self.presentation.title.trim().is_empty() {
             self.operation.invocation.name.as_str()
@@ -281,10 +291,12 @@ impl ToolCallView {
         }
     }
 
+    /// Returns the presentation summary string for this tool call.
     pub fn summary(&self) -> &str {
         self.presentation.summary.as_str()
     }
 
+    /// Returns the error message string if the tool call failed.
     pub fn error_message(&self) -> Option<&str> {
         self.operation
             .error
@@ -292,6 +304,7 @@ impl ToolCallView {
             .map(|error| error.user_message())
     }
 
+    /// Looks up a JSON metadata value by `key` in the tool call's output payload.
     pub fn metadata_value(&self, key: &str) -> Option<&serde_json::Value> {
         self.raw_output()
             .and_then(|raw| raw.payload.as_ref())
@@ -299,6 +312,7 @@ impl ToolCallView {
             .or_else(|| self.operation.metadata.get(key))
     }
 
+    /// Returns the localized or raw attachment items associated with this tool call.
     pub fn attachments(&self) -> &[agena_domain::AttachmentItem] {
         self.localized_attachments
             .as_deref()
@@ -306,6 +320,7 @@ impl ToolCallView {
             .unwrap_or_default()
     }
 
+    /// Returns the execution lifecycle `TimeRange` of the underlying operation.
     pub fn lifecycle(&self) -> &TimeRange {
         &self.operation.lifecycle
     }
@@ -379,6 +394,7 @@ pub struct TranscriptUserDocument {
 }
 
 impl TranscriptUserDocument {
+    /// Concatenates all nodes in the user document into plain text.
     pub fn plain_text(&self) -> String {
         self.nodes
             .iter()
@@ -619,6 +635,7 @@ fn stable_copy_text(text: &str) -> String {
 }
 
 impl RenderedLine {
+    /// Creates a single-style plain-text `RenderedLine`.
     pub fn plain(text: impl Into<String>, style: Style) -> Self {
         let text = text.into();
         Self {
@@ -637,6 +654,7 @@ impl RenderedLine {
         }
     }
 
+    /// Creates a `RenderedLine` from a multi-span ratatui `Line`.
     pub fn rich(line: Line<'static>) -> Self {
         let text = line_plain_text(&line);
         let style = line.style;
@@ -656,6 +674,7 @@ impl RenderedLine {
         }
     }
 
+    /// Attaches custom clipboard copy text and column offset to this line.
     pub fn with_copy_projection(
         mut self,
         copy_text: impl Into<String>,
@@ -667,6 +686,7 @@ impl RenderedLine {
         self
     }
 
+    /// Attaches column-mapped copy segments to this line.
     pub fn with_copy_segments(mut self, segments: Vec<RenderedCopySegment>) -> Self {
         self.copy_segments = segments
             .into_iter()
@@ -678,6 +698,7 @@ impl RenderedLine {
         self
     }
 
+    /// Tags this line with a semantic navigation unit ID and copy text.
     pub fn with_navigation_unit(
         mut self,
         navigation_unit: usize,
@@ -711,11 +732,13 @@ impl RenderedLine {
         self
     }
 
+    /// Replaces the line content while retaining any attached math graphic metadata.
     pub fn replace_content_preserving_math(&mut self, mut replacement: Self) {
         replacement.math = std::mem::take(&mut self.math);
         *self = replacement;
     }
 
+    /// Creates a muted-style plain `RenderedLine`.
     pub fn dim(text: impl Into<String>) -> Self {
         Self::plain(
             text,
@@ -725,6 +748,7 @@ impl RenderedLine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Interactive clickable or activatable column span on a `RenderedLine`.
 pub struct RenderedTranscriptControl {
     pub columns: std::ops::Range<usize>,
     pub action: TranscriptControlAction,
@@ -732,6 +756,7 @@ pub struct RenderedTranscriptControl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Action dispatched when a `RenderedTranscriptControl` is activated.
 pub enum TranscriptControlAction {
     InlineUi(crate::inline_ui::InlineControl),
     Permission {

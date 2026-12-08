@@ -8,6 +8,7 @@ use agena_provider::{
 };
 
 impl ProviderRegistry {
+    /// Discovers models from `provider_id`, hydrates metadata, and updates the cached selection inventory.
     pub async fn discover_models(
         &self,
         provider_id: &str,
@@ -32,6 +33,7 @@ impl ProviderRegistry {
         Ok(discovery)
     }
 
+    /// Lists models from `provider_id` (including catalog appendables), deduplicates them, and updates inventory.
     pub async fn list_models(&self, provider_id: &str) -> Result<Vec<Model>, ProviderError> {
         let provider = self.require_provider(provider_id)?;
         let key = BreakerKey::new(provider_id, None, Dependency::Discovery);
@@ -123,24 +125,28 @@ impl ProviderRegistry {
         models.into_values().collect()
     }
 
+    /// Returns resolved `ModelCapabilities` for `model`.
     pub fn model_capabilities(&self, model: &ModelRef) -> Result<ModelCapabilities, ProviderError> {
         self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
             provider.model_capabilities_for_adapter(adapter_id, model_id)
         })
     }
 
+    /// Returns resolved `ModelMetadata` for `model`.
     pub fn model_metadata(&self, model: &ModelRef) -> Result<ModelMetadata, ProviderError> {
         self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
             provider.model_metadata_for_adapter(adapter_id, model_id)
         })
     }
 
+    /// Returns the effective `AgenaToolMode` for `model`.
     pub fn agena_tool_mode(&self, model: &ModelRef) -> Result<AgenaToolMode, ProviderError> {
         self.use_model_ref_provider(model, |provider, adapter_id, model_id| {
             provider.agena_tool_mode_for_adapter(adapter_id, model_id)
         })
     }
 
+    /// Returns available `ModelThinkingMode` presets for `model`, sorted by strength.
     pub fn model_thinking_modes(
         &self,
         model: &ModelRef,
@@ -152,6 +158,7 @@ impl ProviderRegistry {
         Ok(modes)
     }
 
+    /// Returns configured `ModelSpeedMode` presets for `model`.
     pub fn model_speed_modes(
         &self,
         model: &ModelRef,

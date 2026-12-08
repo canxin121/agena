@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use crate::{McpCredentialState, TokenStore};
 
+/// Secret-store namespace used for persisted MCP bearer and OAuth credentials.
 pub const MCP_SECRET_NAMESPACE: &str = "agena.mcp";
 const BEARER_SECRET_KEY_PREFIX: &str = "mcp-bearer-";
 const OAUTH_SECRET_KEY_PREFIX: &str = "mcp-oauth-";
@@ -42,6 +43,7 @@ pub enum OAuthCredentialState {
 }
 
 impl OAuthCredentialState {
+    /// Returns the stable lowercase wire string for this credential state.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Missing => "missing",
@@ -65,6 +67,7 @@ pub enum OAuthExpiryState {
 }
 
 impl OAuthExpiryState {
+    /// Returns the stable lowercase wire string for this expiry state.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Valid => "valid",
@@ -136,10 +139,12 @@ impl Default for FileTokenStore {
 }
 
 impl FileTokenStore {
+    /// Creates a `FileTokenStore` backed by the default `agena.mcp` file secret store.
     pub fn new() -> Self {
         Self::with_secret_store(Arc::new(FileSecretStore::new(MCP_SECRET_NAMESPACE)))
     }
 
+    /// Creates a `FileTokenStore` backed by a custom `SecretStore`.
     pub fn with_secret_store(store: Arc<dyn SecretStore>) -> Self {
         Self { store }
     }
@@ -162,6 +167,8 @@ impl FileTokenStore {
             .map_err(TokenStoreError::from)
     }
 
+    /// Reads the stored bearer token for `server`, surfacing secret-store errors
+    /// instead of collapsing them to `None`.
     pub fn bearer_result(&self, server: &str) -> Result<Option<String>, TokenStoreError> {
         let server = normalized_server_name(server)?;
         self.store
@@ -238,10 +245,14 @@ impl std::fmt::Debug for FileOAuthCredentialStore {
 }
 
 impl FileOAuthCredentialStore {
+    /// Creates an OAuth credential store for `server` backed by the default
+    /// `agena.mcp` file secret store.
     pub fn new(server: impl AsRef<str>) -> Result<Self, TokenStoreError> {
         Self::with_secret_store(server, Arc::new(FileSecretStore::new(MCP_SECRET_NAMESPACE)))
     }
 
+    /// Creates an OAuth credential store for `server` backed by a custom
+    /// `SecretStore`.
     pub fn with_secret_store(
         server: impl AsRef<str>,
         store: Arc<dyn SecretStore>,
@@ -283,6 +294,7 @@ impl FileOAuthCredentialStore {
             .ok_or_else(|| Self::auth_error("authorization requires a connection binding"))
     }
 
+    /// Removes the stored OAuth credential document for this server.
     pub fn delete(&self) -> Result<(), TokenStoreError> {
         self.store
             .delete_secret(oauth_secret_key(self.server.as_str()).as_str())

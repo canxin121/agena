@@ -4,6 +4,7 @@ use super::{InlineBlock, InlineDocument, UiNode, UiState, inline_reference_tool_
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Lifecycle phase of a live revisioned inline UI snapshot.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InlinePhase {
@@ -12,6 +13,7 @@ pub enum InlinePhase {
     Complete,
     Error,
 }
+/// Revisioned snapshot of a live agent-authored inline UI document.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineSnapshot {
@@ -22,6 +24,7 @@ pub struct InlineSnapshot {
     pub last_call_id: i64,
     pub document: InlineDocument,
 }
+/// Incremental patch modifying data or nodes inside one `InlineBlock::Panel`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlinePanelPatch {
@@ -36,6 +39,7 @@ pub struct InlinePanelPatch {
     #[serde(default)]
     pub remove: Vec<String>,
 }
+/// Optimistic-concurrency update targeting a live `InlineSnapshot`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineUpdate {
@@ -49,12 +53,14 @@ pub struct InlineUpdate {
     pub phase: Option<InlinePhase>,
 }
 impl InlineSnapshot {
+    /// Validates the reference format, non-zero revision, and inner `InlineDocument`.
     pub fn validate(&self) -> Result<(), String> {
         if inline_reference_tool_id(&self.reference).is_none() || self.revision == 0 {
             return Err("invalid live reference/revision".into());
         }
         self.document.validate()
     }
+    /// Applies `update` atomically against `expected_revision`, returning the next valid snapshot.
     pub fn apply(&self, update: &InlineUpdate, call_id: i64, now: i64) -> Result<Self, String> {
         if update.reference != self.reference {
             return Err("reference mismatch".into());

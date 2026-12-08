@@ -20,6 +20,7 @@ pub struct EditorDialogSpec<'a> {
     pub footer_height_bounds: (u16, u16),
 }
 
+/// Renders a generic modal editor dialog into `area`.
 pub fn render_editor_dialog(
     frame: &mut Frame,
     area: Rect,
@@ -44,6 +45,7 @@ pub fn render_editor_dialog(
     );
 }
 
+/// Renders a workbench-styled modal editor dialog into `area`.
 pub fn render_workbench_editor_dialog(
     frame: &mut Frame,
     area: Rect,
@@ -71,6 +73,7 @@ pub fn render_workbench_editor_dialog(
     );
 }
 
+/// Renders a compact single-line modal input dialog into `area`.
 pub fn render_overlay_line_input_dialog(
     frame: &mut Frame,
     area: Rect,

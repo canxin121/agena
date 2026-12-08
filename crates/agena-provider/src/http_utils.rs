@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 static REQUEST_SHAPE_SERIALIZATION_FAILURE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+/// Extracts, normalizes, and sorts prompt-cache-relevant HTTP headers, omitting ignored headers.
 pub fn prompt_cache_header_entries(headers: &HashMap<String, String>) -> Vec<(String, String)> {
     let mut entries = headers
         .iter()
@@ -26,6 +27,7 @@ pub fn prompt_cache_header_entries(headers: &HashMap<String, String>) -> Vec<(St
     entries
 }
 
+/// Returns `true` if `key` is a sensitive or volatile header excluded from prompt-cache fingerprints.
 pub fn prompt_cache_ignores_header(key: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();
     key == "authorization"
@@ -43,6 +45,9 @@ pub fn prompt_cache_ignores_header(key: &str) -> bool {
         || key.contains("signature")
 }
 
+/// Computes a deterministic SHA-256 hex fingerprint of a serializable request shape.
+///
+/// Falls back to a unique one-use token if serialization fails so cache shapes do not collide.
 pub fn request_shape_fingerprint<T: Serialize>(value: &T) -> String {
     let bytes = match serde_json::to_vec(value) {
         Ok(bytes) => bytes,
@@ -66,10 +71,12 @@ pub fn request_shape_fingerprint<T: Serialize>(value: &T) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Trims surrounding whitespace and trailing `/` characters from a base URL.
 pub fn normalize_base_url(value: &str) -> String {
     value.trim().trim_end_matches('/').to_owned()
 }
 
+/// Formats an HTTP authorization header value from an optional scheme and token.
 pub fn auth_header_value(scheme: Option<&str>, token: &str) -> String {
     let token = token.trim();
     match scheme.map(str::trim).filter(|scheme| !scheme.is_empty()) {
@@ -78,6 +85,7 @@ pub fn auth_header_value(scheme: Option<&str>, token: &str) -> String {
     }
 }
 
+/// Inserts `key` and `value` into `headers`, replacing any existing key matching ASCII case-insensitively.
 pub fn insert_header_case_insensitive(
     headers: &mut HashMap<String, String>,
     key: impl Into<String>,
@@ -88,6 +96,7 @@ pub fn insert_header_case_insensitive(
     headers.insert(key, value.into());
 }
 
+/// Inserts `key` with the lazily computed `value` only if no ASCII case-insensitive match is present.
 pub fn ensure_header_case_insensitive<F>(headers: &mut HashMap<String, String>, key: &str, value: F)
 where
     F: FnOnce() -> String,
@@ -101,6 +110,7 @@ where
     headers.insert(key.to_owned(), value());
 }
 
+/// Merges per-request headers over `base_headers`, overriding existing keys case-insensitively.
 pub fn merged_request_headers(
     base_headers: &HashMap<String, String>,
     request_headers: &BTreeMap<String, String>,
@@ -113,6 +123,7 @@ pub fn merged_request_headers(
     merged
 }
 
+/// Recursively merges a JSON object patch map into `target`.
 pub fn merge_json_object_patch_map(
     target: &mut serde_json::Map<String, serde_json::Value>,
     patch: &BTreeMap<String, serde_json::Value>,
@@ -204,6 +215,7 @@ fn merge_json_value(current: &mut serde_json::Value, patch: &serde_json::Value) 
     }
 }
 
+/// Trims an optional string and converts blank values to `None`.
 pub fn normalize_optional_text(value: Option<String>) -> Option<String> {
     value.and_then(|value| {
         let value = value.trim();
@@ -211,6 +223,7 @@ pub fn normalize_optional_text(value: Option<String>) -> Option<String> {
     })
 }
 
+/// Converts an empty optional string to `None` without trimming whitespace.
 pub fn optional_non_empty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }

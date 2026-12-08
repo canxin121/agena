@@ -22,6 +22,7 @@ use agena_tui_components::{
     render_framed_surface,
 };
 
+/// Result alias using a human-readable error message string for UI operations.
 pub type UiResult<T> = std::result::Result<T, String>;
 
 mod workbench_config_actions;
@@ -180,6 +181,7 @@ pub enum PluginConfigStatusKind {
 }
 
 impl PluginConfigStatusKind {
+    /// Returns the localized status label for this plugin configuration state.
     pub fn label(self, i18n: &I18n) -> String {
         match self {
             Self::Valid => i18n.text("plugin-workbench-status-valid"),
@@ -207,6 +209,7 @@ pub enum PathSegment {
     Index(usize),
 }
 
+/// Sequence of `PathSegment` steps addressing a node inside a plugin JSON configuration.
 pub type ConfigPath = Vec<PathSegment>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,10 +325,12 @@ pub enum ConfigRowTypeMode {
 }
 
 impl ConfigRowTypeMode {
+    /// Returns `true` if the row allows changing its JSON value type or schema branch.
     pub fn is_switchable(self) -> bool {
         !matches!(self, Self::Fixed)
     }
 
+    /// Returns the localized action label for switching this row's type or branch.
     pub fn action_label(self, i18n: &I18n) -> String {
         match self {
             Self::Fixed => i18n.text("plugin-workbench-config-type"),
@@ -393,6 +398,7 @@ pub enum CompactToolbarAction {
     Restart,
 }
 
+/// Editor dialog state specialized for plugin configuration field edits.
 pub type PluginConfigEditOverlay = EditorDialogState<PluginConfigEditAction>;
 
 #[derive(Debug, Clone)]
@@ -541,6 +547,7 @@ pub struct PluginToolInvocationAction {
     pub tool_name: String,
 }
 
+/// Editor dialog state specialized for invoking a plugin tool with JSON arguments.
 pub type PluginToolInvocationOverlay = EditorDialogState<PluginToolInvocationAction>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +576,7 @@ pub struct BranchChoice {
 }
 
 impl PluginWorkbenchOverlay {
+    /// Selects `plugin_id` and opens its detail view on the requested tab, returning `true` if found.
     pub fn open_plugin_detail(&mut self, plugin_id: &str, tab: PluginDetailTab) -> bool {
         self.list.select_key(plugin_id);
         if self.list.selected_key() != Some(plugin_id) {
@@ -595,11 +603,13 @@ impl PluginWorkbenchOverlay {
         true
     }
 
+    /// Returns a reference to the currently selected `PluginWorkbenchPlugin`, if any.
     pub fn selected_plugin(&self) -> Option<&PluginWorkbenchPlugin> {
         let key = self.list.selected_key()?;
         self.plugins.iter().find(|plugin| plugin.plugin_id == key)
     }
 
+    /// Returns a mutable reference to the currently selected `PluginWorkbenchPlugin`, if any.
     pub fn selected_plugin_mut(&mut self) -> Option<&mut PluginWorkbenchPlugin> {
         let key = self.list.selected_key()?.to_owned();
         self.plugins
@@ -607,29 +617,35 @@ impl PluginWorkbenchOverlay {
             .find(|plugin| plugin.plugin_id == key)
     }
 
+    /// Returns the currently selected tool definition for the active plugin, if any.
     pub fn selected_tool(&self) -> Option<&agena_plugin_sdk::ToolDefinition> {
         self.selected_plugin()
             .and_then(|plugin| plugin.tools.get(self.selected_tool))
     }
 
+    /// Returns the currently selected `ConfigSectionView` for the active plugin, if any.
     pub fn selected_section(&self) -> Option<&ConfigSectionView> {
         self.selected_plugin()
             .and_then(|plugin| plugin.sections.get(self.selected_section))
     }
 
+    /// Returns a reference to the top-most active config drilldown overlay, if any.
     pub fn current_drilldown(&self) -> Option<&PluginConfigDrilldownOverlay> {
         self.drilldown_stack.last()
     }
 
+    /// Returns a mutable reference to the top-most active config drilldown overlay, if any.
     pub fn current_drilldown_mut(&mut self) -> Option<&mut PluginConfigDrilldownOverlay> {
         self.drilldown_stack.last_mut()
     }
 
+    /// Returns the currently selected `ConfigRowView` in the active config section, if any.
     pub fn selected_row(&self) -> Option<&ConfigRowView> {
         let section = self.selected_section()?;
         section_row_at(section, self.config_view, self.selected_node)
     }
 
+    /// Clamps all section, row, tool, and drilldown indices to valid bounds.
     pub fn clamp_selection(&mut self) {
         let section_count = self
             .selected_plugin()
@@ -711,6 +727,7 @@ impl PluginWorkbenchOverlay {
     }
 }
 
+/// Projects plugin workbench records into filterable `PluginWorkbenchListItem` entries.
 pub fn plugin_workbench_list_items(
     plugins: &[PluginWorkbenchPlugin],
 ) -> Vec<PluginWorkbenchListItem> {

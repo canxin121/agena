@@ -66,6 +66,8 @@ impl From<crate::server_control::ServerQuery> for Query {
 
 // ─── params ──────────────────────────────────────────────────────────────
 
+/// Parameters for reading transcript parts of a session with optional filtering
+/// and detail-section expansion.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ReadPartsParams {
@@ -82,6 +84,7 @@ pub struct ReadPartsParams {
     pub sections: Vec<super::live::ToolDetailSection>,
 }
 
+/// Parameters for reading paginated run summaries and their child parts.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ReadRunsParams {
@@ -131,13 +134,19 @@ pub struct GetWorkspaceParams {
     pub workspace_id: i64,
 }
 
+/// Predefined filter bucket for listing sessions.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionListBucket {
+    /// Sessions pinned by the user.
     Pinned,
+    /// Sessions marked as favorites.
     Favorite,
+    /// Sessions with an active execution in progress.
     Running,
+    /// Sessions awaiting user permission or input.
     Attention,
+    /// Recently updated sessions.
     Recent,
 }
 

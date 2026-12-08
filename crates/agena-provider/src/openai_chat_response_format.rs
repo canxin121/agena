@@ -24,6 +24,7 @@ pub struct ChatJsonSchemaSpec {
     pub strict: Option<bool>,
 }
 
+/// Converts a provider-agnostic `ResponseFormat` into an OpenAI `ChatResponseFormat`.
 pub fn openai_chat_response_format(fmt: Option<&ResponseFormat>) -> Option<ChatResponseFormat> {
     match fmt? {
         ResponseFormat::Text => Some(ChatResponseFormat::Text),

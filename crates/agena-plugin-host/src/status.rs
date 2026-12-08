@@ -14,6 +14,7 @@ use crate::sdk::PluginKey;
 
 pub use agena_plugin_sdk::inspection::{PluginRunState, PluginStatus};
 
+/// Return the current wall-clock timestamp in milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30,12 +31,14 @@ pub struct StatusRegistry {
 }
 
 impl StatusRegistry {
+    /// Create an empty status registry.
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(HashMap::new()),
         }
     }
 
+    /// Insert or replace the status entry for `status.key()`.
     pub fn set(&self, status: PluginStatus) {
         let mut guard = self.inner.write().unwrap_or_else(|error| {
             tracing::error!(
@@ -47,6 +50,7 @@ impl StatusRegistry {
         guard.insert(status.key(), status);
     }
 
+    /// Remove the status entry for `plugin_id`, if present.
     pub fn remove(&self, plugin_id: &PluginKey) {
         self.inner
             .write()
@@ -61,6 +65,7 @@ impl StatusRegistry {
             .remove(plugin_id);
     }
 
+    /// Look up the current status snapshot for `plugin_id`.
     pub fn get(&self, plugin_id: &PluginKey) -> Option<PluginStatus> {
         self.inner
             .read()
@@ -76,6 +81,7 @@ impl StatusRegistry {
             .cloned()
     }
 
+    /// Return all tracked plugin statuses sorted lexicographically by plugin id.
     pub fn list(&self) -> Vec<PluginStatus> {
         let mut entries = self
             .inner
@@ -94,6 +100,7 @@ impl StatusRegistry {
         entries
     }
 
+    /// Apply an in-place mutation to the status entry for `plugin_id`, if present.
     pub fn update<F>(&self, plugin_id: &PluginKey, mutator: F)
     where
         F: FnOnce(&mut PluginStatus),
@@ -111,6 +118,8 @@ impl StatusRegistry {
         }
     }
 
+    /// Mark `plugin_id` as running with optional OS process id `pid`, incrementing
+    /// restart counters when `is_restart` is `true`.
     pub fn record_started(&self, plugin_id: &PluginKey, pid: Option<u32>, is_restart: bool) {
         self.update(plugin_id, |status| {
             status.state = PluginRunState::Running;
@@ -123,6 +132,7 @@ impl StatusRegistry {
         });
     }
 
+    /// Mark `plugin_id` as failed after a transport spawn error.
     pub fn record_spawn_failure(&self, plugin_id: &PluginKey, diagnostic: impl fmt::Display) {
         let failure = plugin_lifecycle_failure(plugin_id, diagnostic);
         self.update(plugin_id, |status| {
@@ -132,6 +142,7 @@ impl StatusRegistry {
         });
     }
 
+    /// Record a plugin process exit, transitioning to `Restarting`, `Stopped`, or `Failed`.
     pub fn record_exit(
         &self,
         plugin_id: &PluginKey,
@@ -154,6 +165,7 @@ impl StatusRegistry {
         });
     }
 
+    /// Mark `plugin_id` as cleanly stopped and clear its process id.
     pub fn record_stopped(&self, plugin_id: &PluginKey) {
         self.update(plugin_id, |status| {
             status.state = PluginRunState::Stopped;

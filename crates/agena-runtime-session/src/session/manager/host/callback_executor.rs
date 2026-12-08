@@ -25,6 +25,7 @@ impl SessionManager {
         Ok(executor)
     }
 
+    /// Builds a `ToolExecutor` scoped to a plugin host callback invocation.
     pub fn host_callback_executor(
         &self,
         session: Option<i64>,
@@ -44,6 +45,7 @@ impl SessionManager {
         self.prepare_callback_executor(session, call, true).await
     }
 
+    /// Builds a `ToolExecutor` scoped to a plugin host resource-access callback.
     pub fn host_resource_callback_executor(
         &self,
         session: Option<i64>,

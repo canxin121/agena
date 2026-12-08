@@ -37,6 +37,7 @@ impl From<ContentReadError> for ApplicationError {
     }
 }
 
+/// Active watch handle observing updates to a cursor-addressed content resource.
 pub struct ContentWatch {
     /// Only assistant prose can contain active body references.
     inline_reply: bool,
@@ -62,6 +63,7 @@ impl ContentDelivery {
         self.admission_retries
     }
 
+    /// Awaits the next `ContentPage` update, or `Ok(None)` when the resource completes.
     pub async fn next(&mut self) -> Result<Option<ContentPage>, ApplicationError> {
         if self.closed {
             return Ok(None);
@@ -101,6 +103,7 @@ impl ContentDelivery {
 }
 
 impl ContentWatch {
+    /// Converts this watch into a `ContentDelivery` stream starting after `after`.
     pub fn delivery(self, after: Option<ContentCursor>, max_bytes: usize) -> ContentDelivery {
         ContentDelivery {
             watch: self,
@@ -112,6 +115,7 @@ impl ContentWatch {
         }
     }
 
+    /// Reads a single `ContentPage` from the watched content resource.
     pub async fn read(
         &self,
         after: Option<ContentCursor>,
@@ -379,6 +383,7 @@ impl ContentWatch {
 }
 
 impl Application {
+    /// Reads and concatenates the full UTF-8 text of a content resource.
     pub async fn read_content_text(
         &self,
         params: agena_api::content::ReadContentTextParams,
@@ -502,6 +507,7 @@ impl Application {
         })
     }
 
+    /// Reads one cursor-bounded `ContentPage` for a content resource.
     pub async fn read_content(
         &self,
         session_id: i64,
@@ -515,6 +521,7 @@ impl Application {
             .await
     }
 
+    /// Opens a live `ContentWatch` for a content resource.
     pub async fn watch_content(
         &self,
         session_id: i64,

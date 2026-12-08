@@ -6,11 +6,14 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentIsolation {
+    /// Shares the parent session's workspace directory directly.
     #[default]
     Shared,
+    /// Runs inside an isolated Git worktree branched from the workspace.
     Worktree,
 }
 
+/// Git worktree metadata allocated for an isolated delegated agent run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentWorktree {
@@ -20,6 +23,7 @@ pub struct AgentWorktree {
     pub base_commit: String,
 }
 
+/// Optional isolation and verification parameters assigned to a delegated agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentAssignment {
@@ -30,6 +34,7 @@ pub struct AgentAssignment {
 }
 
 impl AgentAssignment {
+    /// Returns `true` when neither a worktree nor verification commands are configured.
     pub fn is_empty(&self) -> bool {
         self.worktree.is_none() && self.verification_commands.is_empty()
     }
@@ -64,6 +69,7 @@ impl AsRef<str> for AgentStatus {
 }
 
 impl AgentStatus {
+    /// Parses a snake_case status string into an `AgentStatus`.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim() {
             "created" => Some(Self::Created),
@@ -77,6 +83,7 @@ impl AgentStatus {
         }
     }
 
+    /// Returns `true` once the agent is no longer created or running.
     pub const fn is_terminal(self) -> bool {
         !matches!(self, Self::Created | Self::Running)
     }
@@ -86,11 +93,16 @@ impl AgentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionRelationKind {
+    /// Top-level session with no parent.
     #[default]
     Root,
+    /// General child session derived from a parent session.
     Child,
+    /// Branched copy of a parent session's history.
     Fork,
+    /// Session created by rewinding a parent session to an earlier point.
     Rewind,
+    /// Delegated subagent session spawned by a parent session.
     Subagent,
 }
 
@@ -106,6 +118,7 @@ pub enum RewindMode {
 }
 
 impl SessionRelationKind {
+    /// Returns the canonical snake_case representation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Root => "root",
@@ -116,6 +129,7 @@ impl SessionRelationKind {
         }
     }
 
+    /// Parses a canonical snake_case relation kind string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "root" => Some(Self::Root),
@@ -127,6 +141,7 @@ impl SessionRelationKind {
         }
     }
 
+    /// Returns `true` if this relation represents a delegated subagent.
     pub const fn is_subagent(self) -> bool {
         matches!(self, Self::Subagent)
     }
@@ -143,6 +158,7 @@ pub enum SessionLifecycleState {
 }
 
 impl SessionLifecycleState {
+    /// Returns the canonical snake_case representation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Creating => "creating",
@@ -151,6 +167,7 @@ impl SessionLifecycleState {
         }
     }
 
+    /// Parses a canonical snake_case lifecycle state string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "creating" => Some(Self::Creating),
@@ -193,6 +210,7 @@ impl SessionStateKind {
         Self::Failed,
     ];
 
+    /// Returns the canonical snake_case representation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Creating => "creating",
@@ -203,6 +221,7 @@ impl SessionStateKind {
         }
     }
 
+    /// Parses a canonical snake_case session state string.
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -221,6 +240,7 @@ impl SessionStateKind {
         matches!(self, Self::AwaitingInteraction | Self::Failed)
     }
 
+    /// Returns `true` when the session is in the terminal `Failed` state.
     pub const fn is_failed(self) -> bool {
         matches!(self, Self::Failed)
     }
@@ -230,8 +250,11 @@ impl SessionStateKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowState {
+    /// Idle with no pending tool calls or user interactions.
     #[default]
     Quiescent,
+    /// Waiting for one or more tool invocations to finish.
     ToolPending,
+    /// Paused awaiting an interactive permission or user-input reply.
     AwaitingInteraction,
 }

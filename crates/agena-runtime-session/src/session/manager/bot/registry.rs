@@ -400,6 +400,7 @@ impl SessionManager {
         Ok(Some((profile, owner)))
     }
 
+    /// Lists all persisted bot profiles registered in this instance.
     pub fn list_bot_profiles(
         &self,
         include_archived: bool,
@@ -423,6 +424,7 @@ impl SessionManager {
         })
     }
 
+    /// Fetches a single bot profile by ID.
     pub fn get_bot_profile(
         &self,
         id: Uuid,
@@ -434,6 +436,7 @@ impl SessionManager {
         self.bot_or_not_found(id).await
     }
 
+    /// Resolves the runtime execution context for a bot session.
     pub fn bot_context(
         &self,
         source: i64,
@@ -470,6 +473,7 @@ impl SessionManager {
         }))
     }
 
+    /// Dispatches a bot-profile lifecycle operation (create, update, archive, or bind).
     pub fn bot_profile_operation(
         &self,
         source: i64,
@@ -538,6 +542,7 @@ impl SessionManager {
         }))
     }
 
+    /// Creates and persists a new bot profile.
     pub fn create_bot_profile(
         &self,
         create: BotCreate,
@@ -602,6 +607,7 @@ impl SessionManager {
         Ok(created)
     }
 
+    /// Updates an existing bot profile's configuration and metadata.
     pub fn update_bot_profile(
         &self,
         id: Uuid,
@@ -661,6 +667,7 @@ impl SessionManager {
         Ok(updated)
     }
 
+    /// Archives a bot profile so it no longer accepts new channel runs.
     pub fn archive_bot_profile(
         &self,
         id: Uuid,
@@ -879,6 +886,7 @@ impl SessionManager {
         Ok(BotSession::new(session, &bot))
     }
 
+    /// Ensures the default bot session exists and returns its session ID.
     pub fn ensure_bot_session(&self) -> futures_util::future::BoxFuture<'_, Result<i64, AppError>> {
         Box::pin(self.ensure_bot_session_boxed())
     }

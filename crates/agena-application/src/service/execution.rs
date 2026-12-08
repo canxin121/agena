@@ -1,4 +1,5 @@
 impl ApplicationService {
+    /// Verifies that the session's current version matches the caller's expected version.
     pub async fn assert_session_version(
         &self,
         session_id: i64,
@@ -18,6 +19,7 @@ impl ApplicationService {
         ))
     }
 
+    /// Returns the latest persisted event sequence number for a session.
     pub async fn latest_session_event_seq(
         &self,
         _session_queries: &dyn agena_runtime::SessionQueryService,
@@ -32,6 +34,7 @@ impl ApplicationService {
             .map_err(crate::kernel_error)
     }
 
+    /// Resolves effective model and execution parameters for a session run.
     pub async fn resolve_run_options(
         &self,
         provider_catalog: &dyn ProviderCatalog,
@@ -292,6 +295,7 @@ impl ApplicationService {
         })
     }
 
+    /// Builds the full `SessionExecutionResource` snapshot for a session.
     pub async fn session_execution_resource(
         &self,
         execution_control: &dyn agena_runtime::SessionExecutionControl,
@@ -603,6 +607,7 @@ fn provider_catalog_error(error: ProviderCatalogError) -> ApplicationError {
     }
 }
 
+/// Lists scheduled jobs visible to the application, sorted for display.
 pub async fn list_scheduled_jobs(
     execution_control: &dyn agena_runtime::SessionExecutionControl,
 ) -> ApplicationResult<Vec<agena_scheduler::ScheduledJob>> {
@@ -631,6 +636,7 @@ fn session_automation_resource(
     })
 }
 
+/// Sorts scheduled jobs deterministically for user-facing display.
 pub fn sort_jobs_for_display(jobs: &mut [agena_scheduler::ScheduledJob]) {
     jobs.sort_by(|left, right| {
         let left_last_run = left
@@ -649,6 +655,7 @@ pub fn sort_jobs_for_display(jobs: &mut [agena_scheduler::ScheduledJob]) {
     });
 }
 
+/// Converts a scheduler `ScheduledJob` into its public `ScheduledJobResource`.
 pub fn scheduled_job_resource(job: agena_scheduler::ScheduledJob) -> ScheduledJobResource {
     let timezone = matches!(&job.kind, agena_scheduler::JobKind::Cron { .. })
         .then(|| job.cron_timezone().to_owned());

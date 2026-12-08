@@ -72,6 +72,7 @@ pub enum ToolStreamError {
 }
 
 impl ToolStreamAccumulator {
+    /// Creates an empty tool stream accumulator.
     pub fn new() -> Self {
         Self {
             aliases: BTreeMap::new(),
@@ -80,6 +81,8 @@ impl ToolStreamAccumulator {
         }
     }
 
+    /// Ingests one raw vendor tool-stream input event and returns the
+    /// normalized `ToolStreamUpdate` notifications to emit.
     pub fn ingest(
         &mut self,
         provider_id: &str,
@@ -268,6 +271,7 @@ impl ToolStreamAccumulator {
         Ok(())
     }
 
+    /// Iterates over accumulated tool calls in the order they first appeared.
     pub fn calls(&self) -> impl Iterator<Item = ToolStreamCall<'_>> {
         self.order.iter().map(|key| {
             let state = &self.pending[key];
@@ -470,6 +474,8 @@ pub struct ToolStreamCall<'a> {
 }
 
 impl ToolStreamCall<'_> {
+    /// Returns `true` when the call has a function name and its accumulated
+    /// arguments parse as a JSON object.
     pub fn is_complete(&self) -> bool {
         self.name.is_some()
             && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(

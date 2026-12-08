@@ -2,6 +2,7 @@
 use agena_domain::{ModelRef, SessionStateKind};
 use serde::{Deserialize, Serialize};
 
+/// Request to read or update the active operator Bot's profile.
 #[derive(
     Debug,
     Clone,
@@ -29,6 +30,7 @@ pub enum BotProfileRequest {
     },
 }
 
+/// Action discriminator for [`BotRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BotAction {
@@ -55,6 +57,7 @@ pub enum BotAction {
     Stop,
 }
 
+/// Request envelope for cross-project operator Bot operations.
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]

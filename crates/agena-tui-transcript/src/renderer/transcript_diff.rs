@@ -6,6 +6,7 @@ pub(crate) struct DiffPatch {
 }
 
 impl DiffPatch {
+    /// Parses unified diff text into a structured `DiffPatch`.
     pub fn parse(text: &str) -> Self {
         let source = crate::sanitize_terminal_text(text);
         let files = transcript_diff_files(&source);

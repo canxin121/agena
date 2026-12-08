@@ -10,6 +10,7 @@ static MARKETPLACE_READS: agena_async::BlockingPool = agena_async::BlockingPool:
 static MARKETPLACE_MUTATIONS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
 impl Application {
+    /// Searches configured plugin marketplaces for matching entries.
     pub async fn search_marketplace_plugins(
         &self,
         request: MarketplaceSearchRequest,
@@ -139,6 +140,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Synchronizes local marketplace registry caches from configured sources.
     pub async fn sync_marketplace_registry(
         &self,
         request: MarketplaceRegistryRequest,
@@ -175,6 +177,7 @@ impl Application {
         .await
     }
 
+    /// Lists plugins currently installed from marketplaces.
     pub async fn list_marketplace_installed_plugins(&self) -> Result<Value, ApplicationError> {
         let config_path = self.config_path()?;
         MARKETPLACE_READS
@@ -208,6 +211,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Lists installed marketplace plugins that have newer versions available.
     pub async fn list_marketplace_outdated_plugins(&self) -> Result<Value, ApplicationError> {
         let config_path = self.config_path()?;
         MARKETPLACE_READS
@@ -230,6 +234,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Installs a plugin from a marketplace source.
     pub async fn install_marketplace_plugin(
         &self,
         request: MarketplaceInstallRequest,
@@ -342,6 +347,7 @@ impl Application {
         .await
     }
 
+    /// Uninstalls a marketplace-installed plugin.
     pub async fn uninstall_marketplace_plugin(
         &self,
         request: MarketplaceUninstallRequestBody,
@@ -381,6 +387,7 @@ impl Application {
         .await
     }
 
+    /// Upgrades one or more installed marketplace plugins.
     pub async fn upgrade_marketplace_plugins(
         &self,
         request: MarketplaceUpgradeRequest,

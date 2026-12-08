@@ -16,6 +16,7 @@ use agena_tui::{
     i18n::{FluentArgs, FluentValue, I18n},
 };
 
+/// Looks up a localized message string by `key`.
 pub fn t(i18n: &I18n, key: &str) -> String {
     i18n.text(key)
 }
@@ -70,10 +71,12 @@ pub fn localized_activity_title(i18n: &I18n, canonical: &str) -> String {
         .unwrap_or_else(|| canonical.to_owned())
 }
 
+/// Returns the trimmed display label for a thinking mode value.
 pub fn thinking_mode_display_value(value: &str) -> String {
     value.trim().to_owned()
 }
 
+/// Formats a speed mode identifier for display.
 pub fn speed_mode_display_value(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.eq_ignore_ascii_case("no-speed") {
@@ -82,6 +85,7 @@ pub fn speed_mode_display_value(value: &str) -> String {
     prefixed_mode_display_value(trimmed, &["speed-"])
 }
 
+/// Formats a speed mode using its optional display name or raw value.
 pub fn speed_mode_display_value_with_name(value: &str, display_name: Option<&str>) -> String {
     if let Some(display_name) = display_name
         .map(str::trim)
@@ -100,6 +104,7 @@ fn prefixed_mode_display_value(value: &str, prefixes: &[&str]) -> String {
         .to_owned()
 }
 
+/// Formats the transcript pane header title.
 pub fn transcript_header_title(
     i18n: &I18n,
     session_id: Option<i64>,
@@ -111,6 +116,7 @@ pub fn transcript_header_title(
     }
 }
 
+/// Formats the session metadata summary line (ID, message count, and relative update time).
 pub fn session_meta(i18n: &I18n, id: i64, message_count: u64, updated_at: DateTime<Utc>) -> String {
     i18n.text_args(
         "session-meta",
@@ -127,6 +133,7 @@ pub fn session_meta(i18n: &I18n, id: i64, message_count: u64, updated_at: DateTi
 /// TUI-local request flag, so reconnecting clients describe the server's
 /// current durable truth. Ready means idle (no active run or pending input),
 /// not that a task was recently completed or completed successfully.
+/// Returns the localized label for a `SessionState`.
 pub fn session_state_label(i18n: &I18n, state: &SessionState) -> String {
     let key = match state.kind() {
         SessionStateKind::Creating => "session-state-creating",
@@ -138,6 +145,7 @@ pub fn session_state_label(i18n: &I18n, state: &SessionState) -> String {
     t(i18n, key)
 }
 
+/// Formats the transcript search match counter summary.
 pub fn transcript_search_summary(i18n: &I18n, query: &str, current: usize, total: usize) -> String {
     i18n.text_args(
         "transcript-header-find",
@@ -149,6 +157,7 @@ pub fn transcript_search_summary(i18n: &I18n, query: &str, current: usize, total
     )
 }
 
+/// Joins a prefix and trimmed query string, returning just `prefix` when empty.
 pub fn prefixed_query(prefix: &str, query: &str) -> String {
     let query = query.trim();
     if query.is_empty() {
@@ -158,6 +167,7 @@ pub fn prefixed_query(prefix: &str, query: &str) -> String {
     }
 }
 
+/// Formats `timestamp` as a localized relative time string from now.
 pub fn format_relative_time(i18n: &I18n, timestamp: DateTime<Utc>) -> String {
     let now = Utc::now();
     let delta = now.signed_duration_since(timestamp);
@@ -175,6 +185,7 @@ pub fn format_relative_time(i18n: &I18n, timestamp: DateTime<Utc>) -> String {
     }
 }
 
+/// Returns the localized display label for a `RunRole`.
 pub fn role_label(i18n: &I18n, role: RunRole) -> String {
     match role {
         RunRole::User => t(i18n, "message-role-user"),
@@ -184,6 +195,7 @@ pub fn role_label(i18n: &I18n, role: RunRole) -> String {
     }
 }
 
+/// Returns the localized display label for a `RunStatus`.
 pub fn message_state_label(i18n: &I18n, state: RunStatus) -> String {
     match state {
         RunStatus::Pending => t(i18n, "message-state-pending"),
@@ -198,6 +210,7 @@ pub fn message_state_label(i18n: &I18n, state: RunStatus) -> String {
     }
 }
 
+/// Returns the localized display label for a `PermissionReplyKind`.
 pub fn permission_reply_label(i18n: &I18n, kind: PermissionReplyKind) -> String {
     match kind {
         PermissionReplyKind::AllowOnce => t(i18n, "permission-label-allow-once"),
@@ -208,6 +221,7 @@ pub fn permission_reply_label(i18n: &I18n, kind: PermissionReplyKind) -> String 
     }
 }
 
+/// Generates a localized default session title stamped with the current local time.
 pub fn default_session_title(i18n: &I18n) -> String {
     i18n.text_args(
         "session-default-title",
@@ -215,14 +229,17 @@ pub fn default_session_title(i18n: &I18n) -> String {
     )
 }
 
+/// Formats a fallback session title using its numeric `session_id`.
 pub fn session_fallback_title(i18n: &I18n, session_id: i64) -> String {
     i18n.text_args("session-fallback-title", &fl_args!("id" => session_id))
 }
 
+/// Returns the default localized title for exported transcripts.
 pub fn transcript_export_default_title(i18n: &I18n) -> String {
     t(i18n, "transcript-export-title")
 }
 
+/// Formats the session ID metadata line for a transcript export.
 pub fn transcript_export_session_id_line(i18n: &I18n, session_id: i64) -> String {
     i18n.text_args(
         "transcript-export-session-id",
@@ -230,6 +247,7 @@ pub fn transcript_export_session_id_line(i18n: &I18n, session_id: i64) -> String
     )
 }
 
+/// Formats the export timestamp metadata line for a transcript export.
 pub fn transcript_export_exported_at_line(i18n: &I18n, exported_at: DateTime<Local>) -> String {
     i18n.text_args(
         "transcript-export-exported-at",
@@ -237,6 +255,7 @@ pub fn transcript_export_exported_at_line(i18n: &I18n, exported_at: DateTime<Loc
     )
 }
 
+/// Formats the loaded message count line for a transcript export.
 pub fn transcript_export_messages_loaded_line(i18n: &I18n, count: usize) -> String {
     i18n.text_args(
         "transcript-export-messages-loaded",
@@ -244,6 +263,7 @@ pub fn transcript_export_messages_loaded_line(i18n: &I18n, count: usize) -> Stri
     )
 }
 
+/// Formats the parent session ID line for a transcript export.
 pub fn transcript_export_parent_session_line(i18n: &I18n, parent_id: i64) -> String {
     i18n.text_args(
         "transcript-export-parent-session",
@@ -251,6 +271,7 @@ pub fn transcript_export_parent_session_line(i18n: &I18n, parent_id: i64) -> Str
     )
 }
 
+/// Formats the child session count line for a transcript export.
 pub fn transcript_export_child_sessions_line(i18n: &I18n, count: u64) -> String {
     i18n.text_args(
         "transcript-export-child-sessions",
@@ -258,10 +279,12 @@ pub fn transcript_export_child_sessions_line(i18n: &I18n, count: u64) -> String 
     )
 }
 
+/// Returns the localized placeholder line for an empty transcript export.
 pub fn transcript_export_empty_line(i18n: &I18n) -> String {
     t(i18n, "transcript-export-empty")
 }
 
+/// Formats an error message when the export target path is a directory.
 pub fn transcript_export_path_is_directory_error(i18n: &I18n, path: &Path) -> String {
     i18n.text_args(
         "transcript-export-path-is-directory",
@@ -269,6 +292,7 @@ pub fn transcript_export_path_is_directory_error(i18n: &I18n, path: &Path) -> St
     )
 }
 
+/// Returns the localized empty-state message shown when no session is selected.
 pub fn no_session_selected_text(i18n: &I18n) -> String {
     [
         t(i18n, "no-session-selected"),
@@ -277,6 +301,7 @@ pub fn no_session_selected_text(i18n: &I18n) -> String {
     .join("\n")
 }
 
+/// Formats a plugin-contributed footer block for transcript display.
 pub fn transcript_footer_plugin_block(i18n: &I18n, label: &str, body: &str) -> String {
     let label = label.trim();
     let body = body.trim();
@@ -290,6 +315,7 @@ pub fn transcript_footer_plugin_block(i18n: &I18n, label: &str, body: &str) -> S
     }
 }
 
+/// Returns the localized workflow state label for a session execution resource.
 pub fn session_workflow_state_label(i18n: &I18n, execution: &SessionExecutionResource) -> String {
     match execution
         .session
@@ -308,6 +334,7 @@ pub fn session_workflow_state_label(i18n: &I18n, execution: &SessionExecutionRes
     }
 }
 
+/// Formats the heading for a search tool operation.
 pub fn operation_search_heading(i18n: &I18n, query: Option<&str>) -> String {
     match query {
         Some(query) => i18n.text_args("operation-search-heading", &fl_args!("query" => query)),
@@ -315,6 +342,7 @@ pub fn operation_search_heading(i18n: &I18n, query: Option<&str>) -> String {
     }
 }
 
+/// Formats the command exit-code line for a shell operation.
 pub fn operation_command_exit_line(i18n: &I18n, exit_code: i32) -> String {
     i18n.text_args(
         "operation-command-exit-code",
@@ -322,6 +350,7 @@ pub fn operation_command_exit_line(i18n: &I18n, exit_code: i32) -> String {
     )
 }
 
+/// Formats a summary of file count, additions, and deletions for a diff operation.
 pub fn operation_diff_summary(
     i18n: &I18n,
     file_count: usize,
@@ -358,6 +387,7 @@ pub fn operation_diff_summary(
     )
 }
 
+/// Formats a localized error line containing an error `code` and `message`.
 pub fn message_error_text(i18n: &I18n, code: &str, message: &str) -> String {
     i18n.text_args(
         "message-error",
@@ -365,18 +395,22 @@ pub fn message_error_text(i18n: &I18n, code: &str, message: &str) -> String {
     )
 }
 
+/// Returns the localized heading for a permission prompt block in the transcript.
 pub fn message_permission_heading(i18n: &I18n) -> String {
     t(i18n, "message-permission")
 }
 
+/// Returns the localized title for the snapshot picker overlay.
 pub fn snapshot_picker_title(i18n: &I18n) -> String {
     t(i18n, "overlay-snapshot-title")
 }
 
+/// Returns the localized prompt text for the snapshot picker overlay.
 pub fn snapshot_picker_prompt(i18n: &I18n) -> String {
     t(i18n, "command-snapshot-summary")
 }
 
+/// Formats a flash message announcing that a workspace snapshot is ready.
 pub fn snapshot_ready_message(i18n: &I18n, path: &str, branch: Option<&str>) -> String {
     let branch = branch
         .map(str::to_owned)
@@ -387,6 +421,7 @@ pub fn snapshot_ready_message(i18n: &I18n, path: &str, branch: Option<&str>) -> 
     )
 }
 
+/// Formats a flash message announcing that a workspace snapshot was attached.
 pub fn snapshot_attached_message(i18n: &I18n, path: &str, branch: Option<&str>) -> String {
     let branch = branch
         .map(str::to_owned)
@@ -397,6 +432,7 @@ pub fn snapshot_attached_message(i18n: &I18n, path: &str, branch: Option<&str>) 
     )
 }
 
+/// Formats a flash message announcing exit from a workspace snapshot.
 pub fn snapshot_exit_message(i18n: &I18n, action: Option<&str>, path: &str) -> String {
     i18n.text_args(
         "flash-snapshot-exited",
@@ -407,6 +443,7 @@ pub fn snapshot_exit_message(i18n: &I18n, action: Option<&str>, path: &str) -> S
     )
 }
 
+/// Formats a flash message announcing a newly created Git commit.
 pub fn commit_created_message(i18n: &I18n, sha: &str, summary: &str) -> String {
     i18n.text_args(
         "flash-commit-created",
@@ -414,10 +451,12 @@ pub fn commit_created_message(i18n: &I18n, sha: &str, summary: &str) -> String {
     )
 }
 
+/// Formats a flash message announcing a newly created pull request URL.
 pub fn pull_request_created_message(i18n: &I18n, url: &str) -> String {
     i18n.text_args("flash-pr-created", &fl_args!("url" => url))
 }
 
+/// Formats a flash message reporting a failure while inspecting an attachment.
 pub fn attachment_inspect_failed_message(i18n: &I18n, path: &Path, error: &str) -> String {
     i18n.text_args(
         "flash-attachment-inspect-failed",
@@ -425,6 +464,7 @@ pub fn attachment_inspect_failed_message(i18n: &I18n, path: &Path, error: &str) 
     )
 }
 
+/// Formats a flash message reporting a failure while saving composer drafts.
 pub fn composer_drafts_save_failed_message(i18n: &I18n, error: &str) -> String {
     i18n.text_args(
         "flash-composer-drafts-save-failed",
@@ -432,6 +472,7 @@ pub fn composer_drafts_save_failed_message(i18n: &I18n, error: &str) -> String {
     )
 }
 
+/// Formats a flash message reporting a failure while saving prompt history.
 pub fn prompt_history_save_failed_message(i18n: &I18n, error: &str) -> String {
     i18n.text_args(
         "flash-prompt-history-save-failed",
@@ -439,14 +480,17 @@ pub fn prompt_history_save_failed_message(i18n: &I18n, error: &str) -> String {
     )
 }
 
+/// Returns the localized error for an invalid composer attachment placeholder range.
 pub fn composer_placeholder_range_invalid_error(i18n: &I18n) -> String {
     t(i18n, "composer-placeholder-range-invalid")
 }
 
+/// Returns the localized error when composer attachment placeholders are out of sync.
 pub fn composer_placeholder_out_of_sync_error(i18n: &I18n) -> String {
     t(i18n, "composer-placeholder-out-of-sync")
 }
 
+/// Formats an error when a composer placeholder references a missing staged item.
 pub fn composer_missing_staged_item_error(i18n: &I18n, placeholder: &str) -> String {
     i18n.text_args(
         "composer-missing-staged-item",
@@ -454,6 +498,7 @@ pub fn composer_missing_staged_item_error(i18n: &I18n, placeholder: &str) -> Str
     )
 }
 
+/// Formats an indented localized question line for a user-input transcript block.
 pub fn message_question_line(i18n: &I18n, question: &str) -> String {
     format!(
         "    {}",
@@ -461,6 +506,7 @@ pub fn message_question_line(i18n: &I18n, question: &str) -> String {
     )
 }
 
+/// Returns the localized label for an `AttachmentKind`.
 pub fn attachment_kind_label(i18n: &I18n, kind: AttachmentKind) -> String {
     match kind {
         AttachmentKind::Image => t(i18n, "attachment-kind-image"),
@@ -471,6 +517,7 @@ pub fn attachment_kind_label(i18n: &I18n, kind: AttachmentKind) -> String {
     }
 }
 
+/// Returns the localized display label for an attachment, distinguishing directories.
 pub fn attachment_display_kind_label(
     i18n: &I18n,
     kind: AttachmentKind,
@@ -483,6 +530,7 @@ pub fn attachment_display_kind_label(
     }
 }
 
+/// Formats the inline chip label representing an attached file or directory.
 pub fn attachment_chip_label(
     i18n: &I18n,
     path: &Path,
@@ -552,6 +600,7 @@ pub fn text_artifact_display_label(text: &str, label: Option<&str>) -> String {
     base
 }
 
+/// Formats the base placeholder token inserted into the composer for an attachment.
 pub fn attachment_placeholder_base(
     i18n: &I18n,
     path: &Path,
@@ -570,6 +619,7 @@ pub fn attachment_placeholder_base(
     )
 }
 
+/// Formats a byte count into a localized human-readable size string (B, KB, MB, GB).
 pub fn format_bytes(i18n: &I18n, bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;

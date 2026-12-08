@@ -1,7 +1,10 @@
+//! Workspace-scoped and sandbox-isolated MCP server connection helpers.
+
 use super::*;
 use agena_process::sandbox::SandboxPolicy;
 use serde::{Deserialize, Serialize};
 
+/// Declared filesystem and network resources permitted for a stdio MCP server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StdioResourceDeclarations {
@@ -21,6 +24,7 @@ pub struct McpSandboxContext {
     pub policy: SandboxPolicy,
 }
 
+/// Point-in-time connection lifecycle state observed for a registered MCP server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpConnectionObservation {
     Closed,
@@ -91,6 +95,7 @@ impl McpConnectionManager {
             .await
     }
 
+    /// Builds a scoped HTTP connection manager view bound to one server and workspace.
     pub async fn for_http_scope_in_workspace(
         &self,
         name: &str,
@@ -153,6 +158,7 @@ impl McpConnectionManager {
         Ok(Arc::new(manager))
     }
 
+    /// Returns the monotonically increasing observation revision for connection state changes.
     pub fn connection_revision(&self) -> u64 {
         *self.observations.borrow()
     }
@@ -161,6 +167,7 @@ impl McpConnectionManager {
         self.observations.send_modify(|revision| *revision += 1);
     }
 
+    /// Returns the current `McpConnectionObservation` for `name`.
     pub async fn connection_observation(&self, name: &str) -> McpConnectionObservation {
         let (server, failure, connecting) = {
             let inner = self.inner.read().await;
@@ -188,6 +195,7 @@ impl McpConnectionManager {
         }
     }
 
+    /// Returns the registered `ServerSpec` for `name`.
     pub async fn server_spec(&self, name: &str) -> McpResult<ServerSpec> {
         self.inner
             .read()
@@ -198,6 +206,7 @@ impl McpConnectionManager {
             .ok_or_else(|| McpError::ServerNotConnected(name.to_owned()))
     }
 
+    /// Returns the `ServerSpec` for `name` resolved within a specific workspace context.
     pub async fn server_spec_in_workspace(
         &self,
         name: &str,
@@ -365,6 +374,7 @@ impl McpConnectionManager {
         })
     }
 
+    /// Restarts a sandboxed stdio MCP server inside the given workspace scope.
     pub async fn restart_sandbox_scope(
         self: &Arc<Self>,
         name: &str,

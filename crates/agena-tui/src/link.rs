@@ -41,6 +41,7 @@ impl ShortLinkBackend {
     }
 }
 
+/// Attempts to shorten a long URL for terminal display, returning `None` if unnecessary or unavailable.
 pub async fn shorten_url_for_display(url: &str) -> Option<String> {
     if !should_shorten_url(url) {
         return None;
@@ -101,6 +102,7 @@ pub async fn shorten_url_for_display(url: &str) -> Option<String> {
     None
 }
 
+/// Returns `true` if `url` exceeds the display width threshold for shortening.
 pub fn should_shorten_url(url: &str) -> bool {
     UnicodeWidthStr::width(url) > SHORT_LINK_TRIGGER_WIDTH
 }

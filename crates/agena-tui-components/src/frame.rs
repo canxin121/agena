@@ -24,6 +24,7 @@ pub struct FramedSurface {
     pub inner: Rect,
 }
 
+/// Renders a framed surface block and invokes the inner rendering callback.
 pub fn render_framed_surface(
     frame: &mut Frame,
     area: Rect,

@@ -28,6 +28,7 @@ pub struct SessionModelIdentity {
 }
 
 impl SessionModelIdentity {
+    /// Creates a `SessionModelIdentity` from provider, optional adapter, and model identifiers.
     pub fn new(
         provider_id: impl Into<String>,
         adapter_id: Option<String>,
@@ -40,6 +41,7 @@ impl SessionModelIdentity {
         }
     }
 
+    /// Formats a unique slash-delimited lookup key for this model identity.
     pub fn key(&self) -> String {
         format!(
             "{}/{}/{}",
@@ -122,6 +124,7 @@ pub struct SessionModelChooserPresentation {
 }
 
 impl SessionModelChooserPresentation {
+    /// Creates a new `SessionModelChooserPresentation` for the given selection purpose.
     pub fn new(purpose: SessionModelChooserPurpose) -> Self {
         Self {
             purpose,
@@ -130,6 +133,7 @@ impl SessionModelChooserPresentation {
         }
     }
 
+    /// Builds the `SessionModelChooserEffect` for choosing `item`.
     pub fn selection_effect(&self, item: &SessionModelChoiceItem) -> SessionModelChooserEffect {
         SessionModelChooserEffect::Select {
             purpose: self.purpose,
@@ -147,6 +151,7 @@ pub enum SessionModelChooserEffect {
     },
 }
 
+/// Search picker overlay specialized for choosing a session model.
 pub type SessionModelChooserOverlay = SearchPicker<
     SessionModelChoiceItem,
     SearchPickerNoCustom,

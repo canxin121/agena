@@ -40,6 +40,7 @@ impl SessionManager {
         .await
         .map_err(kernel_error)
     }
+    /// Extracts the final assistant text output from session `id`, bounded to `max` bytes.
     pub async fn final_text(&self, id: i64, max: usize) -> Result<Option<String>, AppError> {
         self.final_text_for(session_id(id)?, None, max).await
     }

@@ -33,6 +33,7 @@ pub struct RuntimeBootstrapError {
 }
 
 impl RuntimeBootstrapError {
+    /// Creates a bootstrap error with the specified category and diagnostic message.
     pub fn new(kind: RuntimeBootstrapErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -40,18 +41,22 @@ impl RuntimeBootstrapError {
         }
     }
 
+    /// Creates a `Configuration` bootstrap error.
     pub fn configuration(message: impl Into<String>) -> Self {
         Self::new(RuntimeBootstrapErrorKind::Configuration, message)
     }
 
+    /// Creates a `Database` bootstrap error.
     pub fn database(message: impl Into<String>) -> Self {
         Self::new(RuntimeBootstrapErrorKind::Database, message)
     }
 
+    /// Creates an `Io` bootstrap error.
     pub fn io(message: impl Into<String>) -> Self {
         Self::new(RuntimeBootstrapErrorKind::Io, message)
     }
 
+    /// Creates an `Internal` bootstrap error.
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(RuntimeBootstrapErrorKind::Internal, message)
     }
@@ -77,18 +82,22 @@ impl RuntimeBootstrapError {
         )
     }
 
+    /// Creates a `Configuration` bootstrap error from an error's formatted source chain.
     pub fn configuration_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::from_error(RuntimeBootstrapErrorKind::Configuration, error)
     }
 
+    /// Creates a `Database` bootstrap error from an error's formatted source chain.
     pub fn database_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::from_error(RuntimeBootstrapErrorKind::Database, error)
     }
 
+    /// Creates an `Io` bootstrap error from an error's formatted source chain.
     pub fn io_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::from_error(RuntimeBootstrapErrorKind::Io, error)
     }
 
+    /// Creates an `Internal` bootstrap error from an error's formatted source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::from_error(RuntimeBootstrapErrorKind::Internal, error)
     }

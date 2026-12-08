@@ -17,15 +17,18 @@ use crate::sdk::PluginKey;
 
 const MAX_SCOPE_ID_BYTES: usize = 256;
 
+/// Validated identifier for a visibility overlay scope (such as `"session:42"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PluginScopeKey(String);
 
 impl PluginScopeKey {
+    /// Construct the canonical scope key for a session (`"session:<session_id>"`).
     pub fn session(session_id: i64) -> Self {
         Self(format!("session:{session_id}"))
     }
 
+    /// Validate and construct a scope key, rejecting empty, oversized, or control-character ids.
     pub fn new(value: impl Into<String>) -> Result<Self, ScopedRegistryError> {
         let value = value.into();
         let value = value.trim();
@@ -48,6 +51,7 @@ impl PluginScopeKey {
         Ok(Self(value.to_string()))
     }
 
+    /// Return the underlying scope key string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -67,17 +71,26 @@ impl fmt::Display for PluginScopeKey {
     }
 }
 
+/// Errors returned by [`ScopedRegistry`] registration and hierarchy operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopedRegistryError {
+    /// The supplied scope identifier failed validation.
     InvalidScope(String),
+    /// An entry with the same key already exists in the target layer.
     DuplicateEntry {
+        /// Scope where the collision occurred, or `None` for the global layer.
         scope: Option<PluginScopeKey>,
     },
+    /// Linking `scope` to `parent` would introduce a cycle in the scope hierarchy.
     ParentCycle {
+        /// Child scope being linked.
         scope: PluginScopeKey,
+        /// Proposed parent scope that would close a cycle.
         parent: PluginScopeKey,
     },
+    /// Internal monotonic registration generation counter overflowed `u64::MAX`.
     GenerationExhausted,
+    /// Owning [`PluginEffectScope`] rejected admission because it is closed.
     Owner(PluginEffectScopeError),
 }
 
@@ -120,26 +133,39 @@ impl From<PluginEffectScopeError> for ScopedRegistryError {
     }
 }
 
+/// Layer in which a [`ScopedRegistry`] entry resides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScopedRegistryLayer {
+    /// Visible across all scopes unless shadowed by an overlay.
     Global,
+    /// Visible within `scope` and its descendant scopes.
     Scope { scope: PluginScopeKey },
 }
 
+/// Resolved entry value annotated with its owning plugin, generation, and layer.
 #[derive(Debug, Clone)]
 pub struct ScopedRegistryValue<V> {
+    /// Canonical key of the plugin that registered this value.
     pub owner: PluginKey,
+    /// Registry-wide monotonic registration generation.
     pub generation: u64,
+    /// Layer from which this value was resolved.
     pub layer: ScopedRegistryLayer,
+    /// Stored entry value.
     pub value: V,
 }
 
+/// Serializable inspection metadata for a single [`ScopedRegistry`] entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopedRegistryEntryDescriptor<K> {
+    /// Entry lookup key.
     pub key: K,
+    /// Canonical key of the owning plugin.
     pub owner: PluginKey,
+    /// Registry-wide monotonic registration generation.
     pub generation: u64,
+    /// Layer in which the entry is registered.
     pub layer: ScopedRegistryLayer,
 }
 
@@ -223,6 +249,8 @@ impl<K, V> Default for RegistryData<K, V> {
     }
 }
 
+/// Thread-safe, owner-aware layered registry supporting global entries and
+/// hierarchical scope overlays whose lifetimes bind to [`PluginEffectScope`].
 pub struct ScopedRegistry<K, V> {
     inner: Arc<Mutex<RegistryData<K, V>>>,
 }
@@ -254,6 +282,7 @@ where
     K: Clone + Ord + Send + 'static,
     V: Clone + Send + 'static,
 {
+    /// Create an empty [`ScopedRegistry`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -267,6 +296,8 @@ where
         }
     }
 
+    /// Register `(key, value)` in the global or scoped layer owned by `owner`
+    /// under the default `"scoped_registry"` effect kind.
     pub fn register(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -278,6 +309,8 @@ where
         self.register_with_effect_kind(owner, scope, key, value, "scoped_registry", label)
     }
 
+    /// Register `(key, value)` in the global or scoped layer owned by `owner`
+    /// using an explicit `effect_kind` for scope inspection.
     pub fn register_with_effect_kind(
         &self,
         owner: &Arc<PluginEffectScope>,
@@ -463,6 +496,8 @@ where
             .collect()
     }
 
+    /// Resolve `key` for `scope`, applying global entries followed by ancestor
+    /// overlays from farthest to nearest.
     pub fn resolve(
         &self,
         scope: Option<&PluginScopeKey>,
@@ -515,6 +550,7 @@ where
         candidate.map(|(_, value)| value.clone())
     }
 
+    /// Materialize the full map of entries visible from `scope`.
     pub fn visible(&self, scope: Option<&PluginScopeKey>) -> BTreeMap<K, ScopedRegistryValue<V>> {
         let data = self.lock();
         let mut visible = data
@@ -546,6 +582,7 @@ where
         visible
     }
 
+    /// Return inspection descriptors for all global and scoped entries ordered by generation.
     pub fn inspect(&self) -> Vec<ScopedRegistryEntryDescriptor<K>> {
         let data = self.lock();
         let mut entries = data
@@ -609,10 +646,12 @@ where
         entries
     }
 
+    /// Return the direct parent scope of `scope`, if configured.
     pub fn parent(&self, scope: &PluginScopeKey) -> Option<PluginScopeKey> {
         self.lock().parents.get(scope).cloned()
     }
 
+    /// Set `parent` as the ancestor of `scope`, rejecting cycles.
     pub fn set_parent(
         &self,
         scope: PluginScopeKey,
@@ -628,6 +667,7 @@ where
         Ok(())
     }
 
+    /// Remove any configured parent link for `scope`, returning the previous parent.
     pub fn clear_parent(&self, scope: &PluginScopeKey) -> Option<PluginScopeKey> {
         let mut data = self.lock();
         let parent = data.parents.remove(scope);
@@ -638,6 +678,7 @@ where
         parent
     }
 
+    /// Return the number of active non-empty scope overlay layers.
     pub fn overlay_count(&self) -> usize {
         self.lock().overlays.len()
     }
@@ -653,6 +694,8 @@ where
     }
 }
 
+/// Handle representing one live entry in a [`ScopedRegistry`] that can be
+/// explicitly disposed before its owning [`PluginEffectScope`] closes.
 pub struct ScopedRegistryRegistration<K, V> {
     registry: Weak<Mutex<RegistryData<K, V>>>,
     key: K,
@@ -679,10 +722,12 @@ impl<K, V> ScopedRegistryRegistration<K, V>
 where
     K: Clone + Ord,
 {
+    /// Return the unique generation number of this registration.
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
+    /// Remove this exact registration from the registry and release its effect handle.
     pub async fn dispose(self) -> Result<(), ScopedRegistryError> {
         if let Some(registry) = self.registry.upgrade() {
             let mut data = registry

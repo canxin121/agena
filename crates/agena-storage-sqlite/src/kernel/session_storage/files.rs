@@ -55,14 +55,17 @@ pub(super) struct File {
 }
 
 impl File {
+    /// Returns the recorded size of this file in bytes.
     pub fn bytes(&self) -> u64 {
         self.stamp.bytes
     }
 
+    /// Returns the hex-encoded SHA-256 identifier derived from the file path.
     pub fn id(&self) -> String {
         hex::encode(Sha256::digest(self.path.as_os_str().as_encoded_bytes()))
     }
 
+    /// Returns the UTF-8 file name component, or an empty string if unavailable.
     pub fn name(&self) -> &str {
         self.path
             .file_name()
@@ -70,6 +73,7 @@ impl File {
             .unwrap_or_default()
     }
 
+    /// Builds a `SessionStorageFile` summary for this file with the given `protection`.
     pub fn resource(&self, protection: Option<StorageProtection>) -> SessionStorageFile {
         SessionStorageFile {
             id: self.id(),
@@ -198,6 +202,7 @@ pub(super) struct Scanner {
 }
 
 impl Scanner {
+    /// Opens a storage scanner rooted at `layout`, returning `None` if the root directory is absent.
     pub fn open(layout: StorageLayout) -> io::Result<Option<Self>> {
         let Some(root) = open_root(&layout)? else {
             return Ok(None);
@@ -223,6 +228,7 @@ impl Scanner {
         }))
     }
 
+    /// Scans and returns all storage files belonging to `session`.
     pub fn session(&self, session: i64) -> io::Result<Vec<File>> {
         let layout = &self.layout;
         let locations = [
@@ -268,6 +274,7 @@ impl Scanner {
         Ok(files)
     }
 
+    /// Computes byte usage across shared storage categories such as memory, logs, and plugins.
     pub fn shared(&self) -> io::Result<SharedStorage> {
         let root = &self.root;
         let mut usage = SharedStorage {
@@ -294,6 +301,7 @@ impl Scanner {
         Ok(usage)
     }
 
+    /// Returns the total byte usage for the channel scope and speaker directories of `binding`.
     pub fn channel(&self, binding: &str) -> io::Result<u64> {
         if uuid::Uuid::parse_str(binding).is_err() {
             return Ok(0);

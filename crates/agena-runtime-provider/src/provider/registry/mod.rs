@@ -612,6 +612,7 @@ impl Default for ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// Creates an empty `ProviderRegistry` with default retry, replay, and circuit-breaker policies.
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
@@ -623,6 +624,7 @@ impl ProviderRegistry {
         }
     }
 
+    /// Builds a `reqwest::Client` configured with Agena's user agent, same-origin redirect policy, and timeouts.
     pub fn build_http_client(
         config: agena_provider::ProviderHttpClientConfig,
     ) -> Result<reqwest::Client, ProviderError> {
@@ -645,6 +647,7 @@ impl ProviderRegistry {
             .map_err(ProviderError::from)
     }
 
+    /// Registers a concrete `ModelRuntime` implementation with the default logical request timeout.
     pub fn register<P>(&mut self, provider: P)
     where
         P: ModelRuntime + 'static,
@@ -652,6 +655,7 @@ impl ProviderRegistry {
         self.register_arc(Arc::new(provider));
     }
 
+    /// Registers a shared `ModelRuntime` with the default logical request timeout.
     pub fn register_arc(&mut self, provider: Arc<dyn ModelRuntime>) {
         self.register_arc_with_timeout(provider, DEFAULT_LOGICAL_REQUEST_TIMEOUT);
     }
@@ -673,6 +677,7 @@ impl ProviderRegistry {
         self.providers.insert(provider_id, provider);
     }
 
+    /// Removes `provider_id` and its cached model inventory from the registry.
     pub fn remove(&mut self, provider_id: &str) {
         self.inventory
             .lock()
@@ -682,6 +687,7 @@ impl ProviderRegistry {
         self.request_timeouts.remove(provider_id);
     }
 
+    /// Registers a placeholder plugin-backed provider descriptor if its ID is not already registered.
     pub fn register_plugin_provider(
         &mut self,
         descriptor: ProviderDescriptor,
@@ -716,6 +722,7 @@ impl ProviderRegistry {
         Ok(())
     }
 
+    /// Looks up a registered `ModelRuntime` by `provider_id`.
     pub fn get(&self, provider_id: &str) -> Option<Arc<dyn ModelRuntime>> {
         self.providers.get(provider_id).cloned()
     }
@@ -858,10 +865,12 @@ fn media_route_fingerprint(
     ))
 }
 impl ProviderRegistry {
+    /// Computes an opaque media-route authorization fingerprint binding media uploads to `model`.
     pub fn media_route_binding(&self, model: &ModelRef) -> Result<String, ProviderError> {
         let provider = self.require_provider(model.provider_id.as_ref())?;
         media_route_fingerprint(model, provider.as_ref())
     }
+    /// Validates that `attachments` are accepted by `model`'s adapter protocol and declared modalities.
     pub fn validate_media_inputs(
         &self,
         model: &ModelRef,

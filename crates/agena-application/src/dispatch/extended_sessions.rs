@@ -285,6 +285,7 @@ impl Application {
         }
     }
 
+    /// Fetches detailed metadata and payload for a tool invocation part.
     pub async fn tool_detail(
         &self,
         session_id: i64,
@@ -310,6 +311,7 @@ impl Application {
             .ok_or_else(|| ApplicationError::not_found("The tool part was not found."))
     }
 
+    /// Projects a stored tool invocation into its detailed API resource.
     pub async fn project_tool_detail(
         &self,
         part: &agena_api::part::PartResource,

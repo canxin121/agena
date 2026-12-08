@@ -16,6 +16,7 @@ pub fn estimate_prompt_budget_threshold_tokens(
     crate::estimate_prompt_tokens_from_chars(policy.proactive_char_threshold(max_prompt_chars))
 }
 
+/// Estimates the token reserve kept free for model output and compaction headroom.
 pub fn estimate_auto_compaction_reserve_tokens(
     context_window_tokens: Option<u32>,
     max_input_tokens: Option<u32>,
@@ -32,6 +33,7 @@ pub fn estimate_auto_compaction_reserve_tokens(
     Some(context_window_tokens.saturating_sub(limit.min(u32::MAX as u64) as u32))
 }
 
+/// Estimates the usable input token budget for a session given model window and output limits.
 pub fn estimate_session_context_usable_tokens(
     context_window_tokens: Option<u32>,
     max_input_tokens: Option<u32>,
@@ -43,6 +45,7 @@ pub fn estimate_session_context_usable_tokens(
     Some(base_tokens.saturating_sub(reserved_tokens.unwrap_or_default()) as u64)
 }
 
+/// Estimates the token threshold at which automatic compaction triggers using default policy settings.
 pub fn estimate_auto_compaction_limit_tokens(
     context_window_tokens: Option<u32>,
     max_input_tokens: Option<u32>,
@@ -62,6 +65,7 @@ pub fn estimate_auto_compaction_limit_tokens(
     )
 }
 
+/// Estimates the automatic compaction token limit using an explicit `CompactionPolicy`.
 pub fn estimate_auto_compaction_limit_tokens_for_policy(
     context_window_tokens: Option<u32>,
     max_input_tokens: Option<u32>,

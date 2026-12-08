@@ -12,6 +12,7 @@ use crate::part::ReadMediaInput;
 static MEDIA_READ_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
 impl ToolExecutor {
+    /// Installs a `MediaInputBinder` callback used to bind ingested media attachments to the session.
     pub fn with_media_input_binder(
         mut self,
         binder: Arc<super::tool_registry::MediaInputBinder>,

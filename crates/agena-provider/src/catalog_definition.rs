@@ -71,6 +71,8 @@ pub struct CatalogModelDefinition {
 }
 
 impl CatalogModelDefinition {
+    /// Constructs a `CatalogModelDefinition` from individual metadata, limit,
+    /// pricing, mode, and capability fields.
     #[allow(clippy::too_many_arguments)]
     pub fn from_fields(
         lifecycle: Option<ModelLifecycle>,
@@ -129,14 +131,18 @@ impl CatalogModelDefinition {
         }
     }
 
+    /// Deserializes a `CatalogModelDefinition` from a persisted JSON value.
     pub fn from_persisted_json(value: serde_json::Value) -> Result<Self, serde_json::Error> {
         serde_json::from_value(value)
     }
 
+    /// Serializes this definition to a persisted JSON value, excluding
+    /// in-memory `source_priority` sidecar data.
     pub fn to_persisted_json(&self) -> Result<serde_json::Value, serde_json::Error> {
         serde_json::to_value(self)
     }
 
+    /// Returns `true` if all persisted fields of this catalog definition are empty.
     pub fn is_empty(&self) -> bool {
         self.provider_sources.is_empty()
             && self.verbosity_by_provider.is_empty()
@@ -166,6 +172,8 @@ impl CatalogModelDefinition {
             && self.capabilities.is_empty()
     }
 
+    /// Converts this catalog entry into a `ConfiguredModelDefinition` suitable
+    /// for runtime route resolution.
     pub fn into_configured_definition(self) -> ConfiguredModelDefinition {
         ConfiguredModelDefinition {
             lifecycle: self.lifecycle,
@@ -223,6 +231,7 @@ pub struct ModelCatalogProviderRecord {
 }
 
 impl ModelCatalogProviderRecord {
+    /// Converts this provider catalog record into a runtime `ProviderModelCatalog`.
     pub fn into_provider_catalog(self) -> ProviderModelCatalog {
         ProviderModelCatalog {
             models: self
@@ -244,9 +253,11 @@ pub struct ModelCatalogDocument {
 }
 
 impl ModelCatalogDocument {
+    /// Returns the sorted set of model IDs in this catalog document.
     pub fn model_ids(&self) -> BTreeSet<String> {
         self.models.keys().cloned().collect()
     }
+    /// Wraps this document's models into a `ModelCatalogProviderRecord`.
     pub fn model_record(&self) -> ModelCatalogProviderRecord {
         ModelCatalogProviderRecord {
             models: self.models.clone(),
@@ -269,9 +280,11 @@ pub struct ModelCatalogSnapshot {
 }
 
 impl ModelCatalogSnapshot {
+    /// Returns the official catalog models as a `ModelCatalogProviderRecord`.
     pub fn merged_models(&self) -> ModelCatalogProviderRecord {
         self.official.model_record()
     }
+    /// Projects all catalog entries into sorted `CatalogModelRecord` values.
     pub fn models(&self) -> Vec<CatalogModelRecord> {
         let mut models: Vec<_> = self
             .official
@@ -282,6 +295,7 @@ impl ModelCatalogSnapshot {
         models.sort_by(|left, right| left.model_id.cmp(&right.model_id));
         models
     }
+    /// Projects a single `(model_id, definition)` pair into a `CatalogModelRecord`.
     pub fn model_record(model_id: &str, definition: &CatalogModelDefinition) -> CatalogModelRecord {
         CatalogModelRecord {
             model_id: model_id.to_owned(),
@@ -313,9 +327,11 @@ impl ModelCatalogSnapshot {
             capabilities: definition.capabilities.clone(),
         }
     }
+    /// Returns the sorted list of model IDs present in this snapshot.
     pub fn model_ids(&self) -> Vec<String> {
         self.official.model_ids().into_iter().collect()
     }
+    /// Converts this snapshot into an API-facing `ModelCatalogResponse`.
     pub fn to_response(&self) -> ModelCatalogResponse {
         ModelCatalogResponse {
             last_refresh_at: self.last_refresh_at,

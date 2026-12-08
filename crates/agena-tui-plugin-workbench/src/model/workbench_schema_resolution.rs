@@ -109,6 +109,7 @@ pub(crate) fn insert_schema_defaults(value: &mut JsonValue, schema: &JsonValue, 
     }
 }
 
+/// Materializes a default `JsonValue` conforming to `schema` using `root` for `$ref` resolution.
 pub fn default_value_for_schema(schema: &JsonValue, root: &JsonValue) -> JsonValue {
     materialized_value_for_schema(schema, root)
 }
@@ -130,6 +131,7 @@ pub(crate) fn merge_default_value(target: &mut JsonValue, patch: JsonValue) {
     }
 }
 
+/// Returns a default `JsonValue` for the given JSON Schema type name.
 pub fn default_value_for_type(kind: &str, schema: Option<&JsonValue>) -> JsonValue {
     match kind {
         "object" => {
@@ -149,6 +151,7 @@ pub fn default_value_for_type(kind: &str, schema: Option<&JsonValue>) -> JsonVal
     }
 }
 
+/// Resolves the effective JSON Schema at `path`, taking runtime value branches into account.
 pub fn schema_for_path(
     root: &JsonValue,
     schema: &JsonValue,
@@ -177,6 +180,7 @@ pub fn schema_for_path(
     ))
 }
 
+/// Resolves the declared JSON Schema at `path` before narrowing union branches.
 pub fn declared_schema_for_path(
     root: &JsonValue,
     schema: &JsonValue,
@@ -432,6 +436,7 @@ pub(crate) fn array_item_schema(
     combine_schema_constraints(matches)
 }
 
+/// Extracts selectable `oneOf` or `anyOf` `BranchChoice` options from `schema`, if present.
 pub fn branch_choices(root: &JsonValue, schema: &JsonValue) -> Option<Vec<BranchChoice>> {
     let key = if schema.get("oneOf").is_some() {
         "oneOf"
@@ -485,6 +490,7 @@ pub(crate) fn active_branch_choice<'a>(
         .or_else(|| branches.first())
 }
 
+/// Returns the identifier of the branch in `branches` best matching `value`.
 pub fn active_branch_id<'a>(branches: &'a [BranchChoice], value: &JsonValue) -> &'a str {
     active_branch_choice(branches, value)
         .map(|branch| branch.id.as_str())
@@ -497,6 +503,7 @@ pub(crate) fn active_branch_label<'a>(branches: &'a [BranchChoice], value: &Json
         .unwrap_or("branch")
 }
 
+/// Builds the cache key used to remember a draft value for a specific plugin path and branch.
 pub fn plugin_branch_draft_key(plugin_id: &str, path: &ConfigPath, branch_id: &str) -> String {
     format!("{plugin_id}:{}:{branch_id}", path_display(path))
 }
@@ -550,6 +557,7 @@ pub(crate) fn schema_type_choices(schema: &JsonValue) -> Vec<String> {
     combined.into_iter().collect()
 }
 
+/// Returns the list of selectable JSON type names permitted by `schema`.
 pub fn schema_type_selector_choices(schema: Option<&JsonValue>) -> Vec<String> {
     let Some(schema) = schema else {
         return generic_json_type_choices();
@@ -632,6 +640,7 @@ pub(crate) fn value_matches_schema_type(value: &JsonValue, schema_type: &JsonVal
     }
 }
 
+/// Returns `true` if `value` matches the given JSON Schema type name.
 pub fn value_matches_type(value: &JsonValue, kind: &str) -> bool {
     match kind {
         "object" => value.is_object(),
@@ -645,6 +654,7 @@ pub fn value_matches_type(value: &JsonValue, kind: &str) -> bool {
     }
 }
 
+/// Returns a concise display label describing the JSON Schema kind (e.g. `oneOf`, `string`).
 pub fn schema_kind_label(schema: &JsonValue) -> String {
     if schema.get("oneOf").is_some() {
         return "oneOf".to_owned();
@@ -672,6 +682,7 @@ pub(crate) fn json_kind_label(value: &JsonValue) -> &'static str {
     }
 }
 
+/// Traverses `value` along `path` and returns a reference to the target node, if present.
 pub fn get_value_at_path<'a>(value: &'a JsonValue, path: &ConfigPath) -> Option<&'a JsonValue> {
     let mut cursor = value;
     for segment in path {
@@ -697,6 +708,7 @@ pub(crate) fn get_value_mut_at_path<'a>(
     Some(cursor)
 }
 
+/// Sets or inserts `value` inside `root` at `path`, creating intermediate containers as needed.
 pub fn set_value_at_path(root: &mut JsonValue, path: &ConfigPath, value: JsonValue) {
     if path.is_empty() {
         *root = value;
@@ -775,6 +787,7 @@ pub(crate) fn array_item_path_info(
     (*index < len).then_some((parent_path, *index, len))
 }
 
+/// Splits a path ending in an object key into `(parent_path, key)`, if applicable.
 pub fn path_key_info(path: &[PathSegment]) -> Option<(ConfigPath, String)> {
     let (last, parent_path) = path.split_last()?;
     let PathSegment::Key(key) = last else {
@@ -803,6 +816,7 @@ pub struct ArrayItemActionInfo {
 }
 
 impl ArrayItemActionInfo {
+    /// Returns `true` if at least one array-item mutation action is available.
     pub fn has_any_action(self) -> bool {
         self.can_insert_before
             || self.can_insert_after
@@ -827,6 +841,7 @@ pub enum ConfigRowPrimaryAction {
 }
 
 impl ConfigRowPrimaryAction {
+    /// Returns the short action label without a keybinding prefix.
     pub fn plain_label(self) -> &'static str {
         match self {
             Self::InsertAfter => "Insert",
@@ -840,6 +855,7 @@ impl ConfigRowPrimaryAction {
         }
     }
 
+    /// Returns the action label prefixed with its `Enter` keybinding hint.
     pub fn label(self) -> &'static str {
         match self {
             Self::InsertAfter => "Enter · Insert",

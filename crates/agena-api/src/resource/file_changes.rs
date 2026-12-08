@@ -1,6 +1,7 @@
 //! Read-only projection of successful file edits recorded by one session.
 use serde::{Deserialize, Serialize};
 
+/// Paginated list of file changes recorded during a session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionFileChangesResource {
     pub files: Vec<SessionFileChangeResource>,
@@ -11,6 +12,7 @@ pub struct SessionFileChangesResource {
     pub recording_incomplete: bool,
 }
 
+/// Aggregated file-change record for a single path within a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionFileChangeResource {
     /// Literal path recorded by the tool, not a current filesystem/Git lookup.
@@ -32,6 +34,7 @@ pub struct SessionFileChangeResource {
     pub operations: Vec<SessionFileEditResource>,
 }
 
+/// Single persisted file-edit operation recorded for a path.
 #[derive(Debug, Clone, Hash, Serialize, Deserialize)]
 pub struct SessionFileEditResource {
     pub part_id: i64,

@@ -42,10 +42,12 @@ pub enum SearchPickerInputMode {
 }
 
 impl SearchPickerInputMode {
+    /// Returns `true` if the search input field should be rendered.
     pub fn is_visible(self) -> bool {
         !matches!(self, Self::Hidden)
     }
 
+    /// Returns `true` if the user may submit a custom value not present in the item list.
     pub fn allows_custom_value(self) -> bool {
         matches!(self, Self::EditableValue | Self::SearchWithCustomValue)
     }
@@ -95,6 +97,7 @@ pub enum SearchPickerPhase {
 }
 
 impl SearchPickerPhase {
+    /// Returns `true` while an initial search or page append is in progress.
     pub fn is_loading(self) -> bool {
         matches!(self, Self::Searching { .. } | Self::Appending)
     }
@@ -123,6 +126,7 @@ pub struct SearchPickerConfig {
 }
 
 impl SearchPickerConfig {
+    /// Returns a default `SearchPickerConfig` with an active search input field.
     pub fn searchable() -> Self {
         Self {
             input_mode: SearchPickerInputMode::Search,
@@ -134,6 +138,7 @@ impl SearchPickerConfig {
         }
     }
 
+    /// Returns a `SearchPickerConfig` with the search input hidden for select-only lists.
     pub fn select_only() -> Self {
         Self {
             input_mode: SearchPickerInputMode::Hidden,
@@ -330,6 +335,7 @@ where
     TInput: SearchPickerInput,
 {
     #[allow(clippy::too_many_arguments)]
+    /// Creates a new `SearchPicker` initialized with chrome text, items, config, and metadata.
     pub fn new(
         title: String,
         prompt: String,
@@ -373,6 +379,7 @@ where
         }
     }
 
+    /// Replaces the picker's backing items and refreshes matches while preserving selection when possible.
     pub fn replace_items(&mut self, items: Vec<TItem>) {
         let preserve_selection = self.input.text() == self.results_query;
         let selected_key = preserve_selection
@@ -398,6 +405,7 @@ where
         self.refresh_results_with_selection(preserve_selection);
     }
 
+    /// Sets or clears the picker's loading phase.
     pub fn set_loading(&mut self, loading: bool) {
         self.phase = if loading {
             SearchPickerPhase::Searching {
@@ -408,15 +416,18 @@ where
         };
     }
 
+    /// Returns `true` if the picker is currently in a loading phase.
     pub fn is_loading(&self) -> bool {
         self.phase.is_loading()
     }
 
+    /// Transitions the picker into an error phase with `message`.
     pub fn set_error(&mut self, message: impl Into<String>, keep_results: bool) {
         self.error_message = Some(message.into());
         self.phase = SearchPickerPhase::Error { keep_results };
     }
 
+    /// Clears any active picker error message and resets an error phase.
     pub fn clear_error(&mut self) {
         self.error_message = None;
         if matches!(self.phase, SearchPickerPhase::Error { .. }) {
@@ -424,6 +435,7 @@ where
         }
     }
 
+    /// Increments the request generation counter, marks the picker as searching, and returns the new generation.
     pub fn begin_external_search(&mut self) -> u64 {
         self.request_generation = self.request_generation.wrapping_add(1);
         self.phase = SearchPickerPhase::Searching {
@@ -432,14 +444,17 @@ where
         self.request_generation
     }
 
+    /// Marks the picker as appending additional paginated results.
     pub fn begin_append(&mut self) {
         self.phase = SearchPickerPhase::Appending;
     }
 
+    /// Returns `true` if `generation` matches the latest external search request.
     pub fn accepts_generation(&self, generation: u64) -> bool {
         generation == self.request_generation
     }
 
+    /// Recomputes filtered/ranked matches from the current input query.
     pub fn refresh_results(&mut self) {
         let preserve_selection = self.input.text() == self.results_query;
         self.refresh_results_with_selection(preserve_selection);
@@ -517,6 +532,7 @@ where
         }
     }
 
+    /// Appends newly loaded items to the picker and updates visible matches.
     pub fn append_items(&mut self, items: Vec<TItem>) {
         let first_new_item = self.items.len();
         self.items.extend(items);
@@ -571,18 +587,22 @@ where
         usize::from(self.clear_action.is_some()) + usize::from(self.custom_value().is_some())
     }
 
+    /// Returns the total number of selectable rows, including special rows.
     pub fn row_count(&self) -> usize {
         self.special_row_count() + self.matches.len()
     }
 
+    /// Returns the number of matched items excluding special rows.
     pub fn result_count(&self) -> usize {
         self.matches.len()
     }
 
+    /// Returns `true` if the input text differs from the query used for the current results.
     pub fn query_changed_since_results(&self) -> bool {
         self.input.text() != self.results_query
     }
 
+    /// Returns `true` when no selectable rows are present.
     pub fn is_empty(&self) -> bool {
         self.row_count() == 0
     }
@@ -592,16 +612,19 @@ where
         self.matches.get(result_index)
     }
 
+    /// Returns a reference to the currently selected matched item, if any.
     pub fn selected_item(&self) -> Option<&TItem> {
         self.selected_match()
             .and_then(|matched| self.items.get(matched.item_index))
     }
 
+    /// Returns a mutable reference to the currently selected matched item, if any.
     pub fn selected_item_mut(&mut self) -> Option<&mut TItem> {
         let item_index = self.selected_match()?.item_index;
         self.items.get_mut(item_index)
     }
 
+    /// Returns the currently highlighted `SearchPickerSelection` (item or special/custom row).
     pub fn selected_row(&self) -> Option<SearchPickerSelection<TItem, TCustom>> {
         let mut index = self.selected;
         if let Some(clear) = self.clear_action.as_ref() {
@@ -624,12 +647,14 @@ where
             .map(SearchPickerSelection::Item)
     }
 
+    /// Iterates over all currently matched items in display order.
     pub fn result_items(&self) -> impl Iterator<Item = &TItem> {
         self.matches
             .iter()
             .filter_map(|matched| self.items.get(matched.item_index))
     }
 
+    /// Selects the first matched item satisfying `predicate`, returning `true` if found.
     pub fn select_item_where(&mut self, mut predicate: impl FnMut(&TItem) -> bool) -> bool {
         let Some(result_index) = self.matches.iter().position(|matched| {
             self.items
@@ -645,6 +670,7 @@ where
         true
     }
 
+    /// Clamps the selected row index to valid bounds.
     pub fn clamp_selection(&mut self) {
         self.selected = if self.row_count() == 0 {
             0
@@ -653,6 +679,7 @@ where
         };
     }
 
+    /// Moves row selection by `delta` and focuses the results list.
     pub fn move_selection(&mut self, delta: isize) {
         self.focus = SearchPickerFocus::Results;
         let count = self.row_count();
@@ -667,14 +694,17 @@ where
         self.preview_scroll = 0;
     }
 
+    /// Returns the number of rows visible per page in the results viewport.
     pub fn page_size(&self) -> usize {
         self.visible_page_size.get().max(1)
     }
 
+    /// Returns the total number of pages covering the current rows.
     pub fn page_count(&self) -> usize {
         self.row_count().max(1).div_ceil(self.page_size())
     }
 
+    /// Returns the zero-based page index containing the selected row.
     pub fn current_page(&self) -> usize {
         if self.row_count() == 0 {
             0
@@ -688,11 +718,13 @@ where
         self.visible_page_size.set(page_size.max(1));
     }
 
+    /// Returns the `(start, end)` row index bounds for the current page.
     pub fn visible_page_bounds(&self) -> (usize, usize) {
         let start = self.current_page().saturating_mul(self.page_size());
         (start, (start + self.page_size()).min(self.row_count()))
     }
 
+    /// Moves row selection by `delta` pages.
     pub fn move_selection_page(&mut self, delta: isize) {
         let page_size = self.page_size();
         let page = self.current_page();
@@ -706,17 +738,20 @@ where
         self.move_selection(target as isize - self.selected as isize);
     }
 
+    /// Moves row selection to the first row.
     pub fn move_selection_home(&mut self) {
         self.focus = SearchPickerFocus::Results;
         self.move_selection(-(self.selected as isize));
     }
 
+    /// Moves row selection to the last row.
     pub fn move_selection_end(&mut self) {
         self.focus = SearchPickerFocus::Results;
         let target = self.row_count().saturating_sub(1);
         self.move_selection(target as isize - self.selected as isize);
     }
 
+    /// Copies the selected item's fill text into the input editor, returning `true` if updated.
     pub fn fill_input_from_selected(&mut self) -> bool {
         if !self.config.input_mode.is_visible() || !self.config.fill_selected_into_input {
             return false;
@@ -737,6 +772,7 @@ where
         true
     }
 
+    /// Toggles selection of the highlighted item in multi-select mode.
     pub fn toggle_selected(&mut self) -> bool {
         if self.config.selection_mode != SearchPickerSelectionMode::Multiple {
             return false;
@@ -788,6 +824,7 @@ where
         None
     }
 
+    /// Processes a `KeyEvent` in the search picker input and returns a `SearchPickerInputResult`.
     pub fn handle_input_key(&mut self, key: KeyEvent) -> SearchPickerInputResult {
         if input_dialog_action(key, false) == Some(InputDialogAction::Close) {
             return SearchPickerInputResult::Close;

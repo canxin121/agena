@@ -35,6 +35,7 @@ pub enum HubView {
 impl HubView {
     pub const ALL: [Self; 3] = [Self::CurrentProject, Self::Projects, Self::AllSessions];
 
+    /// Cycles to another `HubView` offset by `delta` with wrap-around.
     pub fn next(self, delta: isize) -> Self {
         let index = Self::ALL.iter().position(|view| *view == self).unwrap_or(0);
         Self::ALL[(index as isize + delta).rem_euclid(Self::ALL.len() as isize) as usize]
@@ -86,6 +87,7 @@ pub enum SessionHubSectionKind {
 }
 
 impl SessionHubSectionKind {
+    /// Returns the i18n message key for this hub section kind.
     pub fn localization_key(self) -> &'static str {
         match self {
             Self::Search => "hub-section-search",
@@ -102,6 +104,7 @@ impl SessionHubSectionKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Identifies which backend paginated list a hub row belongs to.
 pub enum HubPageTarget {
     Workspaces,
     Directory(i64),
@@ -110,6 +113,7 @@ pub enum HubPageTarget {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Pagination state for a single `HubPageTarget`.
 pub struct HubPagination {
     pub page: usize,
     pub has_more: bool,
@@ -143,6 +147,7 @@ pub struct SessionHubSection {
 }
 
 impl SessionHubSection {
+    /// Creates a new `SessionHubSection` with the given kind and items.
     pub fn new(kind: SessionHubSectionKind, items: Vec<SessionHubItem>) -> Self {
         Self { kind, items }
     }
@@ -266,10 +271,12 @@ impl SessionHubPresentation {
         }
     }
 
+    /// Returns the currently active `HubView` tab.
     pub fn view(&self) -> HubView {
         self.view
     }
 
+    /// Switches the active `HubView` and rebuilds the flattened row list.
     pub fn set_view(&mut self, view: HubView) {
         self.view = view;
         self.rebuild_rows();
@@ -328,6 +335,7 @@ impl SessionHubPresentation {
         self.rebuild_rows();
     }
 
+    /// Replaces the workspace directories while preserving per-directory expand state.
     pub fn set_directories(&mut self, mut directories: Vec<SessionHubDirectory>) {
         for directory in &mut directories {
             if let Some(old) = self
@@ -345,6 +353,7 @@ impl SessionHubPresentation {
         self.rebuild_rows();
     }
 
+    /// Replaces both workspace directories and quick sections, then rebuilds rows.
     pub fn set_catalog(
         &mut self,
         directories: Vec<SessionHubDirectory>,
@@ -354,11 +363,13 @@ impl SessionHubPresentation {
         self.set_directories(directories);
     }
 
+    /// Updates pagination metadata for hub targets and rebuilds rows.
     pub fn set_pagination(&mut self, pagination: BTreeMap<HubPageTarget, HubPagination>) {
         self.pagination = pagination;
         self.rebuild_rows();
     }
 
+    /// Returns the set of workspace IDs currently expanded in the hub.
     pub fn expanded_directories(&self) -> BTreeSet<i64> {
         self.directories
             .iter()
@@ -367,6 +378,7 @@ impl SessionHubPresentation {
             .collect()
     }
 
+    /// Returns the currently selected `HubRow`, if any.
     pub fn selected_row(&self) -> Option<&HubRow> {
         self.rows.get(self.selection)
     }
@@ -398,6 +410,7 @@ impl SessionHubPresentation {
         HubPageTarget::Workspaces
     }
 
+    /// Returns the `HubPageTarget` associated with the currently selected row.
     pub fn selected_page_target(&self) -> HubPageTarget {
         self.row_page_target(self.selection)
     }
@@ -419,6 +432,7 @@ impl SessionHubPresentation {
         Some((target, page.page, ordinal))
     }
 
+    /// Computes the next or previous page request for the selected row's pagination target.
     pub fn page_request(&self, forward: bool) -> Option<(HubPageTarget, usize)> {
         let target = self.selected_page_target();
         let page = self.pagination.get(&target)?;
@@ -454,6 +468,7 @@ impl SessionHubPresentation {
         }
     }
 
+    /// Returns the visible row height of the active hub pane for page stepping.
     pub fn viewport_page_size(&self) -> usize {
         if self.same_region(self.selection, 0) {
             self.directory_height.get().max(1)
@@ -462,6 +477,7 @@ impl SessionHubPresentation {
         }
     }
 
+    /// Returns the workspace ID associated with the currently selected row, if any.
     pub fn selected_workspace(&self) -> Option<i64> {
         match self.selected_row()? {
             HubRow::Page {
@@ -476,6 +492,7 @@ impl SessionHubPresentation {
         }
     }
 
+    /// Selects the row at `index` if it is a selectable item row.
     pub fn select_row(&mut self, index: usize) {
         if self
             .rows
@@ -496,6 +513,7 @@ impl SessionHubPresentation {
         }
     }
 
+    /// Toggles or explicitly sets the expanded state of a workspace directory.
     pub fn toggle_directory(&mut self, workspace_id: i64, expanded: Option<bool>) {
         if let Some(directory) = self
             .directories
@@ -507,6 +525,7 @@ impl SessionHubPresentation {
         self.rebuild_rows();
     }
 
+    /// Expands the visible session limit for the specified workspace directory.
     pub fn show_more(&mut self, workspace_id: i64) {
         if let Some(directory) = self
             .directories
@@ -522,6 +541,7 @@ impl SessionHubPresentation {
         self.clamp_selection();
     }
 
+    /// Updates the pinned marker for a session across hub rows without reordering.
     pub fn set_item_pinned(&mut self, session_id: i64, pinned: bool) {
         self.set_item_mark(session_id, SessionHubSectionKind::Pinned, pinned);
     }
@@ -723,6 +743,7 @@ impl SessionHubPresentation {
         self.selection = items[target];
     }
 
+    /// Returns `true` if two row indices belong to the same hub region (directories vs. sections).
     pub fn same_region(&self, left: usize, right: usize) -> bool {
         let split = self
             .rows
@@ -732,6 +753,7 @@ impl SessionHubPresentation {
         (left < split) == (right < split)
     }
 
+    /// Scrolls the active hub region by `delta` rows and keeps selection visible.
     pub fn scroll_region(&mut self, delta: isize) {
         let split = self
             .rows
@@ -770,12 +792,14 @@ impl SessionHubPresentation {
         self.selection = items[target];
     }
 
+    /// Moves selection to the first selectable row in the hub.
     pub fn move_selection_home(&mut self) {
         if let Some(&first) = self.item_indices().first() {
             self.selection = first;
         }
     }
 
+    /// Moves selection to the last selectable row in the hub.
     pub fn move_selection_end(&mut self) {
         if let Some(&last) = self.item_indices().last() {
             self.selection = last;
@@ -1283,6 +1307,7 @@ pub fn hub_bot_hit_test(area: Rect, column: u16, row: u16) -> bool {
     .contains((column, row).into())
 }
 
+/// Hit-tests the hub view tab bar at `(column, row)` and returns the clicked `HubView`.
 pub fn hub_view_hit_test(
     area: Rect,
     has_error: bool,
@@ -1457,11 +1482,13 @@ fn visible_region(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Result of hit-testing the session hub list area.
 pub struct HubHit {
     pub row: usize,
     pub activate: bool,
 }
 
+/// Hit-tests the session hub body at `(column, row)` and returns the targeted `HubHit`.
 pub fn hub_hit_test(
     area: Rect,
     presentation: &SessionHubPresentation,

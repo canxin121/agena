@@ -7,6 +7,7 @@ use agena_plugin_host::{PluginPackage, PluginsConfig};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Canonical plugin identifier for the built-in MCP plugin.
 pub const MCP_PLUGIN_ID: &str = "agena.mcp";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -96,6 +97,7 @@ fn default_enabled() -> bool {
     true
 }
 
+/// Connection and per-request timeout bounds (in milliseconds) for an MCP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpTimeoutConfig {
@@ -115,18 +117,21 @@ impl Default for McpTimeoutConfig {
 }
 
 impl McpServerConfig {
+    /// Returns whether this MCP server definition is enabled.
     pub fn enabled(&self) -> bool {
         match self {
             Self::Stdio { enabled, .. } | Self::Http { enabled, .. } => *enabled,
         }
     }
 
+    /// Updates whether this MCP server definition is enabled.
     pub fn set_enabled(&mut self, value: bool) {
         match self {
             Self::Stdio { enabled, .. } | Self::Http { enabled, .. } => *enabled = value,
         }
     }
 
+    /// Returns the timeout configuration associated with this MCP server.
     pub fn timeouts(&self) -> &McpTimeoutConfig {
         match self {
             Self::Stdio { timeouts, .. } | Self::Http { timeouts, .. } => timeouts,
@@ -293,6 +298,7 @@ impl McpServerConfig {
     }
 }
 
+/// Validates that `name` is a non-empty, trimmed MCP server identifier of at most 128 characters.
 pub fn validate_mcp_server_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty()
         || name != name.trim()
@@ -401,6 +407,7 @@ pub enum McpHttpAuthConfig {
     Custom { headers: BTreeMap<String, String> },
 }
 
+/// Extracts and deserializes `McpConfig` from the `agena.mcp` entry in `plugins`.
 pub fn mcp_config_from_plugins(plugins: &PluginsConfig) -> Result<McpConfig, String> {
     let Some(configured_plugin) = plugins.list.get(MCP_PLUGIN_ID) else {
         return Ok(McpConfig::default());

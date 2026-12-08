@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+/// Authenticated MCP App HTML document and initial tool-call payload.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct McpAppDocument {
     pub name: String,
@@ -20,6 +21,7 @@ pub struct McpAppDocument {
     pub tool_result: Value,
 }
 
+/// Catalog kind exposed to an authenticated MCP App view.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpAppCatalog {
@@ -27,12 +29,14 @@ pub enum McpAppCatalog {
     Resources,
 }
 
+/// Notification that an MCP App catalog revision changed and should be re-fetched.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct McpAppCatalogChange {
     pub revision: String,
     pub retry_after_ms: u32,
 }
 
+/// Publication payload declaring tools exposed by an opened MCP App view.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpAppViewPublication {
@@ -41,11 +45,13 @@ pub struct McpAppViewPublication {
     pub task_extension: bool,
 }
 
+/// Confirmation payload returned when a new MCP App view is opened.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct McpAppViewOpened {
     pub view: Uuid,
 }
 
+/// Guest-initiated MCP App requests routed to the host server.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
 pub enum McpAppRequest {
@@ -114,6 +120,7 @@ pub enum McpAppServerRequest {
     },
 }
 
+/// Legacy task TTL metadata attached to an MCP App `tools/call` request.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpAppLegacyTask {

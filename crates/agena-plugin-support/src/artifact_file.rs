@@ -8,10 +8,22 @@ use std::path::PathBuf;
 
 use agena_plugin_host::{PluginError, sdk::Result as SdkResult};
 
+/// Atomically creates a new artifact file at `path` with `bytes`, failing if
+/// the target already exists.
+///
+/// Runs on a bounded blocking worker under `BLOCKING_PLUGIN_WORKERS`, secures
+/// parent directories and `0o600` permissions for files inside Agena's managed
+/// storage layout, and rejects symbolic links under managed storage.
 pub async fn persist_new(path: PathBuf, bytes: Vec<u8>, purpose: &'static str) -> SdkResult<()> {
     persist(path, bytes, purpose, false).await
 }
 
+/// Atomically writes `bytes` to `path`, replacing an existing file or creating
+/// a new one if absent.
+///
+/// Runs on a bounded blocking worker under `BLOCKING_PLUGIN_WORKERS`, secures
+/// parent directories and `0o600` permissions for files inside Agena's managed
+/// storage layout, and rejects symbolic links under managed storage.
 pub async fn persist_replace_or_create(
     path: PathBuf,
     bytes: Vec<u8>,

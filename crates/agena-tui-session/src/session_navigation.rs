@@ -31,6 +31,7 @@ pub struct SessionNavigationItem {
 }
 
 impl SessionNavigationItem {
+    /// Creates a new `SessionNavigationItem` with key, display text, detail, and search text.
     pub fn new(
         key: impl Into<String>,
         label: impl Into<String>,
@@ -91,6 +92,7 @@ pub enum SessionLineageRelation {
 }
 
 impl SessionLineageRelation {
+    /// Returns the i18n message key describing this lineage relation.
     pub fn localization_key(self) -> &'static str {
         match self {
             Self::Ancestor => "session-tag-ancestor",
@@ -119,6 +121,7 @@ pub struct SessionLineageSummary {
     pub descendant_count: usize,
 }
 
+/// Builds ordered `SessionLineageItem` entries relative to `current_session_id`.
 pub fn build_lineage_items(
     nodes: &[SessionLineageNode],
     current_session_id: i64,
@@ -231,6 +234,7 @@ fn append_lineage_items(
     }
 }
 
+/// Computes a `SessionLineageSummary` from ordered lineage items.
 pub fn summarize_lineage_items(items: &[SessionLineageItem]) -> Option<SessionLineageSummary> {
     let root_session_id = items.first()?.session_id;
     let current = items
@@ -250,9 +254,11 @@ pub fn summarize_lineage_items(items: &[SessionLineageItem]) -> Option<SessionLi
     })
 }
 
+/// Search picker overlay type specialized for session navigation items.
 pub type SessionNavigationPresentation =
     SearchPicker<SessionNavigationItem, SearchPickerNoCustom, SessionNavigationMode, Editor>;
 
+/// Constructs a configured `SessionNavigationPresentation` picker overlay.
 pub fn new_presentation(
     title: String,
     prompt: String,
@@ -289,6 +295,7 @@ pub enum SessionNavigationEffect {
     KeepOpen,
 }
 
+/// Applies a `SessionNavigationAction` to the navigation picker and returns the resulting effect.
 pub fn reduce(
     presentation: &mut SessionNavigationPresentation,
     action: SessionNavigationAction,

@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use settings::*;
 
+/// Control-plane read queries across settings, providers, auth, catalog, MCP,
+/// skills, plugins, marketplace, usage, and runtime diagnostics.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "request", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -43,6 +45,8 @@ pub enum ManagementQuery {
     OperatorTools,
 }
 
+/// Control-plane write commands across settings, providers, auth, catalog,
+/// MCP, skills, plugins, marketplace, and runtime lifecycle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "domain", content = "request", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -68,6 +72,7 @@ pub enum ManagementCommand {
     PermissionRulesBatch(PermissionRuleBatchRequest),
 }
 
+/// Read operations on configuration settings layers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SettingsQuery {
@@ -86,6 +91,7 @@ pub enum SettingsQuery {
     Validate(ConfigSettingsValidateInput),
 }
 
+/// Write operations on configuration settings layers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SettingsCommand {
@@ -106,6 +112,7 @@ pub enum SettingsCommand {
     },
 }
 
+/// Read operations for provider configuration, discovery, and Provider Studio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -123,6 +130,7 @@ pub enum ProviderQuery {
     CatalogTemplate(ProviderStudioCatalogTemplateRequest),
 }
 
+/// Write operations for saving or deleting provider, adapter, and model configs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ProviderCommand {
@@ -134,6 +142,7 @@ pub enum ProviderCommand {
     DeleteModel(ProviderStudioDeleteModelRequest),
 }
 
+/// Read operations for provider authentication methods and stored credentials.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum AuthQuery {
@@ -142,6 +151,7 @@ pub enum AuthQuery {
     GetCredential { credential_id: CredentialId },
 }
 
+/// Write operations for credential lifecycle and interactive auth flows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum AuthCommand {
@@ -161,6 +171,7 @@ pub enum AuthCommand {
     },
 }
 
+/// Read operations against the model catalog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum ModelCatalogQuery {
@@ -182,6 +193,7 @@ pub enum ModelCatalogQuery {
     },
 }
 
+/// Read operations for configured MCP connections and their capabilities.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum McpQuery {
@@ -206,6 +218,7 @@ pub enum McpQuery {
     },
 }
 
+/// Write and auth operations for configured MCP connections.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum McpCommand {
@@ -254,6 +267,7 @@ pub enum McpCommand {
     },
 }
 
+/// Read and validation operations for workspace or global skills.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SkillsQuery {
@@ -284,6 +298,7 @@ pub enum SkillsQuery {
     },
 }
 
+/// Write, enablement, resource, and installation operations for skills.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SkillsCommand {
@@ -330,6 +345,7 @@ pub enum SkillsCommand {
     },
 }
 
+/// Read operations for installed plugins, tool changes, logs, and web pages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum PluginQuery {
@@ -362,6 +378,7 @@ pub enum PluginQuery {
     },
 }
 
+/// Write and invocation operations for plugins and plugin web surfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum PluginCommand {
@@ -404,6 +421,7 @@ pub enum PluginCommand {
     },
 }
 
+/// Read operations against the plugin marketplace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum MarketplaceQuery {
@@ -412,6 +430,7 @@ pub enum MarketplaceQuery {
     Outdated,
 }
 
+/// Write operations (sync, install, uninstall, upgrade) against the marketplace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum MarketplaceCommand {
@@ -442,6 +461,7 @@ pub struct UsageQuery {
     pub timezone_offset_minutes: Option<i32>,
 }
 
+/// Batch mutation request targeting a set of persisted permission rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionRuleBatchRequest {
     pub rule_ids: Vec<i64>,
@@ -453,6 +473,7 @@ pub struct PermissionRuleBatchRequest {
     pub operation: PermissionRuleBatchOperation,
 }
 
+/// Operation to apply to each rule in a `PermissionRuleBatchRequest`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PermissionRuleBatchOperation {
@@ -463,12 +484,14 @@ pub enum PermissionRuleBatchOperation {
 }
 
 impl ManagementQuery {
+    /// Returns the target session ID when this management query is session-scoped.
     pub fn session_id(&self) -> Option<i64> {
         None
     }
 }
 
 impl ManagementCommand {
+    /// Returns the target session ID when this management command is session-scoped.
     pub fn session_id(&self) -> Option<i64> {
         match self {
             Self::Plugins(

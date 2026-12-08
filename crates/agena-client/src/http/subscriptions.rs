@@ -26,12 +26,14 @@ pub struct NotificationSubscription {
     revision_lease: Arc<GlobalRevisionLease>,
 }
 
+/// Active SSE subscription streaming coalesced `BtwAnswer` snapshots for a side question.
 pub struct BtwSubscription {
     rx: mpsc::Receiver<Result<agena_api::resource::BtwAnswer, ClientError>>,
     task: JoinHandle<()>,
 }
 
 impl BtwSubscription {
+    /// Receives the next `BtwAnswer` snapshot or terminal stream error.
     pub async fn recv(&mut self) -> Option<Result<agena_api::resource::BtwAnswer, ClientError>> {
         self.rx.recv().await
     }
@@ -54,10 +56,12 @@ pub struct SessionConnection {
 }
 
 impl NotificationSubscription {
+    /// Receives the next `SubscriptionEvent` or terminal stream error.
     pub async fn recv(&mut self) -> Option<Result<SubscriptionEvent, ClientError>> {
         self.rx.recv().await
     }
 
+    /// Cancels the background SSE task and closes this subscription immediately.
     pub fn close(&mut self) {
         self.revision_lease.release();
         if let Some(task) = self.task.take() {
@@ -217,6 +221,7 @@ impl ResourceReads {
 }
 
 impl AgenaClient {
+    /// Opens a server-sent events stream for live part patches and runtime signals.
     pub async fn stream_changes(
         &self,
         scope: agena_api::Scope,
@@ -322,6 +327,7 @@ impl AgenaClient {
         })
     }
 
+    /// Submits a lightweight side ("by-the-way") question and streams its answer snapshots.
     pub async fn ask_btw(
         &self,
         session_id: i64,

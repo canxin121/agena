@@ -55,6 +55,7 @@ mod mappers;
 use image::*;
 use mappers::*;
 
+/// Connects plugin-host lifecycle events to the runtime's live signal hub.
 pub fn install_plugin_host_event_publisher(
     host_handle: Arc<agena_plugin_host::host::HostHandle>,
     runtime: &AgenaRuntime,

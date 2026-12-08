@@ -15,12 +15,14 @@ pub struct ExportReport {
     pub sha256: [u8; 32],
 }
 
+/// Session metadata and total entry count captured when opening a `HistorySnapshot`.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistorySnapshotInfo {
     pub metadata: SessionMetadata,
     pub entry_count: u64,
 }
 
+/// Forward pagination cursor within a pinned `HistorySnapshot`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotCursor {
     pub token: RequestId,
@@ -28,12 +30,14 @@ pub struct SnapshotCursor {
     pub ordinal: u32,
 }
 
+/// Single transcript entry paired with its stable `SnapshotCursor` position.
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotEntry {
     pub position: SnapshotCursor,
     pub entry: EntryView,
 }
 
+/// Bounded forward page returned by `HistorySnapshot::page`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotPage {
     pub entries: Vec<SnapshotEntry>,
@@ -55,6 +59,7 @@ impl Drop for SnapshotInner {
     }
 }
 
+/// Pinned, immutable history membership handle for forward pagination and JSONL export.
 #[derive(Clone)]
 pub struct HistorySnapshot(Arc<SnapshotInner>);
 
@@ -68,6 +73,7 @@ impl HistorySnapshot {
         })))
     }
 
+    /// Returns the session metadata and entry count captured when the snapshot was opened.
     pub fn info(&self) -> &ReadView<HistorySnapshotInfo> {
         &self.0.info
     }

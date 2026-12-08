@@ -1,3 +1,5 @@
+//! Model provider catalog hook contracts (`provider.list`).
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ static WORKSPACE_TRANSFERS: agena_async::BlockingPool = agena_async::BlockingPoo
 static WORKSPACE_IDENTITIES: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 
 impl ApplicationService {
+    /// Lists registered workspaces with optional pagination.
     pub async fn list_workspaces(
         &self,
         query: WorkspaceListQuery,
@@ -72,6 +73,7 @@ impl ApplicationService {
         build_page(items, has_more, next_cursor, PageOrder::Desc, limit)
     }
 
+    /// Fetches a single workspace resource by identifier.
     pub async fn get_workspace(
         &self,
         workspace_id: i64,
@@ -91,6 +93,7 @@ impl ApplicationService {
         )?))
     }
 
+    /// Lists the directory tree inside a workspace.
     pub async fn list_workspace_files(
         &self,
         workspace_id: i64,
@@ -114,6 +117,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Reads the contents of a file inside a workspace.
     pub async fn read_workspace_file(
         &self,
         workspace_id: i64,
@@ -287,6 +291,7 @@ impl ApplicationService {
         self.upload_session_file_inner(session_id, request, None)
             .await
     }
+    /// Uploads raw attachment bytes into a session's attachment storage.
     pub async fn upload_session_file_bytes(
         &self,
         session_id: i64,
@@ -322,6 +327,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Uploads a file attachment into a workspace.
     pub async fn upload_workspace_file(
         &self,
         workspace_id: i64,
@@ -331,6 +337,7 @@ impl ApplicationService {
             .await
     }
 
+    /// Uploads raw attachment bytes into a workspace's attachment storage.
     pub async fn upload_workspace_file_bytes(
         &self,
         workspace_id: i64,
@@ -374,6 +381,7 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::internal_error(&error))?
     }
 
+    /// Registers a new workspace rooted at the requested path.
     pub async fn create_workspace(
         &self,
         request: WorkspacePathRequest,
@@ -396,6 +404,7 @@ impl ApplicationService {
         workspace_record_resource(&created, Some(0))
     }
 
+    /// Resolves an existing workspace by path or creates one if absent.
     pub async fn resolve_workspace(
         &self,
         request: WorkspaceResolveRequest,
@@ -434,6 +443,7 @@ impl ApplicationService {
         }
     }
 
+    /// Replaces mutable metadata for an existing workspace.
     pub async fn replace_workspace(
         &self,
         workspace_id: i64,
@@ -484,6 +494,7 @@ impl ApplicationService {
         workspace_record_resource(&updated, counts.get(&updated.id).copied())
     }
 
+    /// Deletes a workspace registration by identifier.
     pub async fn delete_workspace(
         &self,
         workspace_id: i64,

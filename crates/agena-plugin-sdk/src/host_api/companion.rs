@@ -1,6 +1,9 @@
+//! Assistant companion profile and reminder host-callback contracts.
+
 use agena_assistant::{AssistantPatch, ReminderSpec};
 use serde::{Deserialize, Serialize};
 
+/// Action discriminator for [`CompanionRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionAction {
@@ -13,6 +16,7 @@ pub enum CompanionAction {
     CancelReminder,
 }
 
+/// Request envelope for assistant companion profile and reminder operations.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionRequest {

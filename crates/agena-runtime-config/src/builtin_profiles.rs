@@ -13,7 +13,9 @@ use agena_runtime_contracts::identity::{
 
 use crate::{AgentProfileConfig, AgentProfileMode, ProjectInstructionsMode};
 
+/// Built-in profile name used for the primary interactive agent.
 pub const MAIN_AGENT_PROFILE: &str = "main";
+/// Built-in profile name used by default when spawning delegated subagents.
 pub const DEFAULT_SUBAGENT_PROFILE: &str = "worker";
 
 fn role(
@@ -99,6 +101,7 @@ pub(crate) fn read_only_agent_permission() -> PermissionConfig {
     }
 }
 
+/// Returns the catalog of built-in agent profiles (`main`, `worker`, `explore`, `reviewer`, `planner`, `verifier`).
 pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
     let main = role(
         MAIN_AGENT_PROFILE,

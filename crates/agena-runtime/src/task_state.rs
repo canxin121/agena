@@ -8,6 +8,7 @@ pub struct RuntimeTaskState {
 }
 
 impl RuntimeTaskState {
+    /// Creates a runtime task state with the given watched paths and default scheduling policy.
     pub fn new(watch_paths: WatchPathSet) -> Self {
         Self {
             watch_paths,
@@ -15,10 +16,12 @@ impl RuntimeTaskState {
         }
     }
 
+    /// Returns the set of configuration and workspace paths watched for automatic reload.
     pub fn watch_paths(&self) -> &WatchPathSet {
         &self.watch_paths
     }
 
+    /// Returns the active scheduling policy governing periodic refresh and watch intervals.
     pub fn scheduling(&self) -> RuntimeSchedulingPolicy {
         self.scheduling
     }

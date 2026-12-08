@@ -13,8 +13,11 @@ use crate::sdk::rpc::{ErrorObject, JsonRpcVersion, Request, Response, ResponsePa
 /// Failure to admit an authenticated HTTP plugin callback.
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PluginCallbackRpcError {
+    /// Bearer token was missing, revoked, belonged to another plugin/scope, or
+    /// referenced a retired host generation.
     #[error("invalid or missing plugin callback bearer token")]
     InvalidCallbackToken,
+    /// JSON-RPC callback parameters omitted the required `context` object.
     #[error("plugin callback request is missing callback context")]
     MissingCallbackContext,
 }
@@ -126,6 +129,9 @@ impl HostHandle {
         })
     }
 
+    /// Issues or retrieves the bearer token authenticating HTTP callbacks from
+    /// `plugin_id` to this `HostHandle`, returning `None` if HTTP callbacks are
+    /// unconfigured or the plugin has no active effect scope.
     pub async fn callback_token(self: &Arc<Self>, plugin_id: &str) -> Option<String> {
         self.callback_base_url.as_ref()?;
         let plugin: PluginKey = plugin_id.parse().ok()?;
@@ -153,6 +159,8 @@ impl HostHandle {
         Some(token)
     }
 
+    /// Returns `true` if `token` is currently valid for `plugin_id` and its
+    /// owning effect scope is still accepting callbacks.
     pub async fn validate_callback_token(&self, plugin_id: &str, token: Option<&str>) -> bool {
         let Some(token) = token else {
             return false;
@@ -184,6 +192,8 @@ impl HostHandle {
             .await
     }
 
+    /// Returns a lightweight `PluginCallbackDispatcher` handle sharing this
+    /// host lineage's callback route table.
     pub fn callback_dispatcher(&self) -> PluginCallbackDispatcher {
         PluginCallbackDispatcher {
             routes: self.callback_routes.clone(),

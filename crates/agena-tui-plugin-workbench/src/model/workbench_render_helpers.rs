@@ -41,6 +41,7 @@ fn render_selectable_plugin_text(
     );
 }
 
+/// Renders the plugin workbench list page (filters, search bar, and plugin table).
 pub fn render_plugin_list_page(frame: &mut Frame, area: Rect, dialog: &PluginWorkbenchOverlay) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -211,6 +212,7 @@ pub fn render_plugin_list_page(frame: &mut Frame, area: Rect, dialog: &PluginWor
     );
 }
 
+/// Renders the selected plugin's detail page and active tab content.
 pub fn render_plugin_detail_page(frame: &mut Frame, area: Rect, dialog: &PluginWorkbenchOverlay) {
     let Some(plugin) = dialog.selected_plugin() else {
         render_plugin_panel(
@@ -417,6 +419,7 @@ pub(crate) fn render_plugin_compact_config_page(
     );
 }
 
+/// Renders modal editor, picker, and drilldown overlays over the plugin workbench.
 pub fn render_plugin_workbench_editor_overlay(
     frame: &mut Frame,
     area: Rect,

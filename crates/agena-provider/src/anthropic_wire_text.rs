@@ -45,6 +45,7 @@ pub struct AnthropicTextBlock {
 }
 
 impl AnthropicTextBlock {
+    /// Creates a plain-text Anthropic content block.
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             kind: "text".to_owned(),
@@ -53,6 +54,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates an image Anthropic content block from `source`.
     pub fn image(source: AnthropicBinarySource) -> Self {
         Self {
             kind: "image".to_owned(),
@@ -61,6 +63,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a document Anthropic content block from `source`.
     pub fn document(source: AnthropicBinarySource) -> Self {
         Self {
             kind: "document".to_owned(),
@@ -69,6 +72,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a `tool_use` Anthropic content block with a serialized JSON input payload.
     pub fn tool_use(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -83,6 +87,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a `tool_result` Anthropic content block referencing `tool_use_id`.
     pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             kind: "tool_result".to_owned(),
@@ -92,6 +97,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a `server_tool_use` Anthropic content block with structured JSON `input`.
     pub fn server_tool_use(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
         Self {
             kind: "server_tool_use".to_owned(),
@@ -102,6 +108,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a `web_search_tool_result` Anthropic content block referencing `tool_use_id`.
     pub fn web_search_tool_result(tool_use_id: impl Into<String>, content: Value) -> Self {
         Self {
             kind: "web_search_tool_result".to_owned(),
@@ -111,6 +118,7 @@ impl AnthropicTextBlock {
         }
     }
 
+    /// Creates a `compaction` Anthropic content block with optional summary text.
     pub fn compaction(content: Option<String>) -> Self {
         Self {
             kind: "compaction".to_owned(),
@@ -130,6 +138,7 @@ pub struct AnthropicBinarySource {
 }
 
 impl AnthropicBinarySource {
+    /// Creates a base64-encoded Anthropic binary source with the given `media_type` and `data`.
     pub fn base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
         Self {
             kind: "base64".to_owned(),

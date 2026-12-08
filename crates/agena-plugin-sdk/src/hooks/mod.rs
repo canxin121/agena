@@ -1,17 +1,50 @@
-//! Strongly-typed hook input / output structures. Plugin authors write against
-//! these; the host serializes them as JSON-RPC params.
+//! Strongly-typed hook input, patch, and invocation structures.
+//!
+//! Plugin authors write against these types when implementing [`crate::Plugin`]
+//! methods or `#[hook(...)]` handlers; the host serializes them as JSON-RPC
+//! parameters and results across every transport.
+//!
+//! ## Submodules
+//!
+//! - [`tool`] — `tool.before`, `tool.after`, `tool.render`, `tool.failure`,
+//!   `tool.definition`, `tool.invoke`, and streaming tool frames.
+//! - [`chat`] — `chat.message`, `chat.messages`, `chat.params`, `chat.headers`,
+//!   and `chat.system` (including ACP system-prompt append).
+//! - [`agent`] — `agent.stop` (including ACP follow-up turns) and `agent.cancel`.
+//! - [`lifecycle`] — model request, compaction, subagent, and permission-request
+//!   interception hooks (including ACP compaction/subagent/permission guards).
+//! - [`session`] — `run.pre`, `run.post`, `session.start`, and `session.end`.
+//! - [`command`] — plugin command invocation context/results and `shell.before`/`shell.after`.
+//! - [`shell`] — `shell.env` environment variable overrides.
+//! - [`prompt`] — `prompt.submit` inspection and rewrite hooks.
+//! - [`provider`] — `provider.list` provider catalog augmentation.
+//! - [`config`] — `config.resolved` configuration merge hooks.
+//! - [`notification`] — `notification` broadcasts and attention lifecycle types.
+//! - [`event`] — runtime event envelopes and wire-safe [`EventFilter`].
 
+/// Agent lifecycle and execution hook payloads.
 pub mod agent;
+/// Chat message and conversation hook payloads.
 pub mod chat;
+/// Slash command execution hook payloads.
 pub mod command;
+/// Configuration change hook payloads.
 pub mod config;
+/// Generic event bus hook payloads.
 pub mod event;
+/// Plugin and runtime lifecycle hook payloads.
 pub mod lifecycle;
+/// User notification hook payloads.
 pub mod notification;
+/// Prompt construction and mutation hook payloads.
 pub mod prompt;
+/// Model provider request and response hook payloads.
 pub mod provider;
+/// Session lifecycle and state hook payloads.
 pub mod session;
+/// Shell command execution hook payloads.
 pub mod shell;
+/// Tool invocation and result hook payloads.
 pub mod tool;
 
 pub use agent::*;
@@ -29,6 +62,7 @@ pub use tool::*;
 
 /// Conversion into a hook output type.
 pub trait IntoHookOutput<T> {
+    /// Convert `self` into the expected hook return type `T`.
     fn into_hook_output(self) -> crate::Result<T>;
 }
 

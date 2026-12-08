@@ -104,6 +104,7 @@ pub struct DashboardLeadPanelSpec<'a> {
 }
 
 impl<'a> DashboardLeadPanelSpec<'a> {
+    /// Creates a `DashboardLeadPanelSpec` with fixed width, minimum right width, and panel state.
     pub fn new(width: u16, min_right_width: u16, panel: DashboardListPanelState<'a>) -> Self {
         Self {
             width,
@@ -122,6 +123,7 @@ pub struct DashboardSplitPanelsSpec<'a> {
 }
 
 impl<'a> DashboardSplitPanelsSpec<'a> {
+    /// Creates a `DashboardSplitPanelsSpec` for side-by-side or stacked left/right panels.
     pub fn new(
         left_min_width: u16,
         right_min_width: u16,
@@ -145,6 +147,7 @@ pub struct DashboardTextSection<'a> {
 }
 
 impl<'a> DashboardTextSection<'a> {
+    /// Creates a `DashboardTextSection` with an optional title and text body.
     pub fn new(
         title: Option<Cow<'a, str>>,
         body: Text<'a>,
@@ -169,6 +172,7 @@ pub struct DashboardWorkbenchSpec<'a> {
 }
 
 impl<'a> DashboardWorkbenchSpec<'a> {
+    /// Creates a `DashboardWorkbenchSpec` configuring the full dashboard layout.
     pub fn new(
         title: Cow<'a, str>,
         footer: Cow<'a, str>,
@@ -188,6 +192,7 @@ impl<'a> DashboardWorkbenchSpec<'a> {
     }
 }
 
+/// `ListPanelState` specialized with `DashboardListPanelHeight` sizing.
 pub type DashboardListPanelState<'a> = ListPanelState<'a, DashboardListPanelHeight>;
 
 /// Spec of the dashboard detail overlay.
@@ -197,6 +202,7 @@ pub struct DashboardDetailOverlaySpec<'a> {
 }
 
 impl<'a> DashboardDetailOverlaySpec<'a> {
+    /// Creates a `DashboardDetailOverlaySpec` pairing dialog chrome with detail lines.
     pub fn new(dialog: DetailTextDialogSpec<'a>, lines: Vec<DetailTextLine<'a>>) -> Self {
         Self { dialog, lines }
     }
@@ -209,6 +215,7 @@ pub struct DashboardWorkbenchOverlaySpec<'a> {
 }
 
 impl<'a> DashboardWorkbenchOverlaySpec<'a> {
+    /// Creates a `DashboardWorkbenchOverlaySpec` holding optional detail and editor overlays.
     pub fn new(
         detail: Option<DashboardDetailOverlaySpec<'a>>,
         editor: Option<WorkbenchOverlayDialogSpec<'a>>,
@@ -216,6 +223,7 @@ impl<'a> DashboardWorkbenchOverlaySpec<'a> {
         Self { detail, editor }
     }
 
+    /// Builds a `DashboardWorkbenchOverlaySpec` from an optional detail overlay and editor overlay source.
     pub fn from_sources<TSource>(
         detail: Option<DashboardDetailOverlaySpec<'a>>,
         editor_source: Option<&'a TSource>,
@@ -230,6 +238,7 @@ impl<'a> DashboardWorkbenchOverlaySpec<'a> {
     }
 }
 
+/// Renders a multi-pane dashboard workbench inside `area`.
 pub fn render_dashboard_workbench(
     frame: &mut Frame,
     area: Rect,
@@ -381,6 +390,7 @@ fn render_dashboard_list_panel(frame: &mut Frame, area: Rect, state: &DashboardL
     render_list_panel_state(frame, area, state);
 }
 
+/// Renders a dashboard workbench together with any active modal overlay dialog.
 pub fn render_dashboard_workbench_dialog(
     frame: &mut Frame,
     area: Rect,

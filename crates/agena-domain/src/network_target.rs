@@ -9,12 +9,15 @@ pub struct NetworkTarget {
     port: Option<u16>,
 }
 impl NetworkTarget {
+    /// Returns the trimmed original target string before normalization.
     pub fn original(&self) -> &str {
         &self.original
     }
+    /// Returns the normalized lowercase hostname or IP address.
     pub fn host(&self) -> &str {
         &self.host
     }
+    /// Returns the explicit or scheme-default port, if present.
     pub fn port(&self) -> Option<u16> {
         self.port
     }
@@ -58,10 +61,13 @@ impl fmt::Display for NetworkTarget {
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 /// Error parsing a network target string.
 pub enum NetworkTargetParseError {
+    /// Input string was empty or whitespace-only.
     #[error("network target must not be empty")]
     Empty,
+    /// Input string did not contain a recognizable host component.
     #[error("network target `{0}` is missing a host")]
     MissingHost(String),
+    /// Port component was not a valid `u16` or wildcard.
     #[error("network target `{target}` has invalid port `{port}")]
     InvalidPort { target: String, port: String },
 }

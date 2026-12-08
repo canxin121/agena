@@ -9,6 +9,7 @@ use tracing_subscriber::EnvFilter;
 use crate::DatabaseCompositionInputs;
 pub use agena_runtime_config::RuntimeTracingConfiguration;
 
+/// Builds a `tracing_subscriber::EnvFilter` from `RuntimeTracingConfiguration` (including database and adapter targets).
 pub fn runtime_env_filter(
     config: &RuntimeTracingConfiguration,
 ) -> Result<EnvFilter, tracing_subscriber::filter::ParseError> {

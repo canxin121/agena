@@ -7,16 +7,28 @@
 //! Runtime primitives, concrete adapters, and application composition for
 //! Agena — the shared engine behind the CLI, TUI, and API server.
 //!
-//! This crate composes the contracts from [`agena_runtime_contracts`], the
-//! session machinery from [`agena_runtime_session`], and the provider
-//! adapters from [`agena_runtime_provider`] into one application runtime.
+//! This crate is the top-level runtime assembly layer. It composes layered
+//! configuration (`agena-runtime-config`), built-in tools
+//! (`agena-runtime-tools`), session orchestration (`agena-runtime-session`),
+//! provider adapters (`agena-runtime-provider`), bundled/external plugins,
+//! MCP/LSP bridges, SQLite persistence, and the model catalog into one
+//! reloadable application runtime.
 //!
-//! ## Entry points
+//! ## Runtime assembly & entry points
 //!
+//! - [`bootstrap_application_services`] — preflights and assembles the full
+//!   runtime (database, snapshot store, plugin host, provider/model catalog,
+//!   MCP/LSP managers, scheduler, and `SessionManager`) into
+//!   [`RuntimeApplicationServices`].
 //! - [`build_app_runtime`] — construct the full runtime (store, event bus,
 //!   plugin host, provider catalog) and run an async application on it.
 //! - [`ensure_default_thread_stack`] — configure the default thread stack
 //!   size before launching the async runtime.
+//! - **Lifecycle & control services** — [`RuntimeControlService`],
+//!   [`RuntimeStatusService`], [`RuntimeProviderAuthService`],
+//!   [`RuntimeToolExecutionService`], [`ModelCatalogRuntimeService`], and
+//!   [`RuntimeLiveSignalService`] coordinate hot reload, background tasks,
+//!   live invalidation signals, and graceful drain.
 //!
 //! ## Public surfaces re-exported here
 //!
@@ -31,6 +43,53 @@
 //! Internal modules (composition, model catalog, background tasks, policy,
 //! reload, refresh) are private; the crate exposes the composed behavior
 //! through the application facade and the re-exported surfaces above.
+//!
+//! ## Architecture Position
+//!
+//! Top-level runtime assembly layer (see [agena_docs](../agena_docs/index.html)
+//! for the full workspace map).
+//!
+//! - **Upstream (consumed by):** [agena_application](../agena_application/index.html),
+//!   [agena_api_server](../agena_api_server/index.html),
+//!   [agena_cli](../agena_cli/index.html), and the `agena` binary entrypoint.
+//! - **Downstream (composes):** [agena_runtime_config](../agena_runtime_config/index.html),
+//!   [agena_runtime_session](../agena_runtime_session/index.html),
+//!   [agena_runtime_tools](../agena_runtime_tools/index.html),
+//!   [agena_runtime_provider](../agena_runtime_provider/index.html),
+//!   [agena_runtime_plugins](../agena_runtime_plugins/index.html),
+//!   [agena_bundled_plugins](../agena_bundled_plugins/index.html),
+//!   [agena_plugin_host](../agena_plugin_host/index.html),
+//!   [agena_storage](../agena_storage/index.html) /
+//!   [agena_storage_sqlite](../agena_storage_sqlite/index.html),
+//!   [agena_mcp_client](../agena_mcp_client/index.html),
+//!   [agena_lsp](../agena_lsp/index.html), and
+//!   [agena_scheduler](../agena_scheduler/index.html).
+//! - **Boundary:** Owns process-wide runtime bootstrap, hot reload, model
+//!   catalog composition, and lifecycle services; contains no HTTP/WS transport
+//!   framing or CLI/TUI presentation.
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use agena_runtime::{
+//!     RuntimeBootstrapRequest, bootstrap_application_services, build_app_runtime,
+//!     ensure_default_thread_stack,
+//! };
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     ensure_default_thread_stack();
+//!     let workspace_root = std::env::current_dir()?;
+//!     let rt = build_app_runtime()?;
+//!     rt.block_on(async move {
+//!         let request = RuntimeBootstrapRequest {
+//!             workspace_root: Some(workspace_root),
+//!             ..RuntimeBootstrapRequest::default()
+//!         };
+//!         let _bootstrapped = bootstrap_application_services(request).await?;
+//!         Ok::<(), Box<dyn std::error::Error>>(())
+//!     })
+//! }
+//! ```
 
 extern crate self as agena_runtime;
 
@@ -40,6 +99,7 @@ pub use agena_runtime_contracts::{part, provider_state};
 pub use agena_runtime_session::AppError;
 mod model_catalog;
 pub use agena_runtime_contracts::permission;
+/// Re-exported bundled and runtime plugin surfaces (provided tools, sources, inline UI, and storage).
 pub mod plugins {
     pub use agena_bundled_plugins::plugins::{provided, sources};
     pub use agena_runtime_plugins::plugins::inline_ui;
@@ -48,6 +108,7 @@ pub mod plugins {
 pub use agena_runtime_provider::provider;
 mod runtime;
 pub use agena_runtime_session as session;
+/// Re-exported built-in tool contracts, executors, and registries from `agena-runtime-tools`.
 pub mod tool {
     pub use agena_runtime_tools::tool::*;
 }
@@ -357,6 +418,7 @@ pub type TracingFilterReloadHandle =
 /// tokio worker.
 #[cfg(debug_assertions)]
 pub const APP_RUNTIME_THREAD_STACK_SIZE: usize = 8 * 1024 * 1024;
+/// Production worker-thread stack size (2 MiB) used in release builds.
 #[cfg(not(debug_assertions))]
 pub const APP_RUNTIME_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
 

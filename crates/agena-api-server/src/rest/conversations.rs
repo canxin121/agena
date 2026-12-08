@@ -3,6 +3,7 @@ use super::{
 };
 use agena_api::resource::BtwRequest;
 
+/// HTTP handler submitting a lightweight side ("by-the-way") question and streaming answers via SSE.
 pub async fn ask_btw(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,

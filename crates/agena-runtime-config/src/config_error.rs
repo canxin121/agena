@@ -58,11 +58,13 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
+    /// Constructs a `ConfigError::Validation` from an error's formatted source chain.
     pub fn validation_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Validation(agena_failure::diagnostic::format_error_chain(error))
     }
 }
 
+/// Parses a numeric string for configuration `key`, returning `ConfigError::InvalidNumber` on failure.
 pub fn parse_numeric<T>(value: &str, key: &str) -> Result<T, ConfigError>
 where
     T: std::str::FromStr,

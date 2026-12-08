@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// Canonical plugin ID for the bundled model-catalog plugin (`agena.provider`).
 pub const PROVIDER_PLUGIN_ID: &str = "agena.provider";
 
+/// Built-in plugin exposing unified model discovery across all enabled
+/// adapters of the active provider.
 pub struct ProviderPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -75,6 +78,7 @@ fn default_limit() -> usize {
     )
 )]
 impl ProviderPlugin {
+    /// Creates a new `ProviderPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

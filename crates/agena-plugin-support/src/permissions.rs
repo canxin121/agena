@@ -10,10 +10,15 @@ use agena_plugin_sdk::{
     host_api::{HostClient, PathPermissionQuery},
 };
 
+/// Lazily initialized handle to the plugin's `HostClient` used to enforce
+/// filesystem path permissions from both async handlers and blocking workers.
 #[derive(Default)]
 pub struct PluginPermissions(OnceLock<Arc<dyn HostClient>>);
 
 impl PluginPermissions {
+    /// Creates a `PathFilter` that checks `PathKind::Read` permission via the
+    /// initialized host client. When `interactive` is `true`, the host may
+    /// prompt the user for approval; otherwise ungranted paths are denied.
     pub fn read_filter(
         &self,
         interactive: bool,
@@ -25,6 +30,8 @@ impl PluginPermissions {
             interactive,
         )
     }
+
+    /// Binds this handle to `host`. Fails if called more than once.
     pub fn initialize(&self, host: Arc<dyn HostClient>) -> Result<()> {
         self.0
             .set(host)
@@ -45,6 +52,10 @@ impl PluginPermissions {
         )
     }
 
+    /// Authorizes access of `kind` to `path` via the initialized host client.
+    ///
+    /// Returns `PluginErrorKind::HostUnavailable` if `initialize` has not been
+    /// called yet.
     pub async fn path(&self, kind: PathKind, path: &str) -> Result<()> {
         let host = self.0.get().ok_or_else(|| {
             PluginError::from_kind(
@@ -99,6 +110,7 @@ fn path_filter(
     }))
 }
 
+/// Requests host permission of `kind` for `path` using `host`.
 pub async fn require_path(host: &dyn HostClient, kind: PathKind, path: &str) -> Result<()> {
     host.require_path_permission(PathPermissionQuery {
         kind,

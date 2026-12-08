@@ -18,6 +18,7 @@ static_loader! {
 
 const FALLBACK_LOCALE: LanguageIdentifier = langid!("en-US");
 
+/// Map of named Fluent template arguments passed to localized string lookups.
 pub type FluentArgs = HashMap<Cow<'static, str>, FluentValue<'static>>;
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,7 @@ pub struct I18n {
 }
 
 impl I18n {
+    /// Resolves the active `I18n` locale from CLI, config, system locale, or fallback.
     pub fn resolve(cli_locale: Option<&str>, config_locale: Option<&str>) -> Self {
         let locale = cli_locale
             .and_then(parse_supported_locale)
@@ -37,12 +39,14 @@ impl I18n {
         Self { locale }
     }
 
+    /// Creates an `I18n` instance pinned to the default English fallback locale.
     pub fn english() -> Self {
         Self {
             locale: FALLBACK_LOCALE.clone(),
         }
     }
 
+    /// Looks up the localized string for `key` in the active locale.
     pub fn text(&self, key: &str) -> String {
         LOCALES.lookup(&self.locale, key)
     }
@@ -56,6 +60,7 @@ impl I18n {
         LOCALES.try_lookup(&self.locale, key)
     }
 
+    /// Looks up the localized string for `key` formatted with Fluent `args`.
     pub fn text_args(&self, key: &str, args: &FluentArgs) -> String {
         LOCALES.lookup_with_args(&self.locale, key, args)
     }
@@ -67,6 +72,7 @@ impl I18n {
             .ok()
     }
 
+    /// Returns the BCP 47 language tag string of the active locale.
     pub fn locale_tag(&self) -> String {
         self.locale.to_string()
     }

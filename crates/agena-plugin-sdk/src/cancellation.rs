@@ -52,12 +52,20 @@ struct Requests {
     early: VecDeque<(RequestId, Instant)>,
 }
 
+/// Thread-safe registry tracking active in-flight plugin requests and bounded
+/// tombstones for out-of-order early cancellations.
 #[derive(Clone, Default)]
 pub struct RequestRegistry {
     requests: Arc<Mutex<Requests>>,
 }
 
 impl RequestRegistry {
+    /// Register a new in-flight request by `id`, returning a [`RequestScope`]
+    /// that removes the entry and cancels child work on drop.
+    ///
+    /// Returns [`PluginErrorKind::InvalidParams`] if `id` is already active.
+    /// If an early cancellation tombstone exists for `id`, the returned scope's
+    /// token is pre-cancelled.
     pub fn begin(&self, id: RequestId) -> Result<RequestScope> {
         let mut requests = self
             .requests
@@ -127,10 +135,12 @@ pub struct RequestScope {
 }
 
 impl RequestScope {
+    /// Clone the [`CancellationToken`] associated with this request.
     pub fn token(&self) -> CancellationToken {
         self.token.as_ref().clone()
     }
 
+    /// Execute `future` under this request's cancellation scope.
     pub async fn run<T>(&self, future: impl Future<Output = Result<T>>) -> Result<T> {
         run_with_cancellation(self.token(), future).await
     }

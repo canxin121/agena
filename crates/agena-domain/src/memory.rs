@@ -6,18 +6,25 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Semantic category of a persisted Markdown memory note.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
+    /// Objective fact about the project, user, or environment.
     #[default]
     Fact,
+    /// User or team preference.
     Preference,
+    /// Record of a past event or debugging episode.
     Episode,
+    /// Reusable workflow or step-by-step procedure.
     Procedure,
+    /// Ongoing or follow-up task note.
     Task,
 }
 
 impl MemoryKind {
+    /// Returns the canonical snake_case memory kind string.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fact => "fact",
@@ -33,9 +40,12 @@ impl MemoryKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryScope {
+    /// Visible to sessions within the owning workspace.
     #[default]
     Workspace,
+    /// Visible across workspaces within the instance.
     Global,
+    /// Scoped strictly to a single session and instance.
     Session {
         session_id: i64,
         instance_id: String,
@@ -43,6 +53,7 @@ pub enum MemoryScope {
 }
 
 impl MemoryScope {
+    /// Returns `true` if a memory with this scope applies to `(session_id, instance_id)`.
     pub fn includes_context(&self, session_id: Option<i64>, instance_id: Option<&str>) -> bool {
         match self {
             Self::Workspace | Self::Global => true,
@@ -54,12 +65,16 @@ impl MemoryScope {
     }
 }
 
+/// Lifecycle status of a memory note.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryStatus {
+    /// Current and eligible for retrieval.
     #[default]
     Active,
+    /// Archived and excluded from active recall.
     Archived,
+    /// Replaced by a newer memory record.
     Superseded,
 }
 
@@ -67,9 +82,12 @@ pub enum MemoryStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryOrigin {
+    /// Edited or authored externally outside Agena.
     #[default]
     External,
+    /// Explicitly written via a user or tool memory command.
     Explicit,
+    /// Automatically derived from session history by the runtime.
     Derived,
 }
 
@@ -89,6 +107,7 @@ pub struct MemorySource {
     pub task_id: Option<String>,
 }
 
+/// Host-owned frontmatter metadata tracked for a Markdown memory note.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryMetadata {
@@ -138,6 +157,7 @@ impl Default for MemoryMetadata {
     }
 }
 
+/// Content hash identifying a specific memory document revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryRevision {

@@ -4,6 +4,7 @@
 use super::*;
 
 impl SessionManager {
+    /// Submits an external integration instruction into a session and starts execution.
     pub fn submit_integration_instruction<'a>(
         &'a self,
         target: i64,
@@ -108,6 +109,7 @@ impl SessionManager {
         Ok(execution)
     }
 
+    /// Collects the completed execution result formatted for an external integration caller.
     pub fn integration_execution_result(
         &self,
         id: i64,

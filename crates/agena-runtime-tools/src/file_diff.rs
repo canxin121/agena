@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub(crate) const MAX_DIFF_BYTES: usize = 128 * 1024;
 
+/// Unified diff preview and line-change counts computed for a file mutation.
 #[derive(Debug, Serialize)]
 pub struct FileDiffPreview {
     pub diff: String,

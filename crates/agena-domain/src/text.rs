@@ -331,6 +331,7 @@ pub struct Utf8StreamDecoder {
 }
 
 impl Utf8StreamDecoder {
+    /// Creates a new empty streaming UTF-8 decoder.
     pub fn new() -> Self {
         Self::default()
     }
@@ -423,6 +424,7 @@ pub struct RecordBudget {
 }
 
 impl RecordBudget {
+    /// Creates a new batch budget bounded by `max_items` and `max_bytes`.
     pub fn new(max_items: usize, max_bytes: usize, first_item_policy: FirstItemPolicy) -> Self {
         Self {
             remaining_items: max_items,

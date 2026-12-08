@@ -9,6 +9,7 @@ use agena_domain::{
 };
 
 impl SessionManager {
+    /// Resolves and validates the agent profile and initial settings before creating a session.
     pub fn prepare_session_profile(
         &self,
         workspace_id: Option<i64>,
@@ -143,6 +144,7 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Creates a new persisted session from `request` and returns its `SessionSummary`.
     pub fn create_session(
         &self,
         request: SessionCreateRequest,
@@ -265,6 +267,7 @@ impl SessionManager {
         }
         self.get_session(metadata.id.get()).await
     }
+    /// Updates the human-readable title of an existing session.
     pub fn rename_session(
         &self,
         id: i64,
@@ -311,6 +314,7 @@ impl SessionManager {
         self.ensure_model_fits_session(id, &options.model).await?;
         self.persist_submission_selection(id, options).await
     }
+    /// Clears the explicit model/provider selection override on a session so it inherits defaults.
     pub fn clear_session_selection(
         &self,
         id: i64,
@@ -361,6 +365,7 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Updates a session's provider/adapter/model/variant `ExecutionSelection` override.
     pub fn update_session_selection(
         &self,
         id: i64,
@@ -537,6 +542,7 @@ impl SessionManager {
         }
         Ok(())
     }
+    /// Sets a raw model override string on an existing session.
     pub fn set_session_model_override(
         &self,
         id: i64,
@@ -562,6 +568,7 @@ impl SessionManager {
             .map_err(kernel_error)?;
         self.get_session(id).await
     }
+    /// Replaces the inline `PermissionConfig` override attached to a session.
     pub fn set_session_permission(
         &self,
         id: i64,
@@ -579,6 +586,7 @@ impl SessionManager {
             .await
     }
 
+    /// Assigns or clears a named access-control permission profile on a session.
     pub fn set_session_permission_profile(
         &self,
         id: i64,
@@ -655,6 +663,7 @@ impl SessionManager {
         }
         Ok(())
     }
+    /// Forks an existing session at an optional message boundary into a new child session.
     pub fn fork_session(
         &self,
         request: crate::SessionForkRequest,
@@ -712,6 +721,7 @@ impl SessionManager {
         }
         self.get_session(fork.id.get()).await
     }
+    /// Rewinds a session's conversation and/or workspace checkpoint state to an earlier turn.
     pub fn rewind_session(
         &self,
         request: crate::SessionRewindRequest,
@@ -821,6 +831,7 @@ impl SessionManager {
             state.executor.release_session_mcp(id).await;
         }
     }
+    /// Permanently deletes a session and cancels any active run associated with it.
     pub fn delete_session(
         &self,
         id: i64,
@@ -842,6 +853,7 @@ impl SessionManager {
         self.stop_session_lsp(id).await;
         Ok(())
     }
+    /// Withdraws a queued or pending user message before it is consumed by a model turn.
     pub fn withdraw_user_message(
         &self,
         id: i64,
@@ -885,6 +897,7 @@ impl SessionManager {
         }
         Ok(())
     }
+    /// Returns the active `SessionExecutionAttempt` for a session, if a run is in flight.
     pub fn active_execution(
         &self,
         id: i64,
@@ -901,6 +914,7 @@ impl SessionManager {
             .active_execution
             .clone()
     }
+    /// Returns `true` if session `id` currently has an active in-flight execution.
     pub fn is_run_active(&self, id: i64) -> futures_util::future::BoxFuture<'_, bool> {
         Box::pin(self.is_run_active_boxed(id))
     }
@@ -908,6 +922,7 @@ impl SessionManager {
     async fn is_run_active_boxed(&self, id: i64) -> bool {
         self.active_execution(id).await.is_some()
     }
+    /// Cancels the currently active execution for a session and reports the cancellation outcome.
     pub fn cancel_active_execution_with_outcome(
         &self,
         id: i64,
@@ -922,6 +937,7 @@ impl SessionManager {
         self.cancel_session_tree(id, false).await
     }
 
+    /// Pauses or resumes draining of queued follow-up user messages for a session.
     pub fn set_message_queue_paused(
         &self,
         id: i64,
@@ -1102,6 +1118,7 @@ impl SessionManager {
         .into())
     }
 
+    /// Cancels a specific execution attempt by session and execution ID and returns its outcome.
     pub fn cancel_execution_with_outcome(
         &self,
         id: i64,
@@ -1264,6 +1281,7 @@ impl SessionManager {
         Ok(CancellationResult::CancellationRequested.into())
     }
 
+    /// Delivers mid-run steering input to an active native or external-agent session execution.
     pub fn steer_input(
         &self,
         id: i64,
@@ -1297,6 +1315,7 @@ impl SessionManager {
             .await?;
         Ok(())
     }
+    /// Submits a user's `PermissionReply` for a suspended permission prompt and resumes execution.
     pub fn reply_permission(
         &self,
         request: crate::SessionPermissionReplyRequest,
@@ -1492,6 +1511,7 @@ impl SessionManager {
         // whether this reply succeeded.
         Ok(())
     }
+    /// Submits a user's answers for a suspended `ask_user` prompt and resumes execution.
     pub fn reply_user_input(
         &self,
         request: crate::SessionExecutionReplyRequest<agena_domain::UserInputReply>,
@@ -1548,6 +1568,7 @@ impl SessionManager {
             .map_err(|error| interaction_error(error, "user input", interaction))?;
         Ok(())
     }
+    /// Marks a pending interactive permission or user-input request as presented to a client UI.
     pub fn mark_interactive_request_presented(
         &self,
         id: i64,

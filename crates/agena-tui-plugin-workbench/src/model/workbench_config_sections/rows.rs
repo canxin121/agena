@@ -12,6 +12,7 @@ use super::super::{
     title_for_config_path, title_for_schema_or_key,
 };
 
+/// Constructs a `ConfigPath` from a fixed array of object key segments.
 pub fn config_path<const N: usize>(segments: [&str; N]) -> ConfigPath {
     segments
         .into_iter()

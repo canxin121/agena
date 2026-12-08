@@ -25,13 +25,20 @@ const REFRESH_WINDOW_MS: i64 = 60_000;
 pub(crate) const MAX_CREDENTIAL_ATTEMPTS: usize = 3;
 static AUTH_OPERATIONS: Semaphore = Semaphore::const_new(32);
 
+/// Resolved request-time authentication material produced by a `ProviderAuthMethod`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedAuthMaterial {
+    /// HTTP headers to attach to outgoing provider requests.
     pub headers: BTreeMap<String, String>,
+    /// Query parameters to append to outgoing provider requests.
     pub query_params: BTreeMap<String, String>,
+    /// Validated endpoint base URL override returned by the auth method, if any.
     pub endpoint_override: Option<String>,
+    /// Optional expiration timestamp in Unix milliseconds.
     pub expires_at_ms: Option<i64>,
+    /// Stable non-secret fingerprint of the authenticated principal.
     pub principal_fingerprint: String,
+    /// Vault credential version from which this material was resolved, if backed by a stored credential.
     pub credential_version: Option<u64>,
 }
 
@@ -177,6 +184,7 @@ impl fmt::Debug for ManagedCredential {
 }
 
 impl ManagedCredential {
+    /// Creates a `ManagedCredential` bound to active credentials in `vault`.
     pub fn new(
         method: Arc<dyn ProviderAuthMethod>,
         vault: Arc<CredentialVault>,
@@ -221,22 +229,27 @@ impl ManagedCredential {
         }
     }
 
+    /// Returns the authentication method identifier.
     pub fn method_id(&self) -> &AuthMethodId {
         &self.descriptor().id
     }
 
+    /// Returns the authentication method descriptor.
     pub fn descriptor(&self) -> &AuthMethodDescriptor {
         self.inner.method.descriptor()
     }
 
+    /// Returns the vault credential identifier, if this method uses a stored credential.
     pub fn credential_id(&self) -> Option<&CredentialId> {
         self.inner.credential_id.as_ref()
     }
 
+    /// Returns `true` if the authentication method supports per-request signing.
     pub fn supports_request_signing(&self) -> bool {
         self.descriptor().supports_request_signing
     }
 
+    /// Resolves authentication material, using the in-memory cache unless `force_refresh` or near expiry.
     pub async fn resolve_auth(
         &self,
         force_refresh: bool,
@@ -437,6 +450,7 @@ impl ManagedCredential {
         Err(credential_contention())
     }
 
+    /// Signs an outgoing HTTP request using the authentication method's request-signing capability.
     pub async fn sign_request(
         &self,
         method: &str,
@@ -582,6 +596,7 @@ impl ManagedCredential {
         Err(credential_contention())
     }
 
+    /// Discovers models through the authentication method's model-discovery RPC.
     pub async fn discover_models(
         &self,
         protocol: &str,
@@ -613,6 +628,7 @@ impl ManagedCredential {
         Ok(response.models)
     }
 
+    /// Returns a non-secret prompt-cache scope derived from the method ID and principal fingerprint.
     pub fn prompt_cache_scope(&self) -> String {
         let cached = self
             .cache()
@@ -634,6 +650,7 @@ impl ManagedCredential {
         )
     }
 
+    /// Clears cached resolved auth material and principal metadata, forcing the next request to re-resolve.
     pub fn invalidate_cache(&self) {
         let mut cache = self.cache();
         cache.resolved = None;
@@ -749,10 +766,12 @@ fn auth_task_error(error: tokio::task::JoinError) -> ProviderError {
     ProviderError::Internal(format!("provider auth task {reason}"))
 }
 
+/// Parses a raw JSON SAP AI Core service key document.
 pub fn parse_sap_ai_core_service_key(raw: &str) -> Result<SapAiCoreServiceKey, serde_json::Error> {
     serde_json::from_str(raw)
 }
 
+/// Returns `true` if an HTTP status code (`401 Unauthorized`) should trigger a credential refresh retry.
 pub fn should_retry_credential(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::UNAUTHORIZED
 }

@@ -52,10 +52,12 @@ impl Default for ModelCapabilities {
 }
 
 impl ModelCapabilities {
+    /// Return `true` when all capability fields match the unpopulated default placeholder.
     pub fn is_default_placeholder(&self) -> bool {
         self == &Self::default()
     }
 
+    /// Construct capabilities for a plain text-only model without tool calling or streaming.
     pub fn text_only() -> Self {
         Self {
             tool_calling: CapabilitySupport::Unsupported,
@@ -64,6 +66,7 @@ impl ModelCapabilities {
         }
     }
 
+    /// Look up support level for a specific [`ModelInputModality`].
     pub fn support_for_input_modality(&self, modality: ModelInputModality) -> CapabilitySupport {
         match modality {
             ModelInputModality::Text => self.text_input,
@@ -75,6 +78,7 @@ impl ModelCapabilities {
         }
     }
 
+    /// Fill any `Unknown` capability fields in `self` from `fallback`.
     pub fn merged_with_fallbacks_from(self, fallback: &Self) -> Self {
         Self {
             text_input: capability_with_fallback(self.text_input, fallback.text_input),

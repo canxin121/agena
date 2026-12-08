@@ -46,6 +46,7 @@ pub struct ApprovalModelSelection {
 }
 
 impl ApprovalModelSelection {
+    /// Build an approval model selection from a [`crate::ModelRef`] with no mode overrides.
     pub fn from_model_ref(model: &crate::ModelRef) -> Self {
         Self {
             provider: model.provider_id.to_string(),
@@ -58,6 +59,7 @@ impl ApprovalModelSelection {
         }
     }
 
+    /// Convert this selection into a validated [`crate::ModelRef`].
     pub fn model_ref(&self) -> Result<crate::ModelRef, crate::IdentifierError> {
         match self.adapter.as_deref() {
             Some(adapter_id) => crate::ModelRef::try_new_with_adapter(
@@ -69,12 +71,14 @@ impl ApprovalModelSelection {
         }
     }
 
+    /// Return `true` when either `provider` or `model` is blank.
     pub fn is_empty(&self) -> bool {
         self.provider.trim().is_empty() || self.model.trim().is_empty()
     }
 }
 
 impl ModelSelectionConfig {
+    /// Return `true` when no provider, adapter, model, or mode overrides are specified.
     pub fn is_empty(&self) -> bool {
         self.provider.is_none()
             && self.adapter.is_none()

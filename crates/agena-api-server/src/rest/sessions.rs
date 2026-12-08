@@ -1,17 +1,20 @@
 use agena_application::dto::SessionPermissionUpdateRequest;
 
 #[derive(Debug, Clone, Deserialize, Default)]
+/// Query parameters for listing additional working directories on a session.
 pub struct WorkingDirectoriesQuery {
     #[serde(default)]
     pub detailed: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+/// Query parameters identifying a working directory path to remove from a session.
 pub struct RemoveWorkingDirectoryQuery {
     #[serde(default)]
     pub path: Option<std::path::PathBuf>,
 }
 
+/// HTTP handler listing additional working directories registered for a session.
 pub async fn list_working_directories(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -30,6 +33,7 @@ pub async fn list_working_directories(
     }
 }
 
+/// HTTP handler registering an additional working directory for a session.
 pub async fn register_working_directory(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -43,6 +47,7 @@ pub async fn register_working_directory(
     ))
 }
 
+/// HTTP handler removing a registered working directory from a session.
 pub async fn remove_working_directory(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -64,6 +69,7 @@ pub async fn remove_working_directory(
     ))
 }
 
+/// HTTP handler listing persisted checkpoints recorded for a session.
 pub async fn list_session_checkpoints(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -73,6 +79,7 @@ pub async fn list_session_checkpoints(
     ))
 }
 
+/// HTTP handler returning the active agent-team state for a session.
 pub async fn get_session_team(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -80,6 +87,7 @@ pub async fn get_session_team(
     Ok(Json(state.service().session_team(session_id).await?))
 }
 
+/// HTTP handler shutting down the active agent team in a session.
 pub async fn shutdown_session_team(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -94,6 +102,7 @@ pub async fn shutdown_session_team(
     ))
 }
 
+/// HTTP handler computing the Git diff for a teammate's isolated worktree.
 pub async fn get_session_team_worktree_diff(
     State(state): State<AppState>,
     Path((session_id, target)): Path<(i64, String)>,
@@ -106,6 +115,7 @@ pub async fn get_session_team_worktree_diff(
     ))
 }
 
+/// HTTP handler integrating a teammate's isolated worktree into the main workspace.
 pub async fn integrate_session_team_worktree(
     State(state): State<AppState>,
     Path((session_id, target)): Path<(i64, String)>,
@@ -120,6 +130,7 @@ pub async fn integrate_session_team_worktree(
     ))
 }
 
+/// HTTP handler discarding a teammate's isolated worktree.
 pub async fn discard_session_team_worktree(
     State(state): State<AppState>,
     Path((session_id, target)): Path<(i64, String)>,
@@ -134,6 +145,7 @@ pub async fn discard_session_team_worktree(
     ))
 }
 
+/// HTTP handler computing the file diff between the workspace and a session checkpoint.
 pub async fn get_session_checkpoint_diff(
     State(state): State<AppState>,
     Path((session_id, entry_id)): Path<(i64, i64)>,
@@ -147,6 +159,7 @@ pub async fn get_session_checkpoint_diff(
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+/// Query parameters controlling session overview projection options.
 pub struct SessionOverviewQuery {
     #[serde(default)]
     pub workspace_id: Option<i64>,
@@ -158,6 +171,7 @@ const fn default_recent_limit() -> u64 {
     50
 }
 
+/// HTTP handler returning the high-level session overview.
 pub async fn session_overview(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SessionOverviewQuery>,
@@ -186,6 +200,7 @@ async fn assert_if_match_session_version(
     Ok(())
 }
 
+/// HTTP handler listing sessions matching the requested filter and pagination parameters.
 pub async fn list_sessions(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<SessionListQuery>,
@@ -261,6 +276,7 @@ pub async fn list_sessions(
     read.json(page).await
 }
 
+/// HTTP handler fetching a single session resource by id.
 pub async fn get_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -271,6 +287,7 @@ pub async fn get_session(
     .await
 }
 
+/// HTTP handler returning the full execution state snapshot for a session.
 pub async fn get_session_state(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -291,6 +308,7 @@ pub async fn get_session_state(
     .await
 }
 
+/// HTTP handler fetching status for a specific execution attempt.
 pub async fn get_execution_attempt(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id, attempt_generation)): Path<(i64, uuid::Uuid, i64)>,
@@ -305,6 +323,7 @@ pub async fn get_execution_attempt(
     ))
 }
 
+/// HTTP handler cancelling an active execution attempt.
 pub async fn cancel_execution_attempt(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id, attempt_generation)): Path<(i64, uuid::Uuid, i64)>,
@@ -317,6 +336,7 @@ pub async fn cancel_execution_attempt(
     ))
 }
 
+/// HTTP handler returning a preview of the assembled system/user prompt for a session.
 pub async fn get_session_prompt_preview(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -329,6 +349,7 @@ pub async fn get_session_prompt_preview(
     Ok(Json(preview))
 }
 
+/// HTTP handler returning aggregated token and cost metrics for a session.
 pub async fn get_session_cost(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -345,6 +366,7 @@ pub async fn get_session_cost(
     ))
 }
 
+/// HTTP handler updating the active provider, model, or mode selection for a session.
 pub async fn replace_session_selection(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -359,6 +381,7 @@ pub async fn replace_session_selection(
     ))
 }
 
+/// HTTP handler listing available external agent backends.
 pub async fn list_external_agents(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -374,6 +397,7 @@ pub async fn list_external_agents(
     ))
 }
 
+/// HTTP handler returning stored authentication state for an external agent backend.
 pub async fn external_agent_auth_by_agent(
     State(state): State<AppState>,
     Path(agent): Path<String>,
@@ -392,6 +416,7 @@ pub async fn external_agent_auth_by_agent(
     ))
 }
 
+/// HTTP handler listing providers exposed by an external agent backend.
 pub async fn external_agent_providers_by_agent(
     State(state): State<AppState>,
     Path(agent): Path<String>,
@@ -409,6 +434,7 @@ pub async fn external_agent_providers_by_agent(
     ))
 }
 
+/// HTTP handler returning supported runtime options for an external agent backend.
 pub async fn external_agent_options(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -422,6 +448,7 @@ pub async fn external_agent_options(
     ))
 }
 
+/// HTTP handler inspecting the workspace binding of an external agent session.
 pub async fn external_agent_workspace(
     State(state): State<AppState>,
     Path(workspace_id): Path<i64>,
@@ -436,6 +463,7 @@ pub async fn external_agent_workspace(
     ))
 }
 
+/// HTTP handler returning metadata and runtime state for an external agent session.
 pub async fn external_agent_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -449,6 +477,7 @@ pub async fn external_agent_session(
     ))
 }
 
+/// HTTP handler returning stored authentication state for an external agent session.
 pub async fn external_agent_auth(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -462,6 +491,7 @@ pub async fn external_agent_auth(
     ))
 }
 
+/// HTTP handler probing live authentication state for an external agent backend.
 pub async fn external_agent_live_auth(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -472,6 +502,7 @@ pub async fn external_agent_live_auth(
     ))
 }
 
+/// HTTP handler listing providers exposed by an external agent session.
 pub async fn external_agent_providers(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -482,6 +513,7 @@ pub async fn external_agent_providers(
     ))
 }
 
+/// HTTP handler listing active work items for an external agent session.
 pub async fn list_external_agent_work(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -499,10 +531,12 @@ pub async fn list_external_agent_work(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+/// JSON request body for cancelling an active external agent work item.
 pub struct CancelExternalAgentWorkRequest {
     cancel_id: uuid::Uuid,
 }
 
+/// HTTP handler cancelling an active external agent work item.
 pub async fn cancel_external_agent_work(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -516,6 +550,7 @@ pub async fn cancel_external_agent_work(
     ))
 }
 
+/// HTTP handler updating the permission mode or profile for a session.
 pub async fn replace_session_permission(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -539,6 +574,7 @@ pub async fn replace_session_permission(
 }
 
 #[tracing::instrument(skip_all)]
+/// HTTP handler creating a new session.
 pub async fn create_session(
     State(state): State<AppState>,
     Json(request): Json<SessionCreateRequest>,
@@ -551,6 +587,7 @@ pub async fn create_session(
     json_http(application.service().create_session(request)).await
 }
 
+/// HTTP handler updating mutable metadata on an existing session.
 pub async fn replace_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -561,6 +598,7 @@ pub async fn replace_session(
     json_http(state.service().replace_session(session_id, request)).await
 }
 
+/// HTTP handler deleting a session by id.
 pub async fn delete_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -570,6 +608,7 @@ pub async fn delete_session(
     json_http(state.service().delete_session(session_id)).await
 }
 
+/// HTTP handler returning a paginated list of transcript parts for a session.
 pub async fn list_session_parts(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -659,6 +698,7 @@ pub async fn get_session_tool_detail(
     read.json(detail).await
 }
 
+/// HTTP handler returning the active execution plan state for a session.
 pub async fn get_session_plan(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -674,6 +714,7 @@ pub async fn get_session_plan(
     read.json(result).await
 }
 
+/// HTTP handler opening an SSE stream of live changes for a single session.
 pub async fn stream_session_changes(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -765,6 +806,7 @@ pub async fn stream_session_changes(
     ))
 }
 
+/// HTTP handler submitting a user message to a session.
 pub async fn submit_message(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -781,10 +823,12 @@ pub async fn submit_message(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+/// JSON request body for steering an active external agent session.
 pub struct SteerExternalAgentRequest {
     text: String,
 }
 
+/// HTTP handler sending a steering instruction to an active external agent session.
 pub async fn steer_external_agent(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -794,6 +838,7 @@ pub async fn steer_external_agent(
     Ok(Json(serde_json::json!({"accepted": true})))
 }
 
+/// HTTP handler continuing a paused or interrupted session run.
 pub async fn continue_run(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -806,6 +851,7 @@ pub async fn continue_run(
     ))
 }
 
+/// HTTP handler triggering context compaction for a session.
 pub async fn compact_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -837,6 +883,7 @@ pub async fn clear_session(
     .await
 }
 
+/// HTTP handler forking a new child session from an existing session checkpoint.
 pub async fn fork_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -856,6 +903,7 @@ pub async fn fork_session(
     ))
 }
 
+/// HTTP handler cancelling the active run in a session.
 pub async fn cancel_run(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -873,6 +921,7 @@ pub struct CancelRunRequestBody {
     pub execution_id: Option<agena_domain::ExecutionId>,
 }
 
+/// HTTP handler submitting a user decision for a pending permission request.
 pub async fn reply_permission(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -892,6 +941,7 @@ pub async fn reply_permission(
     ))
 }
 
+/// HTTP handler submitting a user response for a pending interactive input request.
 pub async fn reply_user_input(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -906,6 +956,7 @@ pub async fn reply_user_input(
     ))
 }
 
+/// HTTP handler marking a pending interactive request as presented to the user.
 pub async fn mark_interactive_request_presented(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, request_id)): Path<(i64, String)>,
@@ -917,6 +968,7 @@ pub async fn mark_interactive_request_presented(
     ))
 }
 
+/// HTTP handler rewinding a session to an earlier checkpoint.
 pub async fn rewind_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -941,6 +993,7 @@ pub async fn rewind_session(
     ))
 }
 
+/// HTTP handler returning the lineage tree of parent and child sessions.
 pub async fn list_session_tree(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(root_id): Path<i64>,
@@ -948,6 +1001,7 @@ pub async fn list_session_tree(
     Ok(Json(state.application().session_tree(root_id).await?))
 }
 
+/// HTTP handler streaming a portable JSONL archive export of a session.
 pub async fn export_session(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -1007,6 +1061,7 @@ impl Drop for ArchiveExportTask {
     }
 }
 
+/// HTTP handler importing a session from a portable JSONL archive stream.
 pub async fn import_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1052,15 +1107,18 @@ use super::{
 };
 
 #[derive(Debug, Deserialize)]
+/// JSON request body for taking a queued message out of a session's queue.
 pub struct TakeQueuedMessageRequest {
     pub request_id: agena_domain::CommandId,
 }
 
 #[derive(Debug, Deserialize)]
+/// JSON request body for pausing or resuming a session's message queue.
 pub struct MessageQueuePauseRequest {
     pub paused: bool,
 }
 
+/// HTTP handler pausing or resuming automatic draining of a session's message queue.
 pub async fn set_message_queue_paused(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -1074,6 +1132,7 @@ pub async fn set_message_queue_paused(
     ))
 }
 
+/// HTTP handler clearing all pending messages from a session's message queue.
 pub async fn clear_message_queue(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -1088,12 +1147,14 @@ pub async fn clear_message_queue(
 }
 
 #[derive(Debug, Deserialize)]
+/// JSON request body for editing a queued user message.
 pub struct EditQueuedMessageRequest {
     pub request_id: agena_domain::CommandId,
     pub expected_revision: i64,
     pub document: agena_domain::ComposerDocument,
 }
 
+/// HTTP handler fetching a queued user message payload for editing.
 pub async fn queued_message_for_edit(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id)): Path<(i64, uuid::Uuid)>,
@@ -1106,6 +1167,7 @@ pub async fn queued_message_for_edit(
     ))
 }
 
+/// HTTP handler updating a queued user message.
 pub async fn edit_queued_message(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id)): Path<(i64, uuid::Uuid)>,
@@ -1125,6 +1187,7 @@ pub async fn edit_queued_message(
     ))
 }
 
+/// HTTP handler deleting a queued user message.
 pub async fn delete_queued_message(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id)): Path<(i64, uuid::Uuid)>,
@@ -1142,6 +1205,7 @@ pub async fn delete_queued_message(
     ))
 }
 
+/// HTTP handler removing and returning a queued user message for immediate handling.
 pub async fn take_queued_message(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, execution_id)): Path<(i64, uuid::Uuid)>,

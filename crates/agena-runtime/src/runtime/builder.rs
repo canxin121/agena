@@ -2074,6 +2074,7 @@ impl AgenaRuntime {
         self.assistant_service.get().cloned()
     }
 
+    /// Projects this runtime handle into the transport-facing `RuntimeApplicationServices` facade.
     pub fn application_services(&self) -> agena_runtime::RuntimeApplicationServices {
         self.application_services_with_manager_option(self.session_manager())
     }
@@ -2199,6 +2200,7 @@ impl AgenaRuntime {
         .with_execution_settings(snapshot.sandbox_enabled(), snapshot.resource_guard())
     }
 
+    /// Returns the workspace root directory bound to this runtime instance.
     pub fn workspace_root(&self) -> &Path {
         &self.inner.workspace_root
     }
@@ -2300,11 +2302,13 @@ impl AgenaRuntime {
         }
     }
 
+    /// Initiates runtime shutdown and waits until all supervised workers and persistence handles drain.
     pub async fn shutdown_and_wait(&self) -> Result<(), crate::RuntimeControlServiceError> {
         self.shutdown();
         self.shutdown_completion.wait().await
     }
 
+    /// Performs an immediate manual configuration and subsystem reload.
     pub async fn reload(&self) -> Result<RuntimeReloadReport, AppError> {
         self.reload_with_cause(RuntimeReloadCause::Manual).await
     }
@@ -2434,10 +2438,12 @@ impl AgenaRuntime {
         self.inner.control_state.task_control().is_shutdown()
     }
 
+    /// Returns a snapshot of all active and recently finished runtime background tasks.
     pub fn background_tasks(&self) -> Vec<RuntimeBackgroundTask> {
         self.inner.control_state.background_tasks().list()
     }
 
+    /// Returns `true` if a model-catalog refresh background task is currently running.
     pub fn model_catalog_refresh_active(&self) -> bool {
         self.inner
             .control_state
@@ -2445,6 +2451,7 @@ impl AgenaRuntime {
             .is_kind_running(RuntimeBackgroundTaskKind::ModelCatalogRefresh)
     }
 
+    /// Requests cancellation of the tracked background task identified by `task_id`.
     pub fn cancel_background_task(
         &self,
         task_id: &str,
@@ -2452,6 +2459,7 @@ impl AgenaRuntime {
         self.inner.control_state.background_tasks().cancel(task_id)
     }
 
+    /// Spawns a tracked, cancellable runtime background task and returns its start receipt.
     pub fn spawn_background_task<F, Fut>(
         &self,
         kind: RuntimeBackgroundTaskKind,
@@ -2507,6 +2515,7 @@ impl AgenaRuntime {
             })
     }
 
+    /// Starts a tracked background task that executes a runtime reload for `cause`.
     pub fn start_runtime_reload_task(
         &self,
         cause: RuntimeReloadCause,
@@ -2593,6 +2602,7 @@ impl AgenaRuntime {
         )
     }
 
+    /// Starts a tracked background task that refreshes the model catalog.
     pub fn start_model_catalog_refresh(
         &self,
         origin: RuntimeBackgroundTaskOrigin,

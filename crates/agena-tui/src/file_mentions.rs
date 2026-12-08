@@ -59,6 +59,7 @@ impl SearchPickerItem for FileMentionSuggestionItem {
     }
 }
 
+/// Search picker overlay specialized for `@` file mention suggestions.
 pub type FileMentionSuggestionState = SearchPicker<
     FileMentionSuggestionItem,
     SearchPickerNoCustom,
@@ -66,6 +67,7 @@ pub type FileMentionSuggestionState = SearchPicker<
     Editor,
 >;
 
+/// Constructs a configured `FileMentionSuggestionState` picker.
 pub fn new_state(
     title: String,
     prompt: String,
@@ -98,6 +100,7 @@ pub enum FileMentionSuggestionEffect {
     Unhandled,
 }
 
+/// Handles a key event on the file mention suggestion picker and returns the resulting effect.
 pub fn handle_key(
     state: &mut FileMentionSuggestionState,
     key: KeyEvent,

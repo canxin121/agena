@@ -9,12 +9,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::PathBuf};
 
+/// Placeholder value substituted for secret fields in redacted MCP connection payloads.
 pub const REDACTED: &str = "[REDACTED]";
 const RECORD_PATH: &str = "plugins.list.\"agena.mcp\"";
 const RECORD_POINTER: &str = "/plugins/list/agena.mcp";
 const MAX_IMPORT_CONNECTIONS: usize = 200;
 const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 
+/// Classification of errors returned by `McpConnectionStore` operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpManagementErrorKind {
     Invalid,
@@ -23,6 +25,7 @@ pub enum McpManagementErrorKind {
     Internal,
 }
 
+/// Error returned while reading, validating, or mutating persisted MCP connections.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct McpManagementError {
@@ -31,24 +34,28 @@ pub struct McpManagementError {
 }
 
 impl McpManagementError {
+    /// Creates an `Invalid` management error with the given message.
     pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             kind: McpManagementErrorKind::Invalid,
             message: message.into(),
         }
     }
+    /// Creates a `Conflict` management error (such as a revision mismatch or duplicate name).
     pub fn conflict(message: impl Into<String>) -> Self {
         Self {
             kind: McpManagementErrorKind::Conflict,
             message: message.into(),
         }
     }
+    /// Creates a `NotFound` management error for an absent MCP connection.
     pub fn not_found() -> Self {
         Self {
             kind: McpManagementErrorKind::NotFound,
             message: "MCP connection was not found in the selected configuration layer.".into(),
         }
     }
+    /// Creates an `Internal` management error for unexpected storage or encoding failures.
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
             kind: McpManagementErrorKind::Internal,
@@ -56,8 +63,10 @@ impl McpManagementError {
         }
     }
 }
+/// Result alias for persisted MCP connection management operations.
 pub type McpManagementResult<T> = Result<T, McpManagementError>;
 
+/// File-backed store for managing global and workspace MCP server definitions.
 #[derive(Clone)]
 pub struct McpConnectionStore {
     pub global_path: PathBuf,
@@ -72,6 +81,7 @@ struct Layer {
 }
 
 impl McpConnectionStore {
+    /// Creates a store targeting the given global and workspace configuration files.
     pub fn new(global_path: PathBuf, workspace_path: PathBuf, workspace_root: PathBuf) -> Self {
         Self {
             global_path,
@@ -81,11 +91,13 @@ impl McpConnectionStore {
         }
     }
 
+    /// Attaches the currently active runtime MCP settings so `list` can flag pending reloads.
     pub fn with_active_settings(mut self, settings: Value) -> Self {
         self.active_settings = Some(settings);
         self
     }
 
+    /// Returns whether the merged MCP runtime token store is enabled.
     pub fn token_store_enabled(&self) -> McpManagementResult<bool> {
         let settings = if let Some(settings) = &self.active_settings {
             settings.clone()
@@ -141,6 +153,7 @@ impl McpConnectionStore {
         Ok(())
     }
 
+    /// Lists all global and workspace MCP connections with effective status and revision metadata.
     pub fn list(&self) -> McpManagementResult<McpConnectionCatalog> {
         let global = self.load(McpConnectionScope::Global)?;
         let workspace = self.load(McpConnectionScope::Workspace)?;
@@ -236,10 +249,12 @@ impl McpConnectionStore {
         ))
     }
 
+    /// Returns the redacted detail view for a single MCP connection by `id`.
     pub fn get(&self, id: &str) -> McpManagementResult<McpConnectionDetail> {
         self.snapshot(id).map(|(detail, _)| detail)
     }
 
+    /// Returns the scope, server name, and raw unredacted JSON configuration for `id`.
     pub fn raw(&self, id: &str) -> McpManagementResult<(McpConnectionScope, String, Value)> {
         let (scope, name) = decode_id(id)?;
         let layer = self.load(scope)?;
@@ -250,6 +265,7 @@ impl McpConnectionStore {
         Ok((scope, name, value))
     }
 
+    /// Validates and returns the effective `McpServerConfig` for `id`, rejecting shadowed entries.
     pub fn resolved(&self, id: &str) -> McpManagementResult<(String, McpServerConfig)> {
         let (detail, value) = self.snapshot(id)?;
         if !detail.summary.effective {
@@ -261,6 +277,7 @@ impl McpConnectionStore {
         Ok((name.clone(), validate_connection(&name, value)?))
     }
 
+    /// Persists a new MCP connection in the requested scope and returns its encoded connection ID.
     pub fn create(&self, request: McpConnectionCreateRequest) -> McpManagementResult<String> {
         let name = request.name.trim().to_owned();
         let value = validated_value(&name, request.config)?;
@@ -277,6 +294,7 @@ impl McpConnectionStore {
         Ok(connection_id(request.scope, &name))
     }
 
+    /// Validates a prospective connection update (restoring preserved secrets) without writing to disk.
     pub fn prepare_update(
         &self,
         id: &str,
@@ -290,6 +308,7 @@ impl McpConnectionStore {
         Ok((scope, name, config))
     }
 
+    /// Validates a prospective batch import against the target scope without writing to disk.
     pub fn prepare_import(
         &self,
         request: &McpImportRequest,
@@ -325,6 +344,7 @@ impl McpConnectionStore {
             .collect()
     }
 
+    /// Updates an existing MCP connection in place after checking `expected_revision`.
     pub fn update(&self, id: &str, request: McpConnectionUpdateRequest) -> McpManagementResult<()> {
         let (scope, name) = decode_id(id)?;
         let layer = self.load(scope)?;
@@ -338,6 +358,7 @@ impl McpConnectionStore {
         self.write_record(scope, &layer, record)
     }
 
+    /// Removes an existing MCP connection after verifying `expected_revision`.
     pub fn remove(&self, id: &str, expected_revision: &str) -> McpManagementResult<()> {
         let (scope, name) = decode_id(id)?;
         let layer = self.load(scope)?;
@@ -351,6 +372,7 @@ impl McpConnectionStore {
         self.write_record(scope, &layer, record)
     }
 
+    /// Toggles the `enabled` flag of an existing MCP connection.
     pub fn set_enabled(
         &self,
         id: &str,
@@ -375,6 +397,7 @@ impl McpConnectionStore {
         )
     }
 
+    /// Enables or disables the built-in `agena.mcp` plugin bridge in the requested scope.
     pub fn set_bridge_enabled(&self, request: McpBridgeEnabledRequest) -> McpManagementResult<()> {
         let layer = self.load(request.scope)?;
         let mut record = self.editable_record(&layer, request.scope)?;
@@ -422,6 +445,7 @@ impl McpConnectionStore {
         Ok(value)
     }
 
+    /// Parses and validates an import document, returning redacted candidates and conflict flags.
     pub fn preview_import(
         &self,
         request: &McpImportPreviewRequest,
@@ -453,6 +477,7 @@ impl McpConnectionStore {
         })
     }
 
+    /// Imports the selected MCP connections into the target scope and returns their connection IDs.
     pub fn import(&self, request: McpImportRequest) -> McpManagementResult<Vec<String>> {
         let layer = self.load(request.scope)?;
         if request.expected_revision != import_revision(&request.document, &layer.revision) {
@@ -506,6 +531,7 @@ fn record_servers_mut(
         .as_object_mut()
         .ok_or_else(|| McpManagementError::invalid("MCP servers must be an object."))
 }
+/// Computes a deterministic SHA-256 revision token for a raw MCP connection JSON value.
 pub fn connection_revision(value: &Value) -> String {
     hex::encode(Sha256::digest(
         serde_json::to_vec(value).unwrap_or_default(),
@@ -522,6 +548,7 @@ fn require_revision(value: &Value, expected: &str) -> McpManagementResult<()> {
     }
     Ok(())
 }
+/// Encodes a `(scope, name)` pair into its stable `<scope>:<hex-name>` connection identifier.
 pub fn connection_id(scope: McpConnectionScope, name: &str) -> String {
     format!(
         "{}:{}",
@@ -550,6 +577,7 @@ fn decode_id(id: &str) -> McpManagementResult<(McpConnectionScope, String)> {
     }
     Ok((scope, name))
 }
+/// Deserializes and validates a raw MCP connection JSON object into `McpServerConfig`.
 pub fn validate_connection(name: &str, value: Value) -> McpManagementResult<McpServerConfig> {
     if has_redacted(&value) {
         return Err(McpManagementError::invalid(
@@ -614,6 +642,7 @@ fn has_redacted(value: &Value) -> bool {
         _ => false,
     }
 }
+/// Returns a redacted clone of a connection JSON object alongside the sorted JSON Pointer paths masked.
 pub fn redact_connection_config(value: &Value) -> (Value, Vec<String>) {
     let mut safe = value.clone();
     let mut paths = Vec::new();

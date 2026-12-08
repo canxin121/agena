@@ -142,6 +142,7 @@ impl Application {
         }
     }
 
+    /// Fetches the assistant snapshot (profile, reminders, memory) for a source session.
     pub async fn assistant_snapshot(
         &self,
         source: i64,
@@ -152,6 +153,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Updates the assistant profile configuration for a source session.
     pub async fn update_assistant(
         &self,
         source: i64,
@@ -163,6 +165,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Applies a control action to an assistant reminder.
     pub async fn control_assistant_reminder(
         &self,
         source: i64,
@@ -175,6 +178,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Creates, updates, or removes an assistant memory record.
     pub async fn change_assistant_memory(
         &self,
         source: i64,
@@ -186,6 +190,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Lists external integration bindings for a source session.
     pub async fn integrations(
         &self,
         source: i64,
@@ -196,6 +201,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Creates a new external integration binding for a source session.
     pub async fn create_integration(
         &self,
         source: i64,
@@ -207,6 +213,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Fetches detailed configuration and status for one integration binding.
     pub async fn integration_detail(
         &self,
         source: i64,
@@ -218,6 +225,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Executes a lifecycle control action on an integration binding.
     pub async fn control_integration(
         &self,
         source: i64,
@@ -230,6 +238,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Updates the channel access policy for an integration binding.
     pub async fn update_channel_access(
         &self,
         source: i64,
@@ -242,6 +251,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Fetches the read-only per-platform inventory for a source session.
     pub async fn platform_inventory(
         &self,
         source: i64,
@@ -252,6 +262,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Lists participants in a channel resource associated with an integration.
     pub async fn channel_participants(
         &self,
         source: i64,
@@ -264,16 +275,19 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Lists all durable memory records.
     pub async fn list_memories(&self) -> Result<Vec<MemoryResource>, ApplicationError> {
         self.run_blocking(|app| app.service().list_memories())
             .await?
     }
 
+    /// Fetches a single durable memory record by `name`.
     pub async fn get_memory(&self, name: String) -> Result<MemoryResource, ApplicationError> {
         self.run_blocking(move |app| app.service().get_memory(&name))
             .await?
     }
 
+    /// Creates or updates a durable memory record.
     pub async fn save_memory(
         &self,
         name: String,
@@ -283,6 +297,7 @@ impl Application {
             .await?
     }
 
+    /// Deletes a single durable memory record.
     pub async fn delete_memory(
         &self,
         name: String,
@@ -292,6 +307,7 @@ impl Application {
             .await?
     }
 
+    /// Deletes multiple durable memory records in a batch.
     pub async fn delete_memories(
         &self,
         records: Vec<agena_domain::MemoryRevision>,
@@ -300,6 +316,7 @@ impl Application {
             .await?
     }
 
+    /// Returns an overview of durable memory records and index status.
     pub async fn memory_overview(&self) -> Result<MemoryOverview, ApplicationError> {
         let workspace_root = self.runtime_diagnostics().await.workspace_root;
         let (directory, items) = self
@@ -317,6 +334,7 @@ impl Application {
         })
     }
 
+    /// Ensures the durable memory index file exists and is up to date.
     pub async fn ensure_memory_index(&self) -> Result<MemoryIndex, ApplicationError> {
         let path = self
             .run_blocking(|app| app.service().memory_index_path())
@@ -337,6 +355,7 @@ impl Application {
         watch_notification_store(self.notifications().clone(), request, since_ms).await
     }
 
+    /// Lists active and recent host notifications.
     pub async fn list_notifications(
         &self,
         request: NotificationFilterParams,
@@ -370,6 +389,7 @@ impl Application {
         })
     }
 
+    /// Dismisses a notification by identifier.
     pub async fn dismiss_notification(&self, id: String) -> Result<(), ApplicationError> {
         self.notifications()
             .dismiss(id, None)
@@ -377,6 +397,7 @@ impl Application {
             .map_err(Into::into)
     }
 
+    /// Resolves an interactive action associated with a notification.
     pub async fn resolve_notification_action(
         &self,
         id: String,

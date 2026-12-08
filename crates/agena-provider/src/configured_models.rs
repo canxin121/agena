@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::{ConfiguredModeDefault, ConfiguredModelModeMap, ConfiguredModelThinkingMode};
 use agena_domain::ModelThinkingMode;
 
+/// Applies configured mode overlays onto an existing mode map, inserting or removing entries.
 pub fn apply_configured_modes<'a, Mode, ConfiguredMode: 'a, F>(
     mut modes: BTreeMap<String, Mode>,
     configured_modes: impl Iterator<Item = (&'a String, &'a ConfiguredMode)>,
@@ -24,6 +25,7 @@ where
     modes
 }
 
+/// Applies configured thinking-mode overlays to discovered modes and sorts them by strength.
 pub fn apply_configured_thinking_modes(
     modes: Vec<ModelThinkingMode>,
     configured_modes: &ConfiguredModelModeMap<ConfiguredModelThinkingMode>,
@@ -102,6 +104,7 @@ macro_rules! impl_mode_default {
 
 impl_mode_default!(ModelThinkingMode);
 
+/// Converts a single configured thinking-mode entry into a domain `ModelThinkingMode`.
 pub fn configured_thinking_mode_to_model(
     name: &str,
     mode: &ConfiguredModelThinkingMode,

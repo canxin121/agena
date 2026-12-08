@@ -68,8 +68,10 @@ pub trait RuntimeLiveSignalService: Send + Sync {
     }
 }
 
+/// Callback invoked synchronously when a runtime live signal is broadcast.
 pub type RuntimeLiveSignalObserver = Arc<dyn Fn(&RuntimeLiveSignal) + Send + Sync>;
 
+/// RAII guard that unregisters a `RuntimeLiveSignalObserver` when dropped.
 pub struct RuntimeLiveSignalObservation {
     cleanup: Box<dyn Fn() + Send + Sync>,
 }

@@ -99,6 +99,7 @@ pub(crate) async fn resolve_inline_text(
 }
 
 impl Application {
+    /// Reads the latest validated `InlineSnapshot` for an inline UI reference.
     pub async fn read_inline_ui_reference(
         &self,
         session_id: i64,
@@ -132,6 +133,7 @@ impl Application {
             ApplicationError::not_found("Inline content is unavailable in this conversation.")
         })
     }
+    /// Opens a live stream of `InlineSnapshot` updates for an inline UI reference.
     pub async fn watch_inline_ui(
         &self,
         session_id: i64,

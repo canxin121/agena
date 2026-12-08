@@ -17,6 +17,7 @@ pub struct ShortcutHint<'a> {
 }
 
 impl<'a> ShortcutHint<'a> {
+    /// Creates a `ShortcutHint` pairing a key label with its action description.
     pub fn new(key: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>) -> Self {
         Self {
             key: key.into(),
@@ -25,6 +26,7 @@ impl<'a> ShortcutHint<'a> {
     }
 }
 
+/// Builds a styled single-line ratatui `Line` from an iterator of `ShortcutHint`s.
 pub fn build_shortcut_line<'a>(hints: impl IntoIterator<Item = ShortcutHint<'a>>) -> Line<'a> {
     let mut spans = Vec::new();
     for (index, hint) in hints.into_iter().enumerate() {
@@ -47,6 +49,7 @@ pub fn build_shortcut_line<'a>(hints: impl IntoIterator<Item = ShortcutHint<'a>>
     Line::from(spans)
 }
 
+/// Builds a ratatui `Text` shortcut bar from an iterator of `ShortcutHint`s.
 pub fn build_shortcut_bar<'a>(hints: impl IntoIterator<Item = ShortcutHint<'a>>) -> Text<'a> {
     Text::from(build_shortcut_line(hints))
 }

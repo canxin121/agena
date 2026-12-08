@@ -3,7 +3,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// What a session usage limit is based on.
 pub enum SessionUsageLimitBasis {
+    /// Bounded by the model's context window (minus output reservation).
     ContextWindow,
+    /// Bounded by a configured prompt-token threshold.
     PromptThreshold,
 }
 

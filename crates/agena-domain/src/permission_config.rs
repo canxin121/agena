@@ -59,9 +59,11 @@ pub const RUNTIME_STATE_PATH: &str = "<state>";
 /// Public concrete directory rules already include all descendants.
 pub const RUNTIME_STATE_PATH_GLOB: &str = "<state>/**";
 
-/// Class keywords in the shared shell rule group.
+/// Shell command class keyword for no-op / read-only inspection commands.
 pub const COMMAND_CLASS_NO_OP: &str = "no-op";
+/// Shell command class keyword for routine workspace commands.
 pub const COMMAND_CLASS_ROUTINE: &str = "routine";
+/// Shell command class keyword for high-risk or destructive commands.
 pub const COMMAND_CLASS_DANGEROUS: &str = "dangerous";
 /// The keyword for the read-only tool class. It is written under the wildcard
 /// tool name, `tools.rules."*"`, because the class is derived from a tool's
@@ -200,6 +202,7 @@ impl PermissionConfig {
         }
     }
 
+    /// Returns `true` when no path, network, tool, plugin, or approval-model overrides are set.
     pub fn is_empty(&self) -> bool {
         self.path
             .as_ref()
@@ -216,6 +219,7 @@ impl PermissionConfig {
             && self.approval_model.is_none()
     }
 
+    /// Merges `overlay` onto `self` in place, letting explicit overlay fields win.
     pub fn merge_from(&mut self, overlay: Self) {
         merge_path_section(&mut self.path, overlay.path);
         merge_network_section(&mut self.network, overlay.network);
@@ -226,6 +230,7 @@ impl PermissionConfig {
         }
     }
 
+    /// Returns a cloned copy of `self` with `overlay` merged on top.
     pub fn merged_with(&self, overlay: &Self) -> Self {
         let mut merged = self.clone();
         merged.merge_from(overlay.clone());

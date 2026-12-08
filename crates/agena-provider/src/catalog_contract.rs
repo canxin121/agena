@@ -48,6 +48,7 @@ pub struct ProviderNativeToolRoutesConfig {
 }
 
 impl ProviderNativeToolRoutesConfig {
+    /// Returns `true` when no native tool routes are configured.
     pub const fn is_empty(&self) -> bool {
         self.web_search.is_none()
             && self.file_search.is_none()
@@ -60,6 +61,7 @@ impl ProviderNativeToolRoutesConfig {
             && self.remote_mcp.is_none()
     }
 
+    /// Returns the configured route for `tool`, if any.
     pub const fn route_for(&self, tool: ProviderNativeToolKind) -> Option<ProviderNativeToolRoute> {
         match tool {
             ProviderNativeToolKind::WebSearch => self.web_search,
@@ -90,6 +92,7 @@ pub struct ProviderNativeToolUserLocationConfig {
 }
 
 impl ProviderNativeToolUserLocationConfig {
+    /// Returns `true` when no geographic location fields are populated.
     pub const fn is_empty(&self) -> bool {
         self.country.is_none()
             && self.region.is_none()
@@ -150,6 +153,7 @@ pub struct ProviderHostedToolConfigs {
 }
 
 impl ProviderHostedToolConfigs {
+    /// Returns `true` when no hosted native tool configurations are populated.
     pub fn is_empty(&self) -> bool {
         self.web_search.is_empty()
             && self.file_search.is_empty()
@@ -183,6 +187,7 @@ pub struct ProviderNativeToolsConfig {
 }
 
 impl ProviderNativeToolsConfig {
+    /// Returns `true` when routes, hosted settings, and harness settings are all empty.
     pub fn is_empty(&self) -> bool {
         self.routes.is_empty()
             && self.hosted.is_empty()
@@ -190,6 +195,7 @@ impl ProviderNativeToolsConfig {
             && self.connectors.is_empty()
     }
 
+    /// Returns the active native tool bindings derived from this configuration.
     pub fn bindings(&self) -> Vec<ProviderNativeToolBinding> {
         ProviderNativeToolKind::ALL
             .into_iter()
@@ -345,12 +351,16 @@ pub struct ProviderModelExecutionOptions {
 /// snapshot, so reloads are observed without rebuilding application services.
 #[async_trait]
 pub trait ProviderCatalog: Send + Sync {
+    /// Lists all configured providers and their adapter summaries.
     fn list_providers(&self) -> Vec<ProviderCatalogEntry>;
 
+    /// Returns `true` if `provider_id` is present in the current catalog snapshot.
     fn contains_provider(&self, provider_id: &ProviderId) -> bool;
 
+    /// Returns the configured adapter/model routing for `provider_id`, if present.
     fn configured_routing(&self, provider_id: &ProviderId) -> Option<ProviderConfiguredRouting>;
 
+    /// Returns the editable provider settings for `provider_id`, if present.
     fn configured_editor(&self, provider_id: &ProviderId) -> Option<ProviderConfiguredEditor>;
 
     /// Synchronous model choices implied by the saved configuration only.
@@ -378,11 +388,14 @@ pub trait ProviderCatalog: Send + Sync {
         model: Option<&str>,
     ) -> Result<ModelRef, ProviderCatalogError>;
 
+    /// Resolves capabilities, thinking/speed modes, and metadata for `model`.
     fn model_execution_options(
         &self,
         model: &ModelRef,
     ) -> Result<ProviderModelExecutionOptions, ProviderCatalogError>;
 
+    /// Lists all available models for `provider_id`, combining remote discovery
+    /// and configured/catalog definitions.
     async fn list_models(
         &self,
         provider_id: &ProviderId,
@@ -399,11 +412,13 @@ pub trait ProviderCatalog: Send + Sync {
             .map(crate::ProviderModelDiscovery::from_models)
     }
 
+    /// Lists models for an unsaved provider draft configuration.
     async fn list_provider_draft_models(
         &self,
         request: DraftProviderModelListingRequest,
     ) -> Result<ProviderAdapterModelsListing, ProviderCatalogError>;
 
+    /// Lists models for specific saved adapters of `provider_id`.
     async fn list_saved_adapter_models(
         &self,
         provider_id: &ProviderId,
@@ -418,8 +433,10 @@ pub trait ProviderCatalog: Send + Sync {
 /// depending on a concrete provider registry.
 #[async_trait]
 pub trait ProviderModelSource: Send + Sync {
+    /// Returns the IDs of all providers exposed by this source.
     fn provider_ids(&self) -> Vec<ProviderId>;
 
+    /// Lists live models for `provider_id`.
     async fn list_models(
         &self,
         provider_id: &ProviderId,

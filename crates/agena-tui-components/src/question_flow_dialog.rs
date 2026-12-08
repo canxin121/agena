@@ -23,6 +23,7 @@ pub struct QuestionFlowCustomInputSpec<'a> {
 }
 
 impl<'a> QuestionFlowCustomInputSpec<'a> {
+    /// Creates a `QuestionFlowCustomInputSpec` for an inline custom answer editor.
     pub fn new(title: Cow<'a, str>, input: &'a Editor, editing: bool) -> Self {
         Self {
             title,
@@ -58,6 +59,7 @@ pub enum QuestionFlowDialogMode<'a> {
 }
 
 impl<'a> QuestionFlowDialogMode<'a> {
+    /// Creates an empty-state `QuestionFlowDialogMode`.
     pub fn empty(
         detail_title: Cow<'a, str>,
         detail_body: &'a Text<'a>,
@@ -70,6 +72,7 @@ impl<'a> QuestionFlowDialogMode<'a> {
         }
     }
 
+    /// Creates a review-summary `QuestionFlowDialogMode`.
     pub fn review(
         summary_title: Cow<'a, str>,
         summary_body: &'a Text<'a>,
@@ -83,6 +86,7 @@ impl<'a> QuestionFlowDialogMode<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Creates an interactive question `QuestionFlowDialogMode`.
     pub fn question(
         prompt_title: Cow<'a, str>,
         prompt_body: &'a Text<'a>,
@@ -118,6 +122,7 @@ pub struct QuestionFlowDialogSpec<'a> {
 }
 
 impl<'a> QuestionFlowDialogSpec<'a> {
+    /// Creates a `QuestionFlowDialogSpec` configuring the full question flow modal.
     pub fn new(
         title: Cow<'a, str>,
         target_width: u16,

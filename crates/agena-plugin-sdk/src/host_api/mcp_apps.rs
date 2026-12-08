@@ -1,3 +1,5 @@
+//! In-process host bindings and task coordination primitives for MCP Apps.
+
 use std::{
     collections::BTreeMap,
     fmt,
@@ -29,8 +31,10 @@ pub struct McpAppHostBinding {
 #[derive(Clone)]
 pub struct McpAppServerTaskPort(Arc<McpAppServerTaskState>);
 
+/// Legacy interactive input provider for MCP App server tasks.
 #[async_trait::async_trait]
 pub trait McpAppLegacyTaskView: Send + Sync {
+    /// Prompts the legacy view for a response to `request` until answered or cancelled.
     async fn request_input(
         &self,
         request: Value,
@@ -92,6 +96,7 @@ impl PartialEq for McpAppServerTaskPort {
 impl Eq for McpAppServerTaskPort {}
 
 impl McpAppServerTaskPort {
+    /// Creates a new server-task coordination port.
     pub fn new(
         legacy_ttl_ms: Option<u64>,
         may_handoff: bool,
@@ -109,10 +114,13 @@ impl McpAppServerTaskPort {
         }))
     }
 
+    /// Returns the optional legacy TTL in milliseconds configured for this task.
     pub fn legacy_ttl_ms(&self) -> Option<u64> {
         self.0.legacy_ttl_ms
     }
 
+    /// Records the latest MCP task snapshot, clearing pending view inputs once
+    /// the task leaves `input_required`.
     pub fn observe(&self, task: Value) {
         self.0.initial.get_or_init(|| task.clone());
         if task["status"] != "input_required" {
@@ -127,6 +135,7 @@ impl McpAppServerTaskPort {
         self.0.progress.send_replace(Some(task));
     }
 
+    /// Records the latest MCP `notifications/progress` update for this task.
     pub fn observe_progress(&self, progress: f64, total: Option<f64>, message: Option<String>) {
         self.0
             .notification_progress
@@ -137,22 +146,27 @@ impl McpAppServerTaskPort {
             }));
     }
 
+    /// Returns the most recently observed progress notification, if any.
     pub fn latest_progress(&self) -> Option<McpAppTaskProgress> {
         self.0.notification_progress.borrow().clone()
     }
 
+    /// Returns the first task snapshot observed on this port, if any.
     pub fn initial(&self) -> Option<&Value> {
         self.0.initial.get()
     }
 
+    /// Subscribes to task snapshot updates.
     pub fn progress(&self) -> watch::Receiver<Option<Value>> {
         self.0.progress.subscribe()
     }
 
+    /// Returns the task's cancellation token.
     pub fn cancellation(&self) -> &CancellationToken {
         &self.0.cancellation
     }
 
+    /// Transfers ownership of the task to parent tool call `call`.
     pub fn claim(&self, call: i64) -> bool {
         self.initial().is_some()
             && self.0.inputs.send_if_modified(|inputs| {
@@ -165,10 +179,13 @@ impl McpAppServerTaskPort {
             })
     }
 
+    /// Returns `true` if a parent tool call has claimed this task.
     pub fn is_claimed(&self) -> bool {
         self.0.inputs.borrow().parent.is_some()
     }
 
+    /// Waits for a parent tool call to claim this task, or returns `None` if
+    /// handoff is disabled or cancelled.
     pub async fn parent_tool(&self, cancellation: &CancellationToken) -> Option<i64> {
         let mut inputs = self.0.inputs.subscribe();
         if let Some(call) = inputs.borrow_and_update().parent {
@@ -185,6 +202,7 @@ impl McpAppServerTaskPort {
         }
     }
 
+    /// Returns currently outstanding view input requests keyed by public ID.
     pub fn pending_view_inputs(&self) -> BTreeMap<String, Value> {
         let inputs = self.0.inputs.borrow();
         if self.cancellation().is_cancelled() {
@@ -197,6 +215,7 @@ impl McpAppServerTaskPort {
             .collect()
     }
 
+    /// Marks view input collection finished and clears pending/accepted buffers.
     pub fn finish_view_inputs(&self) {
         self.0.inputs.send_if_modified(|inputs| {
             if inputs.finished {
@@ -209,6 +228,7 @@ impl McpAppServerTaskPort {
         });
     }
 
+    /// Clears any buffered pending and accepted view inputs.
     pub fn clear_view_inputs(&self) {
         self.0.inputs.send_if_modified(|inputs| {
             if inputs.pending.is_empty() && inputs.accepted.is_empty() {
@@ -220,6 +240,7 @@ impl McpAppServerTaskPort {
         });
     }
 
+    /// Cancels an unclaimed, unfinished task from the browser view.
     pub fn cancel_from_view(&self) -> bool {
         self.0.inputs.send_if_modified(|inputs| {
             if inputs.parent.is_some() || inputs.finished {
@@ -378,6 +399,7 @@ impl McpAppServerTaskPort {
     }
 }
 
+/// Optional tool and resource catalog watches attached to an MCP App binding.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpAppCatalogWatches {
     pub tools: Option<McpAppCatalogWatch>,
@@ -393,6 +415,7 @@ pub struct McpAppCatalogSnapshot {
     pub waited: bool,
 }
 
+/// Synchronization cell for publishing or waiting on an MCP App catalog snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct McpAppCatalogWatch(Arc<McpAppCatalogWatchState>);
 
@@ -411,6 +434,7 @@ impl PartialEq for McpAppCatalogWatch {
 impl Eq for McpAppCatalogWatch {}
 
 impl McpAppCatalogWatch {
+    /// Creates a watch requesting a long-poll wait after `revision` up to `timeout`.
     pub fn wait_after(revision: String, timeout: Duration) -> Self {
         Self(Arc::new(McpAppCatalogWatchState {
             wait: Some((revision, timeout)),
@@ -418,6 +442,7 @@ impl McpAppCatalogWatch {
         }))
     }
 
+    /// Returns the requested `(revision, timeout)` long-poll parameters, if any.
     pub fn requested_wait(&self) -> Option<(&str, Duration)> {
         self.0
             .wait
@@ -425,15 +450,18 @@ impl McpAppCatalogWatch {
             .map(|(revision, timeout)| (revision.as_str(), *timeout))
     }
 
+    /// Publishes the resolved catalog snapshot once.
     pub fn publish(&self, snapshot: McpAppCatalogSnapshot) {
         let _ = self.0.snapshot.set(snapshot);
     }
 
+    /// Returns the published catalog snapshot, if available.
     pub fn snapshot(&self) -> Option<McpAppCatalogSnapshot> {
         self.0.snapshot.get().cloned()
     }
 }
 
+/// Scoped in-process MCP App tool invocation paired with its host binding.
 pub struct McpAppHostRequest {
     pub session_id: i64,
     pub tool_name: &'static str,
@@ -445,6 +473,7 @@ tokio::task_local! {
     static MCP_APP_REQUEST: McpAppHostRequest;
 }
 
+/// Runs `work` with `request` installed as the task-local MCP App request.
 pub async fn scope_mcp_app_request<F: Future>(request: McpAppHostRequest, work: F) -> F::Output {
     MCP_APP_REQUEST.scope(request, work).await
 }
@@ -465,6 +494,7 @@ pub fn mcp_app_resource_catalog_wait() -> bool {
         .unwrap_or(false)
 }
 
+/// Returns the task-local MCP App server-task port, if one is bound.
 pub fn mcp_app_server_task() -> Option<McpAppServerTaskPort> {
     MCP_APP_REQUEST
         .try_with(|request| request.binding.server_task.clone())
@@ -472,6 +502,8 @@ pub fn mcp_app_server_task() -> Option<McpAppServerTaskPort> {
         .flatten()
 }
 
+/// Validates that `input` matches the task-local MCP App request and returns
+/// its binding, or `Ok(None)` when no MCP App request is active.
 pub fn mcp_app_request_binding(
     plugin_id: &str,
     input: &ToolInvokeInput,

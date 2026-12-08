@@ -63,6 +63,7 @@ impl SessionManager {
         }
         Ok(live)
     }
+    /// Evaluates and enforces permission checks for a host-originated tool or plugin invocation.
     pub fn require_host_invocation_permission(
         &self,
         session: i64,
@@ -199,6 +200,7 @@ impl SessionManager {
         .await
     }
 
+    /// Evaluates and enforces network-access permission for a host-originated target.
     pub fn require_host_network_permission(
         &self,
         session: i64,
@@ -220,6 +222,7 @@ impl SessionManager {
         .await
     }
 
+    /// Evaluates and enforces read permission for an instance configuration file path.
     pub fn require_host_instance_config_read(
         &self,
         session: i64,
@@ -241,6 +244,7 @@ impl SessionManager {
         .await
     }
 
+    /// Evaluates and enforces pinned-IP HTTP network permission for a host-originated request.
     pub fn require_host_pinned_http_permission(
         &self,
         session: i64,
@@ -348,6 +352,7 @@ impl SessionManager {
             .map_err(tool_error)
     }
 
+    /// Suspends or prompts the user for structured input on behalf of a host/plugin callback.
     pub fn request_host_user_input(
         &self,
         session: i64,
@@ -581,6 +586,7 @@ impl SessionManager {
             }
         }
     }
+    /// Executes a tool invocation initiated by a plugin host callback within a session's authority.
     pub fn execute_host_invoked_tool(
         &self,
         session: i64,

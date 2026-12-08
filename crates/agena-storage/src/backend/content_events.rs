@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::kernel::{EventKind, EventPayload, EventRecord, KernelError, Result};
 
+/// Default target size (32 KiB) for sealed immutable event blocks.
 pub const DEFAULT_EVENT_BLOCK_BYTES: usize = 32 * 1024;
+/// Maximum encoded payload size permitted for a single event record.
 pub const MAX_EVENT_PAYLOAD_BYTES: usize = agena_domain::MAX_TERMINAL_FRAME_BYTES;
 const MAX_EVENTS_PER_BLOCK: u64 = 4096;
 const MAGIC: &[u8; 4] = b"AGE1";
@@ -48,6 +50,7 @@ pub struct EncodedEvent {
 }
 
 impl EncodedEvent {
+    /// Validates and encodes `payload` with `timestamp_ms` into a bounded binary frame.
     pub fn new(timestamp_ms: i64, payload: &EventPayload) -> Result<Self> {
         payload.validate()?;
         let (tag, bytes) = match payload {
@@ -82,11 +85,13 @@ impl EncodedEvent {
             payload: bytes,
         })
     }
+    /// Total encoded byte length including the per-record frame header.
     pub fn encoded_bytes(&self) -> usize {
         self.payload.len() + FRAME_HEADER
     }
 }
 
+/// Checksummed, immutable block of framed event records with O(1) sequence lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImmutableEventBlock {
     start: u64,
@@ -98,6 +103,8 @@ pub struct ImmutableEventBlock {
 }
 
 impl ImmutableEventBlock {
+    /// Reconstructs and verifies a persisted event block against its sequence range,
+    /// magic header, SHA-256 digest, and individual record frames.
     pub fn from_stored(start: u64, end: u64, bytes: Vec<u8>, digest: [u8; 32]) -> Result<Self> {
         if end <= start
             || end > i64::MAX as u64
@@ -138,15 +145,19 @@ impl ImmutableEventBlock {
             kinds,
         })
     }
+    /// Exclusive starting sequence number preceding the first record in this block.
     pub fn start(&self) -> u64 {
         self.start
     }
+    /// Inclusive sequence number of the last record in this block.
     pub fn end(&self) -> u64 {
         self.end
     }
+    /// Raw versioned binary payload of the sealed block.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    /// SHA-256 digest of `bytes`.
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
@@ -155,6 +166,7 @@ impl ImmutableEventBlock {
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.bytes.len() + std::mem::size_of_val(&*self.offsets) + 128
     }
+    /// Verifies that every record in this block belongs to `kind`.
     pub fn validate_kind(&self, kind: EventKind) -> Result<()> {
         let expected = match kind {
             EventKind::Log => 1,
@@ -168,6 +180,7 @@ impl ImmutableEventBlock {
             Err(invalid("event block kind does not match its source"))
         }
     }
+    /// Returns a decoding iterator over all records in this block.
     pub fn iter(&self) -> EventIter<'_> {
         self.iter_after(self.start)
     }
@@ -188,6 +201,7 @@ impl ImmutableEventBlock {
     }
 }
 
+/// Lazy decoding iterator over records inside an `ImmutableEventBlock`.
 pub struct EventIter<'a> {
     block: &'a ImmutableEventBlock,
     offset: usize,
@@ -301,11 +315,15 @@ fn decode_payload(tag: u8, bytes: &[u8]) -> Result<EventPayload> {
     Ok(payload)
 }
 
+/// Blocks emitted before and/or after admitting a single encoded event.
 pub struct EventBlockPush {
+    /// Block sealed prior to appending the new event when it would exceed target capacity.
     pub before: Option<ImmutableEventBlock>,
+    /// Block sealed immediately after appending the new event when target capacity is reached.
     pub after: Option<ImmutableEventBlock>,
 }
 
+/// Incremental event block assembler that frames validated events into checksummed blocks.
 pub struct EventBlockAssembler {
     target: usize,
     emitted: u64,
@@ -316,6 +334,7 @@ pub struct EventBlockAssembler {
 }
 
 impl EventBlockAssembler {
+    /// Creates a new assembler starting after sequence `start` with target block size `target`.
     pub fn new(start: u64, target: usize) -> Result<Self> {
         if !(64..=MAX_EVENT_BLOCK_BYTES).contains(&target) || start > i64::MAX as u64 {
             return Err(invalid("invalid event assembler range or target"));
@@ -331,12 +350,15 @@ impl EventBlockAssembler {
             kinds: 0,
         })
     }
+    /// Sequence number of the latest accepted (possibly uncommitted) event.
     pub fn accepted_head(&self) -> u64 {
         self.emitted + self.count
     }
+    /// Number of buffered payload bytes not yet sealed into a block.
     pub fn pending_bytes(&self) -> usize {
         self.bytes.len() - MAGIC.len()
     }
+    /// Appends one validated `EncodedEvent`, sealing blocks as needed to respect `target`.
     pub fn push(&mut self, event: EncodedEvent) -> Result<EventBlockPush> {
         if self.accepted_head() == i64::MAX as u64 {
             return Err(invalid("event position overflow"));
@@ -366,6 +388,7 @@ impl EventBlockAssembler {
         };
         Ok(EventBlockPush { before, after })
     }
+    /// Seals all currently buffered events into an `ImmutableEventBlock`, if non-empty.
     pub fn checkpoint(&mut self) -> Option<ImmutableEventBlock> {
         if self.count == 0 {
             return None;

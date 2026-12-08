@@ -26,6 +26,7 @@ pub struct WorkbenchFrameSpec<'a> {
 }
 
 impl<'a> WorkbenchFrameSpec<'a> {
+    /// Creates a `WorkbenchFrameSpec` with title, footer, and target dimensions.
     pub fn new(
         title: Cow<'a, str>,
         footer: Cow<'a, str>,
@@ -42,11 +43,13 @@ impl<'a> WorkbenchFrameSpec<'a> {
         }
     }
 
+    /// Sets the maximum row height allocated to the workbench footer.
     pub fn footer_max_height(mut self, height: u16) -> Self {
         self.footer_max_height = height.max(1);
         self
     }
 
+    /// Sets an optional summary string displayed alongside the frame title.
     pub fn summary(mut self, summary: Option<Cow<'a, str>>) -> Self {
         self.summary = summary;
         self
@@ -61,6 +64,7 @@ pub struct WorkbenchFrame {
     pub footer: Option<Rect>,
 }
 
+/// Renders the outer workbench modal frame and returns its inner layout.
 pub fn render_workbench_frame(
     frame: &mut Frame,
     area: Rect,

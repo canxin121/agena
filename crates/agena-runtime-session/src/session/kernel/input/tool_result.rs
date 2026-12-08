@@ -522,6 +522,7 @@ pub(in crate::session) fn external_message(
 }
 
 impl Projection<'_> {
+    /// Builds the bounded, model-facing `ToolResult` payload from persisted tool call outputs.
     pub async fn result(
         &self,
         entry_id: EntryId,

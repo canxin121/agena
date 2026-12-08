@@ -45,6 +45,7 @@ pub struct KernelPrompt {
 }
 
 impl KernelPrompt {
+    /// Returns the resolved `ModelRef` used to project this kernel prompt.
     pub fn model(&self) -> &ModelRef {
         &self.model
     }
@@ -54,9 +55,11 @@ impl KernelPrompt {
         request.previous_response_id = None;
         request.model = self.model.model_id.clone();
     }
+    /// Returns the immutable `PromptView` facts loaded from the kernel.
     pub fn facts(&self) -> &PromptView {
         &self.facts
     }
+    /// Returns the projected `CompletionInputRun` turns included in this prompt.
     pub fn turns(&self) -> &[CompletionInputRun] {
         &self.turns
     }
@@ -64,6 +67,7 @@ impl KernelPrompt {
     pub(crate) fn turns_mut(&mut self) -> &mut Vec<CompletionInputRun> {
         &mut self.turns
     }
+    /// Returns the provider compaction context prefix, if the session has been compacted.
     pub fn compaction(&self) -> Option<&ProviderCompactionContext> {
         self.compaction.as_ref()
     }
@@ -182,10 +186,12 @@ impl KernelPromptHydrator {
         .await
     }
 
+    /// Returns a snapshot of the read-budget accounting consumed while building this prompt.
     pub fn budget(&self) -> ReadBudgetSnapshot {
         self.budget.snapshot()
     }
 
+    /// Hydrates bounded history turns and tool payloads from `reader` into a ready `KernelPrompt`.
     pub async fn hydrate(
         &self,
         reader: &KernelReader,

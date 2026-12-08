@@ -16,10 +16,12 @@ pub struct UsageStatsQuery {
 }
 
 impl UsageStatsQuery {
+    /// Builds a query for `period` anchored at `now` in UTC.
     pub fn for_period(period: UsagePeriod, now: DateTime<Utc>) -> Self {
         Self::for_period_with_offset(period, now, 0)
     }
 
+    /// Builds a query for `period` anchored at `now` using a local timezone offset in minutes.
     pub fn for_period_with_offset(
         period: UsagePeriod,
         now: DateTime<Utc>,
@@ -52,6 +54,7 @@ impl UsageStatsQuery {
         }
     }
 
+    /// Builds an `AllTime`-labeled query bounded by explicit optional `from`/`to` timestamps.
     pub fn custom(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Self {
         Self {
             period: UsagePeriod::AllTime,
@@ -65,11 +68,13 @@ impl UsageStatsQuery {
         }
     }
 
+    /// Sets the local timezone offset in minutes (clamped to `-1439..=1439`).
     pub fn with_timezone_offset(mut self, timezone_offset_minutes: i32) -> Self {
         self.timezone_offset_minutes = clamp_timezone_offset(timezone_offset_minutes);
         self
     }
 
+    /// Applies normalized provider, model, session, and subagent filters.
     pub fn with_filters(
         mut self,
         provider_ids: Vec<String>,
@@ -86,6 +91,7 @@ impl UsageStatsQuery {
         self
     }
 
+    /// Returns `true` if a usage record satisfies this query's session, provider, and model filters.
     pub fn matches(
         &self,
         session_id: i64,

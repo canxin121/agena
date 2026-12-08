@@ -28,11 +28,16 @@ pub(super) fn validate_link(link: &ExternalAgentLink) -> Result<()> {
     Ok(())
 }
 
+/// Local Agena session view state associated with an external ACP session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcpLocalViewState {
+    /// Local Agena session ID linked to the native ACP session.
     pub session_id: SessionId,
+    /// Current kernel processing state for the local session.
     pub processing_state: agena_domain::SessionStateKind,
+    /// Number of currently running executions in the local session.
     pub running_executions: u64,
+    /// Number of queued executions waiting to run in the local session.
     pub queued_executions: u64,
 }
 

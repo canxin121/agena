@@ -9,7 +9,9 @@ use crate::PermissionMode;
 #[serde(untagged)]
 /// A tool-level mode or an ordered rule group.
 pub enum ToolPermissionRules {
+    /// Single permission mode applied uniformly to the tool.
     Mode(PermissionMode),
+    /// Ordered map of pattern/class keys to permission modes evaluated in insertion order.
     Ordered(IndexMap<String, PermissionMode>),
 }
 

@@ -7,6 +7,7 @@ pub struct WatchPathStamp {
     pub modified: Option<SystemTime>,
 }
 
+/// Captures filesystem modification stamps for each path in `paths`.
 pub fn capture_watch_path_stamps(paths: &[PathBuf]) -> HashMap<PathBuf, WatchPathStamp> {
     paths
         .iter()
@@ -57,6 +58,7 @@ pub fn capture_watch_path_stamps(paths: &[PathBuf]) -> HashMap<PathBuf, WatchPat
         .collect()
 }
 
+/// Returns the sorted list of paths whose stamps differ between `previous` and `current`.
 pub fn diff_watch_path_stamps(
     previous: &HashMap<PathBuf, WatchPathStamp>,
     current: &HashMap<PathBuf, WatchPathStamp>,

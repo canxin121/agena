@@ -55,6 +55,7 @@ impl std::os::fd::AsRawFd for StdinDescriptor {
 }
 
 impl TerminalInput {
+    /// Opens an async `TerminalInput` reader bound to the controlling terminal.
     pub fn new() -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -68,6 +69,7 @@ impl TerminalInput {
         }
     }
 
+    /// Waits asynchronously for and returns the next terminal `Event`.
     pub async fn next(&self) -> io::Result<Event> {
         loop {
             // Readiness may be spurious (or a tty may repeatedly wake without
@@ -136,6 +138,7 @@ struct TextBurst {
 }
 
 impl InputNormalizer {
+    /// Enables or disables legacy rapid-typing paste coalescing for text input.
     pub fn set_text_input_active(&mut self, active: bool) {
         if self.text_input_active != active {
             self.flush_pending(false);
@@ -143,6 +146,7 @@ impl InputNormalizer {
         }
     }
 
+    /// Feeds a raw terminal `Event` into the normalizer queue.
     pub fn accept(&mut self, event: Event) {
         if self.text_input_active
             && let Event::Key(key) = &event
@@ -166,18 +170,22 @@ impl InputNormalizer {
         self.ready.push_back(event);
     }
 
+    /// Returns the next flush deadline for pending legacy-paste characters, if any.
     pub fn deadline(&self) -> Option<Instant> {
         self.last_at.map(|last| last + LEGACY_PASTE_INTERVAL)
     }
 
+    /// Flushes buffered characters whose legacy-paste window has elapsed.
     pub fn flush_timed_out(&mut self) {
         self.flush_pending(true);
     }
 
+    /// Immediately flushes all pending buffered key events into the ready queue.
     pub fn flush_all(&mut self) {
         self.flush_pending(false);
     }
 
+    /// Clears all pending and buffered normalizer state.
     pub fn reset(&mut self) {
         self.pending.clear();
         self.pending_text.clear();
@@ -189,14 +197,17 @@ impl InputNormalizer {
         self.ready.clear();
     }
 
+    /// Pops the next normalized `Event` ready for consumption, if any.
     pub fn pop_ready(&mut self) -> Option<Event> {
         self.ready.pop_front()
     }
 
+    /// Drains and returns all currently ready normalized events.
     pub fn take_ready(&mut self) -> VecDeque<Event> {
         std::mem::take(&mut self.ready)
     }
 
+    /// Prepends previously drained events back to the front of the ready queue.
     pub fn restore_ready(&mut self, mut events: VecDeque<Event>) {
         events.append(&mut self.ready);
         self.ready = events;

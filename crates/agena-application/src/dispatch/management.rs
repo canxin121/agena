@@ -233,6 +233,7 @@ impl Application {
             .await
     }
 
+    /// Executes an operator tool under explicit sandbox policy overrides.
     pub async fn execute_operator_tool_with_sandbox(
         &self,
         workspace_id: i64,
@@ -246,6 +247,7 @@ impl Application {
             .await
     }
 
+    /// Executes an operator tool without sandbox restrictions.
     pub async fn execute_operator_tool_unrestricted(
         &self,
         workspace_id: i64,
@@ -258,6 +260,7 @@ impl Application {
             .await
     }
 
+    /// Executes an operator tool under an explicit MCP permission policy.
     pub async fn execute_operator_tool_with_mcp_policy(
         &self,
         workspace_id: i64,

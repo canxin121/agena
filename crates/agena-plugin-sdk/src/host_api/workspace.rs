@@ -8,12 +8,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Request wrapper for [`HostClient::workspace_query`](super::HostClient::workspace_query).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostWorkspaceQueryRequest {
     pub query: HostWorkspaceQuery,
 }
 
+/// Read-only project and file query executed under the host's path permission fence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
@@ -43,6 +45,7 @@ pub enum HostWorkspaceQuery {
     },
 }
 
+/// Response payload returned by [`HostClient::workspace_query`](super::HostClient::workspace_query).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostWorkspaceQueryResponse {

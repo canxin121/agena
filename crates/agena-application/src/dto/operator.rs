@@ -47,10 +47,12 @@ pub struct OperatorToolResource {
 }
 
 impl OperatorToolResource {
+    /// Returns the canonical tool name used for registration and dispatch.
     pub fn canonical_name(&self) -> &str {
         self.canonical_name.as_deref().unwrap_or(&self.name)
     }
 
+    /// Returns stateless MCP tool metadata derived from this operator tool descriptor.
     pub fn stateless_mcp_metadata(&self) -> StatelessMcpToolMetadata<'_> {
         StatelessMcpToolMetadata {
             name: &self.name,
@@ -59,10 +61,12 @@ impl OperatorToolResource {
         }
     }
 
+    /// Builds a `ToolApiCatalog` for stateless MCP exposure from tools and plugins.
     pub fn stateless_mcp_catalog(tools: Vec<Self>, plugins: Vec<PluginListItem>) -> ToolApiCatalog {
         Self::stateless_mcp_catalog_with_overrides(tools, plugins, &BTreeMap::new())
     }
 
+    /// Builds a `ToolApiCatalog` for stateless MCP exposure with explicit metadata overrides.
     pub fn stateless_mcp_catalog_with_overrides(
         tools: Vec<Self>,
         plugins: Vec<PluginListItem>,

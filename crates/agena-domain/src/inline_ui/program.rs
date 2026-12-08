@@ -10,15 +10,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Map of local UI state keys to their current JSON values.
 pub type UiState = BTreeMap<String, Value>;
 /// Canonical operator catalog, shared by the validator and authoring guide.
 pub fn ui_supported_operators() -> &'static [&'static str] {
     expression::OPERATORS
 }
 
+/// Maximum number of nodes permitted in a single `UiProgram`.
 pub const UI_MAX_NODES: usize = 128;
+/// Maximum expression evaluation steps permitted while rendering a `UiProgram`.
 pub const UI_MAX_EVALUATION_STEPS: usize = 30_000;
 
+/// Declarative, data-only UI program with local state, computed expressions, and actions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiProgram {
@@ -34,6 +38,7 @@ pub struct UiProgram {
     pub actions: BTreeMap<String, Vec<UiAction>>,
 }
 
+/// One node in a `UiProgram` tree.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiNode {
@@ -54,6 +59,7 @@ pub struct UiNode {
     pub action: Option<String>,
 }
 
+/// Component kind of a `UiNode`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiKind {
@@ -112,12 +118,14 @@ impl UiKind {
             Self::Details,
         ]
     }
+    /// Returns `true` if this component kind may contain child nodes.
     pub fn is_container(self) -> bool {
         matches!(
             self,
             Self::Stack | Self::Row | Self::Grid | Self::Card | Self::Details
         )
     }
+    /// Returns `true` if this component kind is an interactive input or button control.
     pub fn is_control(self) -> bool {
         matches!(
             self,
@@ -132,6 +140,7 @@ impl UiKind {
                 | Self::Button
         )
     }
+    /// Returns the static list of supported property names for this component kind.
     pub fn allowed_props(self) -> &'static [&'static str] {
         match self {
             Self::Stack | Self::Row | Self::Grid | Self::Card => {
@@ -168,12 +177,14 @@ impl UiKind {
     }
 }
 
+/// Selectable option for choice-based UI state fields.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiOption {
     pub value: String,
     pub label: String,
 }
+/// Value type of a declared `UiStateField`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiStateKind {
@@ -183,6 +194,7 @@ pub enum UiStateKind {
     Choice,
     Selection,
 }
+/// Schema and bounds for one local state variable in a `UiProgram`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiStateField {
@@ -203,6 +215,7 @@ fn default_text_limit() -> usize {
     1024
 }
 
+/// Declarative state mutation or clipboard copy step triggered by a button action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiAction {
@@ -212,6 +225,7 @@ pub enum UiAction {
     Copy { text: Value },
 }
 
+/// Fully evaluated node tree produced by `UiProgram::render`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UiResolvedNode {
@@ -224,18 +238,21 @@ pub struct UiResolvedNode {
     pub field: Option<UiStateField>,
     pub action: Option<String>,
 }
+/// Evaluated view snapshot returned by `UiProgram::render`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct UiView {
     pub root: UiResolvedNode,
     pub state: UiState,
     pub computed: UiState,
 }
+/// Updated state and optional clipboard text returned by a UI input or button activation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UiActionResult {
     pub state: UiState,
     pub copy: Option<String>,
 }
 
+/// Returns `true` if `value` is a valid, non-prototype-polluting UI identifier (`1..=80` ASCII chars).
 pub fn ui_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 80
@@ -286,6 +303,7 @@ fn safe_value(value: &Value, depth: usize, count: &mut usize) -> Result<(), Stri
     }
 }
 impl UiStateField {
+    /// Returns `true` if `value` conforms to this field's kind, bounds, and options.
     pub fn accepts(&self, value: &Value) -> bool {
         match self.kind {
             UiStateKind::Boolean => value.is_boolean(),
@@ -324,6 +342,7 @@ impl UiStateField {
     }
 }
 impl UiProgram {
+    /// Reconciles `previous` state against declared fields, falling back to each field's initial value.
     pub fn reconcile_state(&self, previous: &UiState) -> UiState {
         self.state
             .iter()
@@ -339,6 +358,7 @@ impl UiProgram {
             })
             .collect()
     }
+    /// Validates node graph acyclicity, bindings, state declarations, expressions, and initial rendering.
     pub fn validate(&self) -> Result<(), String> {
         if !ui_identifier(&self.root) || self.nodes.is_empty() || self.nodes.len() > UI_MAX_NODES {
             return Err("program: need a root and 1..128 nodes".into());
@@ -568,6 +588,7 @@ impl UiProgram {
         self.render(&state)?;
         Ok(())
     }
+    /// Evaluates expressions and visibility predicates against `state` to produce a `UiView`.
     pub fn render(&self, state: &UiState) -> Result<UiView, String> {
         let state = self.reconcile_state(state);
         let mut evaluator = expression::Evaluator::new(self, &state);
@@ -644,6 +665,7 @@ impl UiProgram {
             computed,
         })
     }
+    /// Applies a control input `value` to `node_id` and returns the validated next state.
     pub fn input(
         &self,
         state: &UiState,
@@ -668,6 +690,7 @@ impl UiProgram {
             copy: None,
         })
     }
+    /// Executes the declared action sequence for button `node_id` and returns the updated state.
     pub fn activate(&self, state: &UiState, node_id: &str) -> Result<UiActionResult, String> {
         let view = self.render(state)?;
         let node = view.root.find(node_id).ok_or("button is not visible")?;
@@ -713,12 +736,14 @@ impl UiProgram {
     }
 }
 impl UiResolvedNode {
+    /// Searches this subtree depth-first for a node matching `id`.
     pub fn find(&self, id: &str) -> Option<&Self> {
         if self.id == id {
             return Some(self);
         }
         self.children.iter().find_map(|n| n.find(id))
     }
+    /// Collects all visible interactive control nodes in depth-first order.
     pub fn controls(&self) -> Vec<&Self> {
         let mut out = Vec::new();
         if self.kind.is_control() {

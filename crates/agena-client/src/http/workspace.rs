@@ -4,6 +4,7 @@ use super::{AgenaClient, MAX_BINARY_RESPONSE_BYTES};
 use crate::error::ClientError;
 
 impl AgenaClient {
+    /// Lists additional working directories registered for `session_id`.
     pub async fn list_working_directories(
         &self,
         session: i64,
@@ -12,6 +13,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Lists additional working directories (alias for session working-directory inspection).
     pub async fn working_directories(
         &self,
         session: i64,
@@ -22,6 +24,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Registers an additional working directory for `session_id` with default access.
     pub async fn register_working_directory(
         &self,
         session: i64,
@@ -35,6 +38,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Registers an additional working directory for `session_id` with an explicit access mode.
     pub async fn register_working_directory_with_access(
         &self,
         session: i64,
@@ -48,6 +52,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Removes a previously registered working directory from `session_id`.
     pub async fn remove_working_directory(
         &self,
         session: i64,
@@ -109,6 +114,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Uploads a binary or text file attachment into `session_id`.
     pub async fn upload_session_file(
         &self,
         session_id: i64,
@@ -215,6 +221,7 @@ impl AgenaClient {
         Ok((filename, bytes))
     }
 
+    /// Fetches the Git repository status for the default workspace.
     pub async fn git_status(&self) -> Result<agena_api::resource::GitStatusResource, ClientError> {
         self.get_json("/api/v1/git/status").await
     }
@@ -264,6 +271,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Creates a Git commit in the default workspace.
     pub async fn create_git_commit(
         &self,
         message: String,
@@ -271,6 +279,7 @@ impl AgenaClient {
         self.create_git_commit_in_workspace(None, message).await
     }
 
+    /// Creates a Git commit in a specific workspace by `workspace_id`.
     pub async fn create_git_commit_in_workspace(
         &self,
         workspace_id: Option<i64>,
@@ -283,6 +292,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Creates a Git pull request from the default workspace.
     pub async fn create_git_pull_request(
         &self,
         title: String,
@@ -294,6 +304,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Creates a Git pull request from a specific workspace by `workspace_id`.
     pub async fn create_git_pull_request_in_workspace(
         &self,
         workspace_id: Option<i64>,

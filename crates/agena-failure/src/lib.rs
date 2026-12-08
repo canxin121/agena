@@ -1,11 +1,30 @@
 //! Audience-aware failure semantics shared across Agena.
 //!
-//! A [`Failure`] is safe to persist and cross process boundaries. It carries
+//! A `Failure` is safe to persist and cross process boundaries. It carries
 //! machine semantics, a localisable user presentation, and (when relevant) a
 //! separate model-facing recovery message. It deliberately does **not** carry
 //! an error source, backtrace, raw provider response, SQL statement, or other
 //! diagnostic detail. Those stay in the producing layer and are correlated by
-//! [`FailureId`].
+//! `FailureId`.
+//!
+//! ## Modules
+//!
+//! - `diagnostic` — Formats full error source chains for operators and scrubs
+//!   raw diagnostic text into safe user/model root-cause messages.
+//! - `notice` — Encodes and decodes structured `Failure` payloads stored inside
+//!   notice text.
+//! - `code` — Common machine-readable `FailureCode` constructors.
+//!
+//! ## Core Types
+//!
+//! - `Failure` and `UserProblem` — Full failure records and their user/API
+//!   projection (excluding model feedback).
+//! - `FailureCategory`, `FailureResponsibility`, `FailureImpact` — Structured
+//!   error classification and blast-radius metadata.
+//! - `RetryDirective`, `RecoveryDirective`, `RetryProgress` — Automated retry
+//!   guidance, user recovery actions, and durable retry state.
+//! - `ModelFeedback` and `FieldIssue` — Closed, prompt-injection-safe feedback
+//!   projected back into model tool history.
 
 pub mod diagnostic;
 pub mod notice;
@@ -22,6 +41,7 @@ use uuid::Uuid;
 pub struct FailureId(pub Uuid);
 
 impl FailureId {
+    /// Generates a new random `FailureId`.
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
@@ -46,12 +66,14 @@ impl std::fmt::Display for FailureId {
 pub struct FailureCode(String);
 
 impl FailureCode {
+    /// Creates a new `FailureCode` from a non-empty machine-readable string.
     pub fn new(value: impl Into<String>) -> Self {
         let value = value.into();
         debug_assert!(!value.trim().is_empty(), "failure code must not be empty");
         Self(value)
     }
 
+    /// Returns the underlying failure code string slice.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -67,18 +89,31 @@ impl std::fmt::Display for FailureCode {
 #[serde(rename_all = "snake_case")]
 /// Machine category of a failure.
 pub enum FailureCategory {
+    /// Request parameters or payload failed validation.
     InvalidInput,
+    /// Referenced resource or entity does not exist.
     NotFound,
+    /// Operation conflicted with current resource state or concurrency rules.
     Conflict,
+    /// Explicit user approval is required before the operation can proceed.
     PermissionRequired,
+    /// Operation was blocked by active permission policy.
     PermissionDenied,
+    /// Caller or upstream dependency requires authentication or re-authentication.
     AuthenticationRequired,
+    /// Upstream service or local guard throttled the request.
     RateLimited,
+    /// Account, billing, or usage quota has been exhausted.
     QuotaExceeded,
+    /// Operation did not complete within its allotted time budget.
     Timeout,
+    /// An external service, plugin, or runtime dependency is unreachable or unhealthy.
     DependencyUnavailable,
+    /// Wire protocol, serialization, or framing contract was violated.
     ProtocolFailure,
+    /// Persisted state or payload failed integrity checks.
     DataCorruption,
+    /// Unexpected internal error inside the runtime or subsystem.
     Internal,
 }
 
@@ -86,9 +121,13 @@ pub enum FailureCategory {
 #[serde(rename_all = "snake_case")]
 /// Which party is responsible for resolving the failure.
 pub enum FailureResponsibility {
+    /// The caller supplied invalid input or invoked an unsupported operation.
     Caller,
+    /// Active security, permission, or governance policy blocked the action.
     Policy,
+    /// An upstream provider, external service, or plugin caused the failure.
     Dependency,
+    /// Agena's own runtime or storage layer encountered an unexpected fault.
     System,
 }
 
@@ -96,13 +135,21 @@ pub enum FailureResponsibility {
 #[serde(rename_all = "snake_case")]
 /// How a retry of the failed operation should behave.
 pub enum RetryDirective {
+    /// Do not retry this operation.
     Never,
+    /// Fix the invalid input or arguments before retrying.
     CorrectInput,
+    /// Wait for the user to approve, configure, or intervene before retrying.
     AfterUserAction,
+    /// Refresh stale state, credentials, or tokens before retrying.
     AfterRefresh,
+    /// Retry once immediately without backoff.
     ImmediateOnce,
+    /// Retry after an exponential or server-directed backoff delay.
     Backoff,
+    /// Switch to an alternative tool, provider, or strategy instead of repeating.
     UseAlternative,
+    /// Retryability could not be determined from the failure context.
     Unknown,
 }
 
@@ -110,15 +157,25 @@ pub enum RetryDirective {
 #[serde(rename_all = "snake_case")]
 /// User-facing recovery action for a failure.
 pub enum RecoveryDirective {
+    /// No specific user recovery action is available or required.
     None,
+    /// Reload or refresh the affected view or state.
     Refresh,
+    /// Sign in again or refresh authentication credentials.
     Reauthenticate,
+    /// Open settings to adjust configuration or credentials.
     OpenSettings,
+    /// Prompt the user to grant the missing permission.
     RequestPermission,
+    /// Ask the user for additional input or clarification.
     AskUser,
+    /// Offer a manual retry action to the user.
     Retry,
+    /// Prompt the user to select a different model, tool, or option.
     ChooseAlternative,
+    /// Restart the misbehaving plugin process.
     RestartPlugin,
+    /// Restart the Agena runtime process.
     RestartRuntime,
 }
 
@@ -126,12 +183,19 @@ pub enum RecoveryDirective {
 #[serde(rename_all = "snake_case")]
 /// Impact level of a failure on the operation or runtime.
 pub enum FailureImpact {
+    /// The request was rejected before mutating state.
     RequestRejected,
+    /// The requested operation failed to complete.
     OperationFailed,
+    /// Execution is paused awaiting permission or user input.
     OperationPaused,
+    /// Part of the operation succeeded while another part failed.
     PartialSuccess,
+    /// An asynchronous or background task failed outside the foreground turn.
     BackgroundTaskFailed,
+    /// The runtime remains alive but operates with reduced functionality.
     RuntimeDegraded,
+    /// The runtime could not initialize and must terminate.
     FatalStartupFailure,
 }
 
@@ -139,33 +203,47 @@ pub enum FailureImpact {
 /// the outcome changes. This is distinct from a failure's retry directive.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryProgress {
+    /// Current retry attempt number (1-based).
     pub attempt: u32,
+    /// Maximum number of retry attempts permitted.
     pub max_retries: u32,
+    /// Unix timestamp in milliseconds when the next attempt is scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_at_ms: Option<i64>,
     /// The server owns phase transitions. An elapsed backoff deadline alone
     /// does not mean that the next provider request has actually started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<RetryPhase>,
+    /// Unix timestamp in milliseconds when the current attempt started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<i64>,
+    /// Terminal or in-progress outcome of the retry sequence.
     pub outcome: RetryOutcome,
 }
 
+/// Active stage of an in-flight retry attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryPhase {
+    /// Waiting for the backoff timer before issuing the next request.
     Backoff,
+    /// Sending the retry request and waiting for the initial response.
     Requesting,
+    /// Receiving streamed output from the retried request.
     Streaming,
 }
 
+/// Lifecycle outcome of a retry sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetryOutcome {
+    /// Retries are still in progress.
     Retrying,
+    /// A retry attempt succeeded and execution recovered.
     Recovered,
+    /// All retry attempts failed or a non-retryable error occurred.
     Failed,
+    /// The retry sequence was cancelled before completion.
     Cancelled,
 }
 
@@ -173,8 +251,11 @@ pub enum RetryOutcome {
 /// that do not know `key`; it must never contain a source chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserPresentation {
+    /// Localization catalog key identifying the message template.
     pub key: String,
+    /// Safe, scrubbed English fallback prose when `key` is unknown to a client.
     pub fallback: String,
+    /// Optional secondary localization key for extended guidance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_key: Option<String>,
 }
@@ -235,6 +316,7 @@ impl UserPresentation {
 pub struct FieldIssue {
     #[serde(deserialize_with = "deserialize_safe_field_path")]
     field: String,
+    /// Machine classification of the validation error on this field.
     pub kind: FieldIssueKind,
     /// Scrubbed, bounded corrective guidance that survives model replay.
     #[serde(
@@ -249,14 +331,20 @@ pub struct FieldIssue {
 #[serde(rename_all = "snake_case")]
 /// Kind of a field issue.
 pub enum FieldIssueKind {
+    /// A required field was omitted or empty.
     Required,
+    /// The supplied value failed syntax or semantic validation.
     Invalid,
+    /// The numeric or length value fell outside permitted bounds.
     OutOfRange,
+    /// The value or feature is not supported in this context.
     Unsupported,
+    /// The identifier or path referenced by this field was not found.
     NotFound,
 }
 
 impl FieldIssue {
+    /// Creates a new `FieldIssue` with a sanitized field path.
     pub fn new(field: impl AsRef<str>, kind: FieldIssueKind) -> Self {
         Self {
             field: sanitize_field_path(field.as_ref()),
@@ -265,6 +353,7 @@ impl FieldIssue {
         }
     }
 
+    /// Attaches a scrubbed, length-bounded corrective hint to this field issue.
     pub fn with_hint(mut self, hint: impl AsRef<str>) -> Self {
         let hint = crate::diagnostic::user_message_with_context(hint.as_ref(), 140);
         if !hint.is_empty() {
@@ -273,6 +362,7 @@ impl FieldIssue {
         self
     }
 
+    /// Returns the sanitized field path associated with this issue.
     pub fn field(&self) -> &str {
         self.field.as_str()
     }
@@ -331,6 +421,7 @@ where
 /// project back into a prompt without trusting their producer's wording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelFeedback {
+    /// Closed machine kind controlling how the model should interpret this failure.
     pub kind: ModelFeedbackKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fields: Vec<FieldIssue>,
@@ -347,14 +438,23 @@ pub struct ModelFeedback {
 #[serde(rename_all = "snake_case")]
 /// Feedback kind returned to the model for a failed step.
 pub enum ModelFeedbackKind {
+    /// An internal tool implementation error occurred.
     InternalToolFailure,
+    /// One or more tool arguments failed validation.
     InvalidInput,
+    /// A glob, regex, or search pattern was syntactically invalid.
     InvalidPattern,
+    /// The requested tool is not available in the current session.
     ToolUnavailable,
+    /// Execution is paused waiting for user permission approval.
     PermissionRequired,
+    /// Execution is paused waiting for user input.
     UserInputRequired,
+    /// An external or bundled plugin failed during execution.
     PluginFailure,
+    /// Permission policy denied the tool invocation.
     PermissionDenied,
+    /// The user explicitly declined the requested action or input.
     UserDeclined,
 }
 
@@ -391,48 +491,59 @@ impl ModelFeedback {
         self.fields.len()
     }
 
+    /// Constructs feedback for an internal tool failure.
     pub fn internal_tool_failure() -> Self {
         Self::fixed(ModelFeedbackKind::InternalToolFailure)
     }
 
+    /// Constructs feedback for invalid tool input without per-field details.
     pub fn invalid_input() -> Self {
         Self::fixed(ModelFeedbackKind::InvalidInput)
     }
 
+    /// Constructs invalid-input feedback with up to 16 structured field issues.
     pub fn invalid_input_with_fields(fields: impl IntoIterator<Item = FieldIssue>) -> Self {
         let mut feedback = Self::invalid_input();
         feedback.fields = fields.into_iter().take(16).collect();
         feedback
     }
 
+    /// Constructs feedback for an invalid search or match pattern.
     pub fn invalid_pattern() -> Self {
         Self::fixed(ModelFeedbackKind::InvalidPattern)
     }
 
+    /// Constructs feedback indicating the requested tool is unavailable.
     pub fn tool_unavailable() -> Self {
         Self::fixed(ModelFeedbackKind::ToolUnavailable)
     }
 
+    /// Constructs feedback indicating user permission approval is required.
     pub fn permission_required() -> Self {
         Self::fixed(ModelFeedbackKind::PermissionRequired)
     }
 
+    /// Constructs feedback indicating user input is required to continue.
     pub fn user_input_required() -> Self {
         Self::fixed(ModelFeedbackKind::UserInputRequired)
     }
 
+    /// Constructs feedback for a plugin execution failure.
     pub fn plugin_failure() -> Self {
         Self::fixed(ModelFeedbackKind::PluginFailure)
     }
 
+    /// Constructs feedback indicating permission policy denied the call.
     pub fn permission_denied() -> Self {
         Self::fixed(ModelFeedbackKind::PermissionDenied)
     }
 
+    /// Constructs feedback indicating the user declined the prompt or action.
     pub fn user_declined() -> Self {
         Self::fixed(ModelFeedbackKind::UserDeclined)
     }
 
+    /// Returns the recommended `RetryDirective` for this model feedback kind.
     pub fn retry(&self) -> RetryDirective {
         match self.kind {
             ModelFeedbackKind::InternalToolFailure
@@ -449,6 +560,7 @@ impl ModelFeedback {
         }
     }
 
+    /// Renders the safe model-facing message for tool history replay.
     pub fn message(&self) -> String {
         // Structured field issues are the strongest corrective signal; they
         // take precedence over free-text. Otherwise a scrubbed root cause
@@ -510,6 +622,7 @@ impl ModelFeedback {
 }
 
 impl FieldIssueKind {
+    /// Returns the human-readable lowercase label for this field issue kind.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Required => "required",
@@ -524,19 +637,29 @@ impl FieldIssueKind {
 /// Safe failure record used by state, wire, and presentation layers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
+    /// Unique correlation identifier for this failure occurrence.
     pub id: FailureId,
+    /// Stable machine-readable failure code.
     pub code: FailureCode,
+    /// High-level machine category.
     pub category: FailureCategory,
+    /// Party responsible for resolving the failure.
     pub responsibility: FailureResponsibility,
+    /// Guidance on whether and how the operation may be retried.
     pub retry: RetryDirective,
+    /// Suggested user-facing recovery action.
     pub recovery: RecoveryDirective,
+    /// Severity and scope of impact on the operation or runtime.
     pub impact: FailureImpact,
+    /// Localisable, scrubbed user-facing message.
     pub user: UserPresentation,
+    /// Optional closed feedback safe to project into model tool history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelFeedback>,
 }
 
 impl Failure {
+    /// Creates a new `Failure` with a fresh `FailureId` and no model feedback.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         code: FailureCode,
@@ -560,11 +683,14 @@ impl Failure {
         }
     }
 
+    /// Attaches closed model-facing feedback to this failure.
     pub fn with_model_feedback(mut self, model: ModelFeedback) -> Self {
         self.model = Some(model);
         self
     }
 
+    /// Returns `true` for internal or data-corruption failures that warrant
+    /// surfacing a support correlation `FailureId`.
     pub fn is_unexpected(&self) -> bool {
         matches!(
             self.category,
@@ -579,17 +705,26 @@ impl Failure {
 /// User-facing transports must serialize this type instead of [`Failure`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserProblem {
+    /// Unique correlation identifier for this failure occurrence.
     pub id: FailureId,
+    /// Stable machine-readable failure code.
     pub code: FailureCode,
+    /// High-level machine category.
     pub category: FailureCategory,
+    /// Party responsible for resolving the failure.
     pub responsibility: FailureResponsibility,
+    /// Guidance on whether and how the operation may be retried.
     pub retry: RetryDirective,
+    /// Suggested user-facing recovery action.
     pub recovery: RecoveryDirective,
+    /// Severity and scope of impact on the operation or runtime.
     pub impact: FailureImpact,
+    /// Localisable, scrubbed user-facing message.
     pub user: UserPresentation,
 }
 
 impl UserProblem {
+    /// Returns `true` for internal or data-corruption failures.
     pub fn is_unexpected(&self) -> bool {
         matches!(
             self.category,
@@ -649,14 +784,17 @@ impl From<UserProblem> for Failure {
 pub mod code {
     use super::FailureCode;
 
+    /// Returns the standard code for unexpected internal failures (`internal.unexpected`).
     pub fn internal_unexpected() -> FailureCode {
         FailureCode::new("internal.unexpected")
     }
 
+    /// Returns the standard code for invalid caller requests (`request.invalid`).
     pub fn request_invalid() -> FailureCode {
         FailureCode::new("request.invalid")
     }
 
+    /// Returns the standard code for unavailable dependencies (`dependency.unavailable`).
     pub fn dependency_unavailable() -> FailureCode {
         FailureCode::new("dependency.unavailable")
     }

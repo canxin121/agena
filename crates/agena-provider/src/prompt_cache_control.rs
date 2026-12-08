@@ -8,6 +8,7 @@ pub struct PromptCacheControl {
 }
 
 impl PromptCacheControl {
+    /// Creates an `"ephemeral"` prompt cache-control directive.
     pub fn ephemeral() -> Self {
         Self {
             kind: "ephemeral".to_owned(),
@@ -15,6 +16,8 @@ impl PromptCacheControl {
     }
 }
 
+/// Selects up to two leading system-block indices and up to two trailing
+/// non-system message indices as prompt-cache breakpoints.
 pub fn select_cache_target_indices(system_flags: &[bool]) -> Vec<usize> {
     let mut targets = system_flags
         .iter()

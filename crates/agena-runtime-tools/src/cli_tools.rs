@@ -27,6 +27,7 @@ struct CachedInventory {
     inventory: CliInventory,
 }
 
+/// Availability status and metadata for one probed host CLI executable.
 #[derive(Debug, Clone, Serialize)]
 pub struct CliAvailability {
     pub name: String,
@@ -42,6 +43,7 @@ pub struct CliAvailability {
     pub probe_error: Option<String>,
 }
 
+/// Cached inventory of host CLI tools probed for prompt and runtime hints.
 #[derive(Debug, Clone, Serialize)]
 pub struct CliInventory {
     pub tools: Vec<CliAvailability>,
@@ -50,6 +52,7 @@ pub struct CliInventory {
 }
 
 impl CliInventory {
+    /// Returns the names of all probed CLI tools that were found on `PATH`.
     pub fn available_names(&self) -> Vec<&str> {
         self.tools
             .iter()

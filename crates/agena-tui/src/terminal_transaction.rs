@@ -28,6 +28,7 @@ pub enum ProtocolProgress {
 }
 
 impl ProtocolTransactionState {
+    /// Advances the protocol transaction state machine with a received `TerminalResponse`.
     pub fn observe(&mut self, response: TerminalResponse) -> ProtocolProgress {
         match self {
             Self::StartupBarrier => {

@@ -464,6 +464,7 @@ impl PersistedTaskTracker {
     }
 }
 
+/// Callback interface supplying interactive inputs from an MCP App view to a running task.
 #[async_trait::async_trait]
 pub trait McpTaskViewInputs: Send + Sync {
     fn clear_inputs(&self);
@@ -1277,11 +1278,13 @@ impl McpConnectionManager {
         Ok(())
     }
 
+    /// Lists all persisted async MCP tasks as redacted public views.
     pub async fn list_persisted_tasks(&self) -> McpResult<Vec<McpPersistedTask>> {
         let tasks = self.task_persistence().list_raw().await?;
         Ok(tasks.iter().map(McpPersistedTask::public_view).collect())
     }
 
+    /// Fetches a single persisted async MCP task by `local_id` as a public view.
     pub async fn get_persisted_task(&self, local_id: &str) -> McpResult<Option<McpPersistedTask>> {
         Ok(self
             .task_persistence()

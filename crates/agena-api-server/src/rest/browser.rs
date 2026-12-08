@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 
 use super::{AppState, IntoResponse, Json, Path, ServerError, State};
 
+/// HTTP handler listing managed browser tabs owned by a session.
 pub async fn list_browser_tabs(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -16,6 +17,7 @@ pub async fn list_browser_tabs(
     browser_command(&state, session_id, BrowserControlCommand::List).await
 }
 
+/// HTTP handler executing a control action on a session's managed browser.
 pub async fn control_browser(
     State(state): State<AppState>,
     Path(session_id): Path<i64>,
@@ -24,10 +26,12 @@ pub async fn control_browser(
     browser_command(&state, session_id, command).await
 }
 
+/// HTTP handler listing all managed browser tabs across sessions.
 pub async fn list_all_browsers(State(state): State<AppState>) -> Result<Response, ServerError> {
     global_browser_command(&state, BrowserControlCommand::ListAll).await
 }
 
+/// HTTP handler executing a control action on the global managed browser.
 pub async fn control_global_browser(
     State(state): State<AppState>,
     Json(command): Json<BrowserControlCommand>,
@@ -35,6 +39,7 @@ pub async fn control_global_browser(
     global_browser_command(&state, command).await
 }
 
+/// HTTP handler opening an SSE stream of global browser state updates.
 pub async fn stream_global_browser(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -49,6 +54,7 @@ pub async fn stream_global_browser(
         .on_upgrade(move |socket| run_browser_stream(socket, handle)))
 }
 
+/// HTTP handler opening an SSE stream of session-scoped browser state updates.
 pub async fn stream_session_browser(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,

@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+/// HTTP handler returning the paginated projection of file edits recorded in a session.
 pub async fn get_session_file_changes(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(id): Path<i64>,

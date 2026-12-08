@@ -14,6 +14,7 @@ pub enum TokenUsageStatus {
 }
 
 impl TokenUsageStatus {
+    /// Formats this token usage status into a compact display label.
     pub fn label(self) -> String {
         match self {
             Self::PercentUsed(percent_used) => format_token_progress_label(percent_used),
@@ -60,6 +61,7 @@ pub fn session_summary_status_parts(
     parts
 }
 
+/// Formats a percentage value (capped at 100%) as a token usage label.
 pub fn format_token_progress_label(percent_used: u64) -> String {
     format!("{}%", percent_used.min(100))
 }

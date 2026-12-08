@@ -35,6 +35,7 @@ pub struct PromptCacheShape {
 }
 
 impl PromptCacheShape {
+    /// Creates an empty cache shape for `provider_id`.
     pub fn new(provider_id: impl Into<String>) -> Self {
         Self {
             provider_id: provider_id.into(),
@@ -42,6 +43,7 @@ impl PromptCacheShape {
         }
     }
 
+    /// Creates a cache shape for `provider_id` populated from `fields`.
     pub fn from_fields<K, V>(
         provider_id: impl Into<String>,
         fields: impl IntoIterator<Item = (K, V)>,
@@ -59,10 +61,13 @@ impl PromptCacheShape {
         }
     }
 
+    /// Returns the provider ID associated with this cache shape.
     pub fn provider_id(&self) -> &str {
         self.provider_id.as_str()
     }
 
+    /// Serializes `value` into a deterministic JSON string for inclusion in a
+    /// cache shape field, falling back to a unique token on serialization error.
     pub fn json_field_value<T>(value: &T) -> String
     where
         T: Serialize,
@@ -70,14 +75,17 @@ impl PromptCacheShape {
         cache_shape_json(value, "serialize prompt-cache shape field")
     }
 
+    /// Inserts or replaces a string field in the cache shape.
     pub fn insert_string(&mut self, key: impl Into<String>, value: impl Into<String>) {
         self.fields.insert(key.into(), value.into());
     }
 
+    /// Inserts or replaces a boolean field in the cache shape.
     pub fn insert_bool(&mut self, key: impl Into<String>, value: bool) {
         self.fields.insert(key.into(), value.to_string());
     }
 
+    /// Serializes `value` as JSON and inserts it under `key`.
     pub fn insert_json<T>(&mut self, key: impl Into<String>, value: &T)
     where
         T: Serialize,
@@ -86,6 +94,7 @@ impl PromptCacheShape {
         self.fields.insert(key.into(), encoded);
     }
 
+    /// Merges all fields from `shape` into `self` under `<prefix>.*` keys.
     pub fn extend_prefixed(&mut self, prefix: &str, shape: &PromptCacheShape) {
         let prefix = prefix.trim().trim_matches('.');
         if prefix.is_empty() {
@@ -101,6 +110,8 @@ impl PromptCacheShape {
         }
     }
 
+    /// Computes a hex-encoded SHA-256 fingerprint over the provider ID and all
+    /// sorted fields.
     pub fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(self.provider_id.len().to_le_bytes());
@@ -115,6 +126,7 @@ impl PromptCacheShape {
         hex::encode(hasher.finalize())
     }
 
+    /// Computes the field-level diff between two optional prompt-cache shapes.
     pub fn diff(previous: Option<&Self>, current: Option<&Self>) -> PromptCacheShapeDiff {
         let mut keys = BTreeSet::new();
         if let Some(shape) = previous {
@@ -169,10 +181,12 @@ pub struct PromptCacheShapeDiff {
 }
 
 impl PromptCacheShapeDiff {
+    /// Returns `true` when no cache-shape fields changed.
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
 
+    /// Returns the sorted list of field keys that changed.
     pub fn changed_keys(&self) -> Vec<&str> {
         self.changes
             .iter()

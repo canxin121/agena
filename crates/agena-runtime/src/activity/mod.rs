@@ -1,5 +1,6 @@
 //! Internal activity observations for notifications and runtime invalidation.
 
+/// In-memory activity registry tracking live runtime, monitor, and background-task observations.
 pub mod registry;
 pub(crate) mod state;
 

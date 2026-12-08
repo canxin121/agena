@@ -6,8 +6,10 @@ use crate::{ActivityId, ExecutionId};
 #[serde(rename_all = "snake_case")]
 /// Strategy used to compact a prompt.
 pub enum PromptCompactionStrategy {
+    /// Summarizes older turns locally via a compaction prompt.
     #[default]
     LocalSummary,
+    /// Uses OpenAI Responses native server-side compaction.
     OpenAiResponses,
 }
 
@@ -15,9 +17,12 @@ pub enum PromptCompactionStrategy {
 #[serde(rename_all = "snake_case")]
 /// What triggered prompt compaction.
 pub enum PromptCompactionTrigger {
+    /// Explicitly initiated by the user.
     #[default]
     Manual,
+    /// Proactively triggered when token usage crossed the auto-compaction threshold.
     Auto,
+    /// Reactively triggered after hitting a provider context-length error.
     Reactive,
 }
 
@@ -45,10 +50,12 @@ pub struct PromptCompactionCompletedEvent {
 }
 
 impl PromptCompactionActivity {
+    /// Returns the number of prompt tokens removed by compaction.
     pub fn reduced_tokens(&self) -> u64 {
         self.before_tokens.saturating_sub(self.after_tokens)
     }
 
+    /// Returns the percentage of prompt tokens removed (`0.0..=100.0`).
     pub fn reduction_percent(&self) -> f64 {
         if self.before_tokens == 0 {
             return 0.0;

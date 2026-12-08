@@ -47,6 +47,7 @@ impl From<agena_runtime::RuntimeMetricsSnapshot> for RuntimeMetricsResource {
     }
 }
 
+/// Projects a runtime background task snapshot into its API resource representation.
 pub fn runtime_background_task_resource(
     value: agena_runtime::RuntimeBackgroundTask,
 ) -> agena_api::resource::RuntimeBackgroundTaskResource {

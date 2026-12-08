@@ -8,10 +8,12 @@ pub struct StructuredObject {
 }
 
 impl StructuredObject {
+    /// Returns `true` when this object contains no fields.
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
 
+    /// Looks up the first field with the given `name`.
     pub fn get(&self, name: &str) -> Option<&StructuredValue> {
         self.fields
             .iter()
@@ -30,10 +32,13 @@ pub struct StructuredField {
 #[serde(tag = "kind", rename_all = "snake_case")]
 /// A structured value (null, boolean, number, string, array, object).
 pub enum StructuredValue {
+    /// JSON `null`.
     Null,
+    /// Boolean value.
     Boolean {
         value: bool,
     },
+    /// Signed 64-bit integer value.
     Integer {
         value: i64,
     },
@@ -41,18 +46,22 @@ pub enum StructuredValue {
     Number {
         value: String,
     },
+    /// UTF-8 string value.
     Text {
         value: String,
     },
+    /// Ordered sequence of structured values.
     Array {
         items: Vec<StructuredValue>,
     },
+    /// Ordered list of named fields.
     Object {
         fields: Vec<StructuredField>,
     },
 }
 
 impl StructuredValue {
+    /// Borrows the string contents if this value is `StructuredValue::Text`.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text { value } => Some(value.as_str()),
@@ -60,6 +69,7 @@ impl StructuredValue {
         }
     }
 
+    /// Borrows the slice of items if this value is `StructuredValue::Array`.
     pub fn as_array(&self) -> Option<&[StructuredValue]> {
         match self {
             Self::Array { items } => Some(items.as_slice()),

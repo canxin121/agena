@@ -28,6 +28,7 @@ pub struct DecisionDialogSpec<'a> {
 
 impl<'a> DecisionDialogSpec<'a> {
     #[allow(clippy::too_many_arguments)]
+    /// Creates a `DecisionDialogSpec` with title, body text, and choice configuration.
     pub fn new(
         title: Cow<'a, str>,
         body: &'a Text<'a>,
@@ -61,6 +62,7 @@ impl<'a> DecisionDialogSpec<'a> {
     }
 }
 
+/// Renders a modal decision dialog into `area`.
 pub fn render_decision_dialog(
     frame: &mut Frame,
     area: Rect,

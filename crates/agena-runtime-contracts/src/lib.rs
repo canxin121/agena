@@ -7,9 +7,12 @@
 //!
 //! It defines the shared authorization, identity, part, permission, and
 //! provider-state surfaces ([`authorization`], [`identity`], [`part`],
-//! [`permission`], [`provider_state`]) plus cross-cutting contracts such as
-//! [`ToolSessionContext`], [`RuntimeRequestContext`],
-//! [`NeutralToolExecutionResult`], and [`ConfigSnapshot`].
+//! [`permission`], [`provider_state`]), shell command classification
+//! ([`command_class`]), and typed transcript part payloads
+//! ([`part_content`]), plus cross-cutting contracts such as
+//! [`ToolSessionContext`], [`ChannelAccessVerifier`],
+//! [`RuntimeRequestContext`], [`NeutralToolExecutionResult`], and
+//! [`ConfigSnapshot`].
 
 use serde::{Deserialize, Serialize};
 
@@ -24,13 +27,15 @@ pub mod provider_state;
 pub use part::*;
 pub use provider_state::PartProviderState;
 
-/// Session state needed by tool execution, kept as a neutral port so neither
-/// the tool executor nor session core depends on the other's implementation.
+/// Verifies that a session's channel authority is permitted to execute tools.
 #[async_trait::async_trait]
 pub trait ChannelAccessVerifier: std::fmt::Debug + Send + Sync {
+    /// Validate the supplied channel authority, returning an error reason when denied.
     async fn authorize(&self, authority: &agena_domain::ChannelAuthority) -> Result<(), String>;
 }
 
+/// Session state needed by tool execution, kept as a neutral port so neither
+/// the tool executor nor session core depends on the other's implementation.
 pub trait ToolSessionContext {
     /// True for a trusted session with no project workspace.
     fn is_global(&self) -> bool {
@@ -48,9 +53,11 @@ pub trait ToolSessionContext {
             agena_domain::SessionKind::Project
         }
     }
+    /// Whether this session is a root conversation or a delegated subagent.
     fn relation_kind(&self) -> agena_domain::SessionRelationKind {
         agena_domain::SessionRelationKind::Root
     }
+    /// Optional conversation metadata describing the active session mode.
     fn conversation(&self) -> Option<&agena_domain::SessionConversation> {
         None
     }
@@ -60,12 +67,17 @@ pub trait ToolSessionContext {
     fn session_id(&self) -> Option<i64> {
         None
     }
+    /// Effective workspace root directory for relative path resolution, if any.
     fn effective_workspace_root(&self) -> Option<&std::path::Path>;
+    /// Additional registered working directories accessible to this session.
     fn additional_working_directories(&self) -> &[agena_domain::SessionWorkingDirectory] {
         &[]
     }
+    /// Effective permission configuration applied to tool invocations in this session.
     fn effective_permission(&self) -> &authorization::PermissionConfig;
+    /// Upper-bound permission ceiling that effective permissions cannot exceed.
     fn permission_ceiling(&self) -> &authorization::PermissionConfig;
+    /// Independent permission ceiling layers intersected during authorization.
     fn permission_ceiling_layers(&self) -> &[authorization::PermissionConfig] {
         &[]
     }
@@ -75,10 +87,13 @@ pub trait ToolSessionContext {
     fn execution_settings(&self) -> Option<(bool, bool)> {
         None
     }
+    /// Tool names unconditionally denied by the session's capability configuration.
     fn capability_denied_tool_names(&self) -> &std::collections::BTreeSet<String>;
+    /// Optional channel authority bound to this session for external messaging channels.
     fn channel_authority(&self) -> Option<&agena_domain::ChannelAuthority> {
         None
     }
+    /// Optional verifier used to authorize [`Self::channel_authority`] at runtime.
     fn channel_verifier(&self) -> Option<std::sync::Arc<dyn ChannelAccessVerifier>> {
         None
     }
@@ -92,6 +107,7 @@ pub struct RuntimeRequestContext {
 }
 
 impl RuntimeRequestContext {
+    /// Create a request context with the given `request_id` and no cancellation key.
     pub fn new(request_id: impl Into<String>) -> Self {
         Self {
             request_id: request_id.into(),

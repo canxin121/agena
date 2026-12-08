@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use crate::error::McpResult;
 
+/// Asynchronous key-value JSON persistence interface for MCP client state.
 #[async_trait::async_trait]
 pub trait McpStateStore: Send + Sync {
     async fn get_json(&self, key: &str) -> McpResult<Option<String>>;

@@ -107,6 +107,7 @@ pub struct UserInputQuestion {
 }
 
 impl UserInputQuestion {
+    /// Returns the option index that accepts free-form custom input, if any.
     pub fn custom_option_index(&self) -> Option<usize> {
         self.options
             .iter()
@@ -115,6 +116,7 @@ impl UserInputQuestion {
     }
 }
 
+/// Serde helper returning `true` when the `answers` map is empty.
 pub fn user_input_answers_is_empty(value: &BTreeMap<String, Vec<String>>) -> bool {
     value.is_empty()
 }
@@ -175,26 +177,31 @@ pub struct OperationUserInput {
 }
 
 impl OperationUserInput {
+    /// Returns `true` when no user-input records have been attached.
     pub fn is_empty(&self) -> bool {
         self.requests.is_empty()
     }
 
+    /// Iterates over user-input requests that have not yet received a reply.
     pub fn awaiting(&self) -> impl Iterator<Item = &OperationUserInputRecord> {
         self.requests.iter().filter(|record| record.reply.is_none())
     }
 
+    /// Looks up a user-input record by `request_id`.
     pub fn find(&self, request_id: &str) -> Option<&OperationUserInputRecord> {
         self.requests
             .iter()
             .find(|record| record.request.request_id == request_id)
     }
 
+    /// Looks up a mutable user-input record by `request_id`.
     pub fn find_mut(&mut self, request_id: &str) -> Option<&mut OperationUserInputRecord> {
         self.requests
             .iter_mut()
             .find(|record| record.request.request_id == request_id)
     }
 
+    /// Appends a pending `request` if its `request_id` is not already recorded.
     pub fn push_pending(&mut self, request: UserInputRequest) -> bool {
         if self.find(request.request_id.as_str()).is_some() {
             return false;
@@ -207,6 +214,7 @@ impl OperationUserInput {
         true
     }
 
+    /// Records `reply` for an unanswered request, returning `false` if unknown or already answered.
     pub fn record_reply(&mut self, reply: UserInputReply, replied_at_ms: i64) -> bool {
         let Some(record) = self.find_mut(reply.request_id.as_str()) else {
             return false;

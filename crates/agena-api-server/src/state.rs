@@ -22,6 +22,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Constructs transport state from an initialized `Application` facade.
     pub fn from_application(application: Application) -> Self {
         let server = application.server_identity().clone();
         Self {
@@ -35,6 +36,7 @@ impl AppState {
         }
     }
 
+    /// Returns the server identity advertised in health and discovery payloads.
     pub fn server(&self) -> &agena_api::resource::ServerIdentityResource {
         &self.server
     }
@@ -53,6 +55,7 @@ impl AppState {
             .clone())
     }
 
+    /// Returns a reference to the underlying `Application` facade.
     pub fn application(&self) -> &Application {
         &self.application
     }
@@ -80,26 +83,32 @@ impl AppState {
         Ok(self.clone())
     }
 
+    /// Allocates a monotonically increasing process-local operator call ID.
     pub fn next_operator_call_id(&self) -> i64 {
         self.next_operator_call_id.fetch_add(1, Ordering::SeqCst)
     }
 
+    /// Returns the core `ApplicationService` backing session and workspace operations.
     pub fn service(&self) -> &agena_application::service::ApplicationService {
         self.application.service()
     }
 
+    /// Returns the plugin runtime service handle.
     pub fn plugin_runtime(&self) -> &Arc<dyn agena_runtime::PluginRuntimeService> {
         self.application.plugin_runtime()
     }
 
+    /// Returns the runtime control service handle.
     pub fn runtime_control(&self) -> &Arc<dyn agena_runtime::RuntimeControlService> {
         self.application.runtime_control()
     }
 
+    /// Returns the underlying SQLite `SessionKernel` when storage is available.
     pub fn session_kernel(&self) -> Result<&agena_storage::kernel::SessionKernel, ServerError> {
         self.application.session_kernel().map_err(ServerError::from)
     }
 
+    /// Returns the runtime live-signal service for ephemeral stream subscriptions.
     pub fn live_signals(
         &self,
     ) -> Result<Arc<dyn agena_runtime::RuntimeLiveSignalService>, ServerError> {

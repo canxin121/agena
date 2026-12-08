@@ -15,6 +15,7 @@ fn search_pagination(
     }
 }
 
+/// Dispatches a read-only `Query` against `Application` and returns its `QueryResult`.
 pub async fn dispatch_query(
     state: &super::Application,
     query: Query,

@@ -6,13 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::ArtifactRef;
 
+/// Media category of an attachment.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
+    /// Raster or vector image.
     Image,
+    /// Audio recording or clip.
     Audio,
+    /// Video clip.
     Video,
+    /// Portable Document Format document.
     Pdf,
+    /// Generic binary or text file.
     File,
 }
 
@@ -35,6 +41,7 @@ impl fmt::Display for AttachmentKind {
 }
 
 impl AttachmentKind {
+    /// Infers an `AttachmentKind` from a MIME type and optional filename/path hint.
     pub fn detect(mime: &str, hint: Option<&str>) -> Self {
         let normalized_mime = mime.trim().to_ascii_lowercase();
         if normalized_mime.starts_with("image/") {
@@ -82,15 +89,19 @@ impl AttachmentKind {
     }
 }
 
+/// Where an attachment's bytes are stored or referenced.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum AttachmentSource {
+    /// Remote HTTP/HTTPS URL.
     Url {
         url: String,
     },
+    /// RFC 2397 `data:` URI.
     DataUrl {
         url: String,
     },
+    /// Raw base64-encoded bytes.
     Base64 {
         data: String,
     },
@@ -99,9 +110,11 @@ pub enum AttachmentSource {
         route: String,
         data: String,
     },
+    /// Provider-hosted file identifier.
     FileId {
         file_id: String,
     },
+    /// Local filesystem path.
     LocalPath {
         path: String,
     },
@@ -118,6 +131,7 @@ pub enum AttachmentSource {
 }
 
 impl AttachmentSource {
+    /// Returns a short non-empty display hint (URL, path, file ID, or media tag), if available.
     pub fn summary_hint(&self) -> Option<&str> {
         let value = match self {
             Self::Url { url } | Self::DataUrl { url } => url,
@@ -129,6 +143,7 @@ impl AttachmentSource {
         };
         (!value.trim().is_empty()).then_some(value.as_str())
     }
+    /// Returns `true` if the attachment bytes have degraded to `Unavailable`.
     pub fn is_unavailable(&self) -> bool {
         matches!(self, Self::Unavailable { .. })
     }
@@ -147,6 +162,7 @@ impl AttachmentSource {
     }
 }
 
+/// Metadata and source locator for a single attached file or media item.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AttachmentItem {
     pub kind: AttachmentKind,
@@ -172,6 +188,7 @@ pub struct AttachmentItem {
 }
 
 impl AttachmentItem {
+    /// Returns the best human-readable label for this attachment (filename, title, source hint, or kind).
     pub fn summary_label(&self) -> String {
         self.filename
             .as_deref()
@@ -229,6 +246,7 @@ impl From<ArtifactRef> for AttachmentItem {
     }
 }
 
+/// Message part container holding one or more `AttachmentItem`s.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct AttachmentPart {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, Default)]
+/// Client-local disclosure and legend toggle state for inline UI blocks.
 pub struct InlinePresentation {
     /// Local disclosure/legend state. Never transmitted to the model or server.
     pub open: BTreeSet<String>,
@@ -29,6 +30,7 @@ pub struct InlinePresentation {
     pub hidden_series: BTreeMap<String, BTreeSet<usize>>,
 }
 #[derive(Debug, Clone, Default)]
+/// Source text, inline UI documents, and per-node UI state for a rendered reply.
 pub struct InlineReply {
     pub source: String,
     pub documents: InlineUiReferences,
@@ -39,6 +41,7 @@ pub struct InlineReply {
     pub focused: bool,
 }
 impl InlineReply {
+    /// Expands inline references into plain copyable text using current UI states.
     pub fn copy_text(&self) -> String {
         agena_domain::expand_inline_references_with(
             &self.source,
@@ -53,6 +56,7 @@ impl InlineReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Identifies an interactive control node within an inline UI document block.
 pub struct InlineControl {
     pub reference: String,
     pub block: String,
@@ -60,6 +64,7 @@ pub struct InlineControl {
     pub event: InlineEvent,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// User interaction event targeting an `InlineControl`.
 pub enum InlineEvent {
     Open,
     Reset,
@@ -72,10 +77,12 @@ pub enum InlineEvent {
     Series(usize),
 }
 
+/// Renders an `InlineReply` into styled `RenderedLine` rows at `width`.
 pub fn render_reply(reply: &InlineReply, width: u16, i18n: &I18n) -> Vec<RenderedLine> {
     crate::renderer::render_inline_reply_document(reply, width.max(1), i18n)
 }
 
+/// Renders a single `InlineDocument` referenced within a reply.
 pub fn render_document(
     document: &InlineDocument,
     reference: &str,

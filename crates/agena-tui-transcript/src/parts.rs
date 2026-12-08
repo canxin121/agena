@@ -53,6 +53,7 @@ pub struct TranscriptFold {
     pub next_cursor: Option<String>,
 }
 
+/// Extracts `TranscriptFold` ranges from a paginated `SessionPartsResource` window.
 pub fn folds_from_run_window(page: &agena_api::live::SessionPartsResource) -> Vec<TranscriptFold> {
     page.runs
         .iter()

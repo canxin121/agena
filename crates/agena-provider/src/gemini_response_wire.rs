@@ -33,6 +33,7 @@ pub struct GeminiCandidate {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Prompt-level safety feedback and optional block reason returned by Gemini.
 pub struct GeminiPromptFeedback {
     #[serde(default)]
     pub block_reason: Option<String>,

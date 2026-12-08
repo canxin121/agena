@@ -54,6 +54,7 @@ pub struct TuiStatusLineConfig {
 }
 
 impl TuiConfig {
+    /// Resolves the active `ThemePalette` from user preference and detected terminal background.
     pub fn palette(&self, detected_background: Option<TerminalRgb>) -> ThemePalette {
         match self.color_scheme {
             ColorSchemePreference::Dark => ThemePalette::for_scheme(ColorScheme::Dark),

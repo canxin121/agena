@@ -37,6 +37,7 @@ pub(crate) use agena_runtime_config::{
     MCP_PLUGIN_ID, McpConfig, McpRuntimeConfig, mcp_config_from_plugins,
 };
 
+/// Returns `true` when the built-in static `agena.mcp` plugin bridge is enabled in `plugins`.
 pub fn mcp_static_bridge_enabled(plugins: &PluginsConfig) -> bool {
     plugins
         .list
@@ -47,6 +48,7 @@ pub fn mcp_static_bridge_enabled(plugins: &PluginsConfig) -> bool {
         })
 }
 
+/// Builds an `McpManager` from `config` using default runtime state and secret storage.
 #[allow(dead_code)]
 pub async fn build_mcp_manager(
     config: &McpConfig,
@@ -57,6 +59,7 @@ pub async fn build_mcp_manager(
     build_mcp_manager_with_state(config, client_name, client_version, workspace_root, None).await
 }
 
+/// Builds an `McpManager` from `config` with explicit state, secret store, and sandbox/permission hooks.
 pub async fn build_mcp_manager_with_state(
     config: &McpConfig,
     client_name: impl Into<String>,
@@ -142,6 +145,7 @@ pub async fn build_configured_mcp_manager(
     .await
 }
 
+/// Extracts MCP configuration from `plugins` and builds an `McpManager` when the static bridge is enabled.
 pub async fn build_configured_mcp_manager_with_state(
     plugins: &PluginsConfig,
     client_name: impl Into<String>,

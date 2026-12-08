@@ -626,7 +626,18 @@ directory does not clone a second copy.
 
 ## Architecture documentation
 
-Crate documentation is generated from the Rust sources:
+Build the unified workspace Rustdoc portal (hosted by the zero-dependency
+`agena-docs` crate, which includes the layered architecture overview, crate
+navigation table, role-based reading paths, and mounted `docs/` guides):
+
+```sh
+./scripts/build-docs.sh
+```
+
+The script runs `cargo doc --workspace --no-deps "$@"` and generates
+`target/doc/index.html` (redirecting to `agena_docs/index.html` with fallback
+links to core crates). Pass extra `cargo doc` flags directly, for example
+`./scripts/build-docs.sh --open`. You can also invoke Cargo directly:
 
 ```sh
 cargo doc --workspace --no-deps --open

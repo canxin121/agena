@@ -13,6 +13,7 @@ use ratatui::{
 use std::cell::{Cell, RefCell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Scrollable presentation state and rendered line cache for the plan viewer.
 pub struct PlanViewerPresentation {
     scroll: Cell<u16>,
     max_scroll: Cell<u16>,
@@ -30,15 +31,19 @@ impl Default for PlanViewerPresentation {
 }
 
 impl PlanViewerPresentation {
+    /// Creates a new `PlanViewerPresentation` positioned at the top.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Returns the current vertical scroll offset in lines.
     pub fn scroll(&self) -> u16 {
         self.scroll.get()
     }
+    /// Sets the vertical scroll offset, clamped to the maximum scroll bound.
     pub fn scroll_to(&mut self, scroll: u16) {
         self.scroll.set(scroll.min(self.max_scroll.get()));
     }
+    /// Adjusts the vertical scroll offset by `delta`, clamped to valid bounds.
     pub fn scroll_by(&mut self, delta: i64) {
         self.scroll.set(
             (i64::from(self.scroll.get()) + delta).clamp(0, i64::from(self.max_scroll.get()))
@@ -48,6 +53,7 @@ impl PlanViewerPresentation {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Renders the scrollable plan viewer widget into `area`.
 pub fn render_plan_viewer(
     frame: &mut Frame,
     area: Rect,

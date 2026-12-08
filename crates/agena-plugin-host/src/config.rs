@@ -17,16 +17,20 @@ pub use crate::quota::QuotaConfig;
 #[serde(default, deny_unknown_fields)]
 /// Top-level plugin configuration.
 pub struct PluginsConfig {
+    /// Host-level runtime settings including timeouts, quotas, and trusted signing keys.
     #[serde(default, skip_serializing_if = "PluginHostConfig::is_default")]
     pub host: PluginHostConfig,
+    /// Policy configuration applied across loaded plugins.
     #[serde(default, skip_serializing_if = "PluginPolicyConfig::is_default")]
     pub policy: PluginPolicyConfig,
+    /// Map of configured plugin entries keyed by canonical plugin id (`namespace.name`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub list: BTreeMap<String, ConfiguredPlugin>,
     /// Named deployment layers. Runtime resolves these after bundled plugin
     /// defaults are injected, then every downstream consumer reads only `list`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, crate::profiles::PluginProfile>,
+    /// Ordered list of profile names to apply on top of `list`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_profiles: Vec<String>,
     /// Runtime-only provenance of the already-resolved profile layers.
@@ -53,6 +57,7 @@ impl PluginsConfig {
         Ok(())
     }
 
+    /// Return the resolved plugin list and provenance metadata without mutating `self`.
     pub fn resolved_profile_view(
         &self,
     ) -> Result<crate::profiles::PluginProfileResolution, String> {
@@ -72,6 +77,7 @@ impl PluginsConfig {
 pub struct PluginPolicyConfig {}
 
 impl PluginPolicyConfig {
+    /// Return `true` when all policy settings equal their default values.
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
@@ -81,6 +87,7 @@ impl PluginPolicyConfig {
 #[serde(default)]
 /// Configuration of the plugin host.
 pub struct PluginHostConfig {
+    /// Default timeout budgets for plugin initialization, hook dispatch, and shutdown.
     pub timeouts: TimeoutsConfig,
     /// Global default quota applied to plugins without their own quota.
     /// Defaults to unlimited.
@@ -97,6 +104,7 @@ pub struct PluginHostConfig {
 }
 
 impl PluginHostConfig {
+    /// Return `true` when all host settings equal their default values.
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }

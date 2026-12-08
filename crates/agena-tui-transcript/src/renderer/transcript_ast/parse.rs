@@ -58,6 +58,7 @@ mod responsiveness_tests {
     }
 }
 
+/// Parses markdown source text into a sequence of `MarkdownBlock` AST nodes.
 pub fn parse_markdown_document(text: &str) -> Vec<MarkdownBlock> {
     // Preserve the owned public API for callers that edit the result.
     // Oversized, uncached trees have one owner and can move out without a

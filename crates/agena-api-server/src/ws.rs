@@ -1,7 +1,7 @@
-//! WebSocket transport implementing the [`agena_api::ws`] duplex protocol.
+//! WebSocket transport implementing the `agena_api::ws` duplex protocol.
 //!
 //! One connection = one writer task + one reader task. Subscriptions are
-//! managed by a [`SubscriptionRegistry`]: each subscribe spawns a forwarder
+//! managed by a `SubscriptionRegistry`: each subscribe spawns a forwarder
 //! task that pulls from the bus and pushes serialized notifications onto a
 //! shared `mpsc` channel feeding the writer.
 
@@ -29,6 +29,7 @@ use crate::{
     state::AppState,
 };
 
+/// Axum handler upgrading `GET /api/v1/ws` connections into the duplex WebSocket protocol.
 pub async fn handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| run(socket, state))
 }

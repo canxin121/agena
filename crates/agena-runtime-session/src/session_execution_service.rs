@@ -27,6 +27,7 @@ pub struct SessionExecutionReceipt {
 }
 
 impl SessionExecutionCommandOutcome {
+    /// Constructs a completed `SessionExecutionCommandOutcome` for `session_id`.
     pub fn completed(session_id: i64) -> Self {
         Self {
             session_id,
@@ -34,6 +35,7 @@ impl SessionExecutionCommandOutcome {
         }
     }
 
+    /// Constructs an accepted (asynchronously started) `SessionExecutionCommandOutcome`.
     pub fn accepted(
         session_id: i64,
         execution_id: agena_domain::ExecutionId,
@@ -62,6 +64,7 @@ pub struct SessionExecutionCommandError {
 }
 
 impl SessionExecutionCommandError {
+    /// Converts a structured `agena_failure::Failure` into a `SessionExecutionCommandError`.
     pub fn from_failure(failure: agena_failure::Failure) -> Self {
         Self { failure }
     }

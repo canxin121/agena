@@ -40,6 +40,7 @@ struct Inventory {
 }
 
 impl InventoryCache {
+    /// Clears the cached storage inventory snapshot.
     pub async fn invalidate(&self) {
         *self.0.lock().await = None;
     }

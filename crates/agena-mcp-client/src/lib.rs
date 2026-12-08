@@ -1,23 +1,49 @@
 //! # agena-mcp-client
 //!
-//! MCP client wrapper built on top of the official Rust SDK (`rmcp`).
+//! Model Context Protocol (MCP) client transport, session, and credential
+//! management crate built on top of the official Rust SDK (`rmcp`).
 //!
-//! Provides the MCP protocol types ([`protocol`]), connection management
-//! ([`manager`]), OAuth login sessions ([`oauth`]), token storage
-//! ([`token_store`]), and typed errors ([`McpError`] / [`McpResult`]).
+//! ## Architecture
+//!
+//! - `manager`: Multi-server connection lifecycle (`McpConnectionManager`),
+//!   stdio and Streamable HTTP / legacy SSE / WebSocket transports, tool/resource/prompt
+//!   invocation, reconnect supervision, MCP skills, and async task persistence.
+//! - `protocol`: Wire-neutral MCP descriptors, tool-call payloads, resources,
+//!   and prompt types.
+//! - `oauth`, `token_store`, and `credentials`: OAuth 2.1 browser and device
+//!   authorization flows (`McpOAuthSessionManager`), credential binding, and
+//!   secret-store-backed bearer/OAuth token persistence (`FileTokenStore`,
+//!   `FileOAuthCredentialStore`).
+//! - `apps`: MCP Apps (`ui://`) metadata parsing, HTML resource extraction,
+//!   and HMAC-signed session/tool-call bindings.
+//! - `management`: Read-only connection catalog/detail projections and isolated
+//!   connection probing.
+//! - `state_store`: Durable JSON key-value persistence hook (`McpStateStore`)
+//!   for MCP skill consents and cross-process async tasks.
+//! - `error`: Typed client errors (`McpError` / `McpResult`) with safe
+//!   user-facing projections.
 
+/// MCP Apps (`ui://`) metadata helpers and HMAC-signed host bindings.
 pub mod apps;
+/// Credential-store naming and lookup helpers for MCP servers.
 pub mod credentials;
+/// Typed MCP client errors and result alias.
 pub mod error;
 mod http_transport;
 mod legacy_app;
 mod legacy_sse;
+/// Connection catalog/detail projections and isolated connection probes.
 pub mod management;
+/// Multi-server MCP connection manager, transport policies, skills, and tasks.
 pub mod manager;
+/// OAuth 2.1 interactive and device-code login session orchestration.
 pub mod oauth;
 mod oauth_http;
+/// Wire-neutral MCP protocol descriptors and request/response payloads.
 pub mod protocol;
+/// Durable JSON key-value state store trait and in-memory fallback.
 pub mod state_store;
+/// Secret-store-backed bearer and OAuth credential stores and health views.
 pub mod token_store;
 mod websocket;
 

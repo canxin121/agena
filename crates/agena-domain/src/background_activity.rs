@@ -42,6 +42,7 @@ impl BackgroundActivityKind {
         Self::Browser,
     ];
 
+    /// Returns the canonical snake_case activity kind string.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Shell => "shell",
@@ -81,6 +82,7 @@ pub enum BackgroundActivityStatus {
 }
 
 impl BackgroundActivityStatus {
+    /// Returns `true` while the activity is still live (`Pending`, `Running`, `Waiting`, or `Paused`).
     pub fn is_active(self) -> bool {
         matches!(
             self,
@@ -88,10 +90,12 @@ impl BackgroundActivityStatus {
         )
     }
 
+    /// Returns `true` once the activity has reached a terminal state.
     pub fn is_terminal(self) -> bool {
         !self.is_active()
     }
 
+    /// Returns the canonical snake_case status string.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -162,10 +166,12 @@ pub struct BackgroundActivity {
 }
 
 impl BackgroundActivity {
+    /// Returns `true` if this activity's status is active.
     pub fn is_active(&self) -> bool {
         self.status.is_active()
     }
 
+    /// Returns elapsed whole seconds from `started_at_ms` to `finished_at_ms` (or `now_ms`).
     pub fn running_seconds(&self, now_ms: i64) -> Option<i64> {
         let start = self.started_at_ms;
         let end = self.finished_at_ms.unwrap_or(now_ms);

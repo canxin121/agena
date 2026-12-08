@@ -30,6 +30,7 @@ pub enum DetailTextLine<'a> {
 }
 
 impl<'a> DetailTextLine<'a> {
+    /// Creates an unlabeled styled `DetailTextLine`.
     pub fn plain(text: impl Into<Cow<'a, str>>, style: Style) -> Self {
         Self::Plain {
             text: text.into(),
@@ -37,6 +38,7 @@ impl<'a> DetailTextLine<'a> {
         }
     }
 
+    /// Creates a label-value `DetailTextLine` pair.
     pub fn labeled(
         label: impl Into<Cow<'a, str>>,
         value: impl Into<Cow<'a, str>>,
@@ -60,6 +62,7 @@ pub struct DetailTextSpec<'a> {
 }
 
 impl<'a> DetailTextSpec<'a> {
+    /// Creates a `DetailTextSpec` configured with the given label column width.
     pub fn label_width(label_width: usize) -> Self {
         Self {
             label_width,
@@ -74,6 +77,7 @@ impl Default for DetailTextSpec<'_> {
     }
 }
 
+/// Builds styled ratatui `Text` from an iterator of `DetailTextLine` items.
 pub fn build_detail_text<'a, I>(lines: I, spec: &DetailTextSpec<'a>) -> Text<'a>
 where
     I: IntoIterator<Item = DetailTextLine<'a>>,
@@ -86,6 +90,7 @@ where
     )
 }
 
+/// Formats a slice of `DetailTextLine` items into aligned plain text.
 pub fn build_detail_text_plain(lines: &[DetailTextLine<'_>], spec: &DetailTextSpec<'_>) -> String {
     lines
         .iter()
@@ -99,6 +104,7 @@ pub fn build_detail_text_plain(lines: &[DetailTextLine<'_>], spec: &DetailTextSp
         .join("\n")
 }
 
+/// Builds both styled `Text` and plain-text representations of a detail block.
 pub fn build_detail_document<'a>(
     lines: &[DetailTextLine<'a>],
     spec: &DetailTextSpec<'a>,
@@ -109,6 +115,7 @@ pub fn build_detail_document<'a>(
     }
 }
 
+/// Formats a single label-value detail row according to `spec`.
 pub fn detail_row_display_text(label: &str, value: &str, spec: &DetailTextSpec<'_>) -> String {
     format!(
         "{}{}{}",

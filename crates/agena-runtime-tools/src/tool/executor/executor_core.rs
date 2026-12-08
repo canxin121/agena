@@ -1,4 +1,5 @@
 impl ToolExecutor {
+    /// Creates a `ToolExecutor` scoped to `workspace_root`, `principal`, and `plugins`.
     pub fn new(
         workspace_root: impl Into<PathBuf>,
         principal: ExecutionPrincipal,
@@ -40,6 +41,7 @@ impl ToolExecutor {
         }
     }
 
+    /// Attaches a `ShellToolBridgeBackend` so child shell commands can invoke session tools via `agena tool`.
     pub fn with_shell_tool_bridge(
         mut self,
         bridge: Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>,
@@ -48,6 +50,7 @@ impl ToolExecutor {
         self
     }
 
+    /// Returns the configured shell tool bridge backend, if any.
     pub fn shell_tool_bridge(
         &self,
     ) -> Option<Arc<dyn crate::shell_tool_bridge::ShellToolBridgeBackend>> {
@@ -81,6 +84,7 @@ impl ToolExecutor {
         self
     }
 
+    /// Returns the attached cron scheduler service, if configured.
     pub fn scheduler(&self) -> Option<&Arc<agena_scheduler::Scheduler>> {
         self.scheduler.as_ref()
     }
@@ -126,6 +130,7 @@ impl ToolExecutor {
         self
     }
 
+    /// Returns `true` when OS-level process sandboxing is both configured and supported on this host.
     pub fn sandbox_enabled(&self) -> bool {
         self.sandbox_enabled && self.configured_sandbox_enabled && agena_process::sandbox::enabled()
     }
@@ -144,18 +149,22 @@ impl ToolExecutor {
         !self.sandbox_enabled() && self.configured_resource_guard
     }
 
+    /// Returns `true` when fallback resource-guard declarations are enabled for unsandboxed shell commands.
     pub fn configured_resource_guard(&self) -> bool {
         self.configured_resource_guard
     }
 
+    /// Returns the attached LSP server registry, if configured.
     pub fn lsp_registry(&self) -> Option<&Arc<agena_lsp::LspRegistry>> {
         self.lsp_registry.as_ref()
     }
 
+    /// Returns `true` when this executor operates in a global (workspace-less) session context.
     pub fn is_global(&self) -> bool {
         self.global
     }
 
+    /// Returns the workspace root directory bound to this executor.
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }
@@ -304,6 +313,7 @@ impl ToolExecutor {
         Ok(())
     }
 
+    /// Installs a custom `ExecutionPermissionInspector` used to evaluate tool permission checks.
     pub fn with_permission_inspector(
         mut self,
         inspector: Option<Arc<dyn crate::tool::ExecutionPermissionInspector>>,
@@ -385,6 +395,7 @@ impl ToolExecutor {
         }
     }
 
+    /// Returns the `ExecutionPrincipal` governing authorization ceilings and enabled plugins.
     pub fn principal(&self) -> &ExecutionPrincipal {
         &self.principal
     }
@@ -430,14 +441,17 @@ impl ToolExecutor {
         self
     }
 
+    /// Returns the attached background process/terminal `MonitorService`, if configured.
     pub fn monitor_registry(&self) -> Option<&Arc<dyn MonitorService>> {
         self.monitor_registry.as_ref()
     }
 
+    /// Returns a reference to the underlying `PluginHost`.
     pub fn plugin_manager(&self) -> &Arc<PluginHost> {
         &self.plugins
     }
 
+    /// Returns `true` if `plugin` is enabled under this executor's `ExecutionPrincipal`.
     pub fn plugin_is_enabled(&self, plugin: &agena_plugin_host::sdk::PluginKey) -> bool {
         self.principal.plugin_is_enabled(plugin)
     }
@@ -618,16 +632,19 @@ impl ToolExecutor {
                 .is_none_or(|allowed| allowed.contains(entry.canonical_name().as_str()))
     }
 
+    /// Returns the active conversation-scoped instruction text, if a conversation context is bound.
     pub fn conversation_instruction(&self) -> Option<String> {
         self.conversation
             .as_ref()
             .map(|context| context.instruction())
     }
 
+    /// Returns the session relation kind (primary, subagent, teammate, etc.) for this executor.
     pub fn session_relation_kind(&self) -> agena_domain::SessionRelationKind {
         self.session_relation_kind
     }
 
+    /// Asynchronously collects detailed `RegisteredTool` definitions, including live MCP tools.
     pub async fn detailed_tools_async(&self) -> Vec<RegisteredTool> {
         self.available_registered_tools_async().await
     }
@@ -642,10 +659,12 @@ impl ToolExecutor {
             .collect()
     }
 
+    /// Synchronously returns the callable `ExecutionTool` list available under this executor's policy.
     pub fn available_execution_tools(&self) -> Vec<crate::tool::ExecutionTool> {
         self.with_tool_catalog(|catalog| self.filter_tool_catalog(catalog))
     }
 
+    /// Asynchronously returns the callable `ExecutionTool` list available under this executor's policy.
     pub async fn available_execution_tools_async(&self) -> Vec<crate::tool::ExecutionTool> {
         if let Some(catalog) = self.definition_catalog.as_deref() {
             return self.filter_tool_catalog(catalog);

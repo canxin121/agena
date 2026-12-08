@@ -31,6 +31,7 @@ pub struct HeaderRowPlacement {
 }
 
 impl HeaderRowPlacement {
+    /// Renders the aligned left and right header strings separated by padding spaces.
     pub fn display_text(&self) -> String {
         if self.right.is_empty() {
             return self.left.clone();
@@ -45,6 +46,7 @@ impl HeaderRowPlacement {
     }
 }
 
+/// Computes a `HeaderRowPlacement` fitting `left` and `right` within `width` columns.
 pub fn layout_header_row(left: &str, right: &str, width: u16) -> HeaderRowPlacement {
     let left = sanitize_single_line_text(left);
     let right = sanitize_single_line_text(right);
@@ -83,6 +85,7 @@ pub struct WrappedTextSpec<'a> {
     pub style: Style,
 }
 
+/// Renders a left/right aligned header row into `area`.
 pub fn render_header_row(frame: &mut Frame, area: Rect, spec: &HeaderRowSpec<'_>) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -110,6 +113,7 @@ pub fn render_header_row(frame: &mut Frame, area: Rect, spec: &HeaderRowSpec<'_>
     }
 }
 
+/// Wraps a `WrappedTextSpec` into styled `Line` rows for `width`.
 pub fn build_wrapped_text_lines(spec: &WrappedTextSpec<'_>, width: u16) -> Vec<Line<'static>> {
     let normalized = trim_empty_line_edges(spec.text.as_ref());
     if normalized.is_empty() {
@@ -136,6 +140,7 @@ pub fn build_wrapped_text_lines(spec: &WrappedTextSpec<'_>, width: u16) -> Vec<L
         .collect()
 }
 
+/// Renders wrapped text from `spec` into `area`.
 pub fn render_wrapped_text(frame: &mut Frame, area: Rect, spec: &WrappedTextSpec<'_>) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -147,6 +152,7 @@ pub fn render_wrapped_text(frame: &mut Frame, area: Rect, spec: &WrappedTextSpec
     );
 }
 
+/// Joins non-empty trimmed segments with an inline separator.
 pub fn join_inline_segments<I, S>(segments: I) -> String
 where
     I: IntoIterator<Item = S>,
@@ -162,10 +168,12 @@ where
         .join(" · ")
 }
 
+/// Formats a `key=value` inline status segment.
 pub fn format_key_value_segment(key: &str, value: &str) -> String {
     format!("{key}={value}")
 }
 
+/// Truncates `text` to `max_width` display columns using the default ellipsis suffix.
 pub fn truncate_display_text(text: &str, max_width: usize) -> String {
     truncate_display_text_with_suffix(text, max_width, "...")
 }
@@ -247,6 +255,7 @@ pub fn truncate_display_text_ellipsis(text: &str, max_width: usize) -> String {
     [visible, suffix].concat()
 }
 
+/// Truncates `text` to `max_width` display columns, appending `suffix` when truncated.
 pub fn truncate_display_text_with_suffix(text: &str, max_width: usize, suffix: &str) -> String {
     let (visible, suffix) = display_text_parts(text, max_width, suffix);
     [visible, suffix].concat()
@@ -313,6 +322,7 @@ fn trim_grapheme_whitespace(text: &str) -> &str {
     &text[..end]
 }
 
+/// Trims leading and trailing blank lines from multiline `text`.
 pub fn trim_empty_line_edges(text: &str) -> String {
     let lines = text.split('\n').collect::<Vec<_>>();
     let Some(first_non_empty) = lines.iter().position(|line| !line.trim().is_empty()) else {
@@ -325,10 +335,12 @@ pub fn trim_empty_line_edges(text: &str) -> String {
     lines[first_non_empty..=last_non_empty].join("\n")
 }
 
+/// Extracts unstyled plain text from a ratatui `Line`.
 pub fn line_plain_text(line: &Line<'_>) -> String {
     spans_plain_text(&line.spans).into_owned()
 }
 
+/// Concatenates the text content of a slice of ratatui `Span`s.
 pub fn spans_plain_text<'a>(spans: &'a [Span<'_>]) -> Cow<'a, str> {
     match spans {
         [] => Cow::Borrowed(""),
@@ -337,6 +349,7 @@ pub fn spans_plain_text<'a>(spans: &'a [Span<'_>]) -> Cow<'a, str> {
     }
 }
 
+/// Single grapheme cluster paired with its byte offset, display width, and `Style`.
 pub struct StyledGrapheme<'a> {
     pub offset: usize,
     pub text: &'a str,
@@ -407,6 +420,7 @@ pub fn style_line_cells(
     (line, column)
 }
 
+/// Extracts newline-joined plain text from a ratatui `Text`.
 pub fn text_plain_text(text: &Text<'_>) -> String {
     text.lines
         .iter()
@@ -415,6 +429,7 @@ pub fn text_plain_text(text: &Text<'_>) -> String {
         .join("\n")
 }
 
+/// Computes the wrapped row height of a slice of styled `Line`s at `width`.
 pub fn wrapped_lines_height(lines: &[Line<'_>], width: u16) -> u16 {
     lines
         .iter()
@@ -423,10 +438,12 @@ pub fn wrapped_lines_height(lines: &[Line<'_>], width: u16) -> u16 {
         .max(1)
 }
 
+/// Computes the wrapped row height of a ratatui `Text` at `width`.
 pub fn wrapped_text_height_for_text(text: &Text<'_>, width: u16) -> u16 {
     wrapped_lines_height(text.lines.as_slice(), width)
 }
 
+/// Computes bordered text height clamped between `min_body` and `max_body`.
 pub fn bordered_text_height(text: &Text<'_>, width: u16, min_body: u16, max_body: u16) -> u16 {
     wrapped_text_height_for_text(text, width.saturating_sub(2))
         .clamp(min_body, max_body)
@@ -539,6 +556,7 @@ pub fn grapheme_display_width(grapheme: &str) -> usize {
     grapheme.width().saturating_add(sound_marks)
 }
 
+/// Computes the terminal cell display width of `text` across grapheme clusters.
 pub fn display_width(text: &str) -> usize {
     text.graphemes(true).map(grapheme_display_width).sum()
 }

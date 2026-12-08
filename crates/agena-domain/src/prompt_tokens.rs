@@ -16,12 +16,14 @@ pub struct PromptTokenUsageSnapshot {
 }
 
 impl PromptTokenUsageSnapshot {
+    /// Returns total prompt-side tokens (fresh input plus cache write and cache read).
     pub fn prompt_tokens(&self) -> u64 {
         self.input_tokens
             .saturating_add(self.cache_write_tokens)
             .saturating_add(self.cache_read_tokens)
     }
 
+    /// Returns the sum of prompt, output, and reasoning tokens.
     pub fn total_tokens(&self) -> u64 {
         self.prompt_tokens()
             .saturating_add(self.output_tokens)

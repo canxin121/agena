@@ -12,12 +12,15 @@ pub enum CapabilitySupport {
     Unknown,
 }
 impl CapabilitySupport {
+    /// Return `true` when this capability is explicitly `Supported`.
     pub const fn is_supported(self) -> bool {
         matches!(self, Self::Supported)
     }
+    /// Return `true` when this capability is explicitly `Unsupported`.
     pub const fn is_unsupported(self) -> bool {
         matches!(self, Self::Unsupported)
     }
+    /// Convenience constructor returning [`Self::Supported`] (used as a serde default).
     pub const fn supported() -> Self {
         Self::Supported
     }

@@ -13,6 +13,7 @@ pub struct ModelRuntimeCatalogDecorationSource<'a> {
     provider: &'a dyn ModelRuntime,
 }
 
+/// Creates a `ModelRuntimeCatalogDecorationSource` adapter around `provider`.
 pub fn catalog_decoration_source(
     provider: &dyn ModelRuntime,
 ) -> ModelRuntimeCatalogDecorationSource<'_> {

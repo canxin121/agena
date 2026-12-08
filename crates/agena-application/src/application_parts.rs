@@ -1084,6 +1084,7 @@ impl Application {
         })
     }
 
+    /// Projects a single stored session entry into its API part resource representation.
     pub async fn project_entry(
         &self,
         session_id: i64,
@@ -1100,6 +1101,7 @@ impl Application {
         Ok(part)
     }
 
+    /// Reads a paginated slice of projected transcript parts for a session.
     pub async fn read_parts(
         &self,
         request: ReadPartsParams,
@@ -1167,6 +1169,7 @@ impl Application {
         })
     }
 
+    /// Reads a paginated slice of run summaries for a session.
     pub async fn read_runs(
         &self,
         request: ReadRunsParams,

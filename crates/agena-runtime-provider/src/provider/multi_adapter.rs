@@ -29,12 +29,17 @@ use agena_provider::{
 #[derive(Debug, Clone)]
 /// Route of a provider model.
 pub struct ProviderModelRoute {
+    /// Whether this adapter/model route is enabled.
     pub enabled: bool,
+    /// Whether provider-native conversation compaction is allowed on this route.
     pub native_compaction: bool,
+    /// Compaction threshold and behavior settings for this route.
     pub compaction: ModelCompactionConfig,
     /// `None` inherits tool support instead of declaring an explicit mode.
     pub agena_tool_mode: Option<AgenaToolMode>,
+    /// Provider-native hosted tool bindings configured for this route.
     pub provider_native_tools: ProviderNativeToolsConfig,
+    /// Configured model definition overrides applied to this route.
     pub definition: ConfiguredModelDefinition,
 }
 
@@ -51,6 +56,7 @@ pub struct MultiAdapterProvider {
 }
 
 impl MultiAdapterProvider {
+    /// Creates a `MultiAdapterProvider` routing across the supplied adapter runtimes and model routes.
     pub fn new(
         id: impl Into<String>,
         default_adapter: impl Into<String>,

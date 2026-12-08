@@ -8,6 +8,7 @@ pub(super) struct ConversationProfile {
 }
 
 impl ConversationProfile {
+    /// Computes the permission ceilings enforced by a session's active agent profile.
     pub fn permission_ceilings(
         &self,
         configuration: &SessionConfiguration,

@@ -13,11 +13,16 @@ use serde::{Serialize, Serializer, ser};
 use super::{KernelError, Result, SessionId};
 use agena_domain::{BlobId, ContentId};
 
+/// Global modeled memory ceiling (256 MiB) across all retained `ReadView` allocations.
 pub const READ_VIEW_BYTES: usize = 256 * 1024 * 1024;
+/// Per-session modeled memory ceiling (192 MiB) for retained `ReadView` allocations.
 pub const SESSION_READ_VIEW_BYTES: usize = 192 * 1024 * 1024;
+/// Per-workspace or shared-listing modeled memory ceiling (16 MiB).
 pub const WORKSPACE_READ_VIEW_BYTES: usize = 16 * 1024 * 1024;
+/// Per-content-source or blob modeled memory ceiling (32 MiB).
 pub const SOURCE_READ_VIEW_BYTES: usize = 32 * 1024 * 1024;
 
+/// Accounting bucket that owns a `ReadLease`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadOwner {
     Session(SessionId),
@@ -41,12 +46,14 @@ impl ReadOwner {
     }
 }
 
+/// Underlying content stream or blob tracked for per-source read budget limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadSource {
     Content(ContentId),
     Blob(BlobId),
 }
 
+/// Point-in-time telemetry snapshot of `ReadBudget` usage and rejections.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct ReadBudgetSnapshot {
     pub bytes: usize,
@@ -81,10 +88,12 @@ struct State {
 pub struct ReadBudget(Arc<Mutex<State>>);
 
 impl ReadBudget {
+    /// Returns a point-in-time snapshot of current and peak read-budget usage.
     pub fn snapshot(&self) -> ReadBudgetSnapshot {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).totals
     }
 
+    /// Estimates modeled bytes for `value` and wraps it in a session-scoped `ReadView`.
     pub fn wrap<T: Serialize>(&self, session: SessionId, value: T) -> Result<ReadView<T>> {
         let bytes = modeled_read_bytes(&value)?;
         self.wrap_charged(session, value, bytes)
@@ -102,10 +111,12 @@ impl ReadBudget {
         Ok(ReadView::from_lease(value, lease))
     }
 
+    /// Reserves `bytes` under `session`'s read budget.
     pub fn reserve_view(&self, session: SessionId, bytes: usize) -> Result<ReadLease> {
         self.reserve_owned(ReadOwner::Session(session), bytes)
     }
 
+    /// Reserves `bytes` under an explicit `ReadOwner` bucket.
     pub fn reserve_owned(&self, owner: ReadOwner, bytes: usize) -> Result<ReadLease> {
         if matches!(owner, ReadOwner::Workspace(id) if id <= 0) {
             return Err(KernelError::Invalid("invalid workspace".into()));
@@ -113,6 +124,7 @@ impl ReadBudget {
         self.reserve(owner, None, bytes.saturating_add(256), false)
     }
 
+    /// Reserves `bytes` charged against both `session` and `source`.
     pub fn reserve_source(
         &self,
         session: SessionId,
@@ -127,6 +139,7 @@ impl ReadBudget {
         )
     }
 
+    /// Reserves a subscriber slot for watching a single content stream.
     pub fn subscribe_content(&self, session: SessionId, content: ContentId) -> Result<ReadLease> {
         self.reserve(
             ReadOwner::Session(session),
@@ -136,10 +149,12 @@ impl ReadBudget {
         )
     }
 
+    /// Reserves a subscriber slot for watching the global cross-session change feed.
     pub fn subscribe_global(&self) -> Result<ReadLease> {
         self.reserve(ReadOwner::Shared, None, 4096, true)
     }
 
+    /// Reserves a subscriber slot for watching a single session's change feed.
     pub fn subscribe(&self, session: SessionId) -> Result<ReadLease> {
         // Covers receiver state and a maximum 256 replay handles. Payloads in
         // the shared feed ring are bounded separately, without a per-watch copy.
@@ -333,12 +348,15 @@ impl<T: Serialize> Serialize for ReadView<T> {
     }
 }
 impl<T> ReadView<T> {
+    /// Binds `value` to an already-reserved `ReadLease`.
     pub fn from_lease(value: T, lease: ReadLease) -> Self {
         Self(Arc::new(Allocation { value, lease }))
     }
+    /// Returns the modeled byte charge held by this view's lease.
     pub fn modeled_bytes(&self) -> usize {
         self.0.lease.bytes
     }
+    /// Reports whether two `ReadView` handles share the same underlying allocation.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

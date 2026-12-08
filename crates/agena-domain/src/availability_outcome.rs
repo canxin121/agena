@@ -6,10 +6,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilitySourceKind {
+    /// Restricted by the active agent profile.
     AgentProfile,
+    /// Unsupported by the selected model's capabilities.
     ModelProfile,
+    /// Disabled by runtime or instance configuration.
     RuntimeConfiguration,
+    /// Unsupported on the current operating system or host platform.
     Platform,
+    /// Not compiled into this binary build.
     Build,
 }
 

@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 #[serde(try_from = "String", into = "String")]
 #[schemars(with = "String")]
 pub enum ExternalAgent {
+    /// Built-in Antigravity ACP agent (`antigravity`).
     Antigravity,
+    /// Built-in Claude Code ACP agent (`claude-code`).
     ClaudeCode,
+    /// User-configured ACP agent identified by a validated lowercase ASCII slug.
     Custom(String),
 }
 
@@ -48,6 +51,7 @@ pub struct ExternalAgentConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct AcpConfig {
+    /// Map from agent identifier to built-in override or custom ACP agent configuration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<ExternalAgent, ExternalAgentConfig>,
 }
@@ -97,10 +101,12 @@ pub struct ExternalAgentCatalogEntry {
 }
 
 impl AcpConfig {
+    /// Return `true` when no built-in overrides or custom ACP agents are configured.
     pub fn is_empty(&self) -> bool {
         self.agents.is_empty()
     }
 
+    /// Validate agent counts, display names, commands, arguments, environment variables, and writable paths.
     pub fn validate(&self) -> Result<(), String> {
         if self.agents.len() > 64 {
             return Err("acp.agents may define at most 64 entries".into());
@@ -169,6 +175,7 @@ impl AcpConfig {
         Ok(())
     }
 
+    /// Resolve launch configuration for `agent`, returning `None` if disabled or unconfigured.
     pub fn resolve(&self, agent: &ExternalAgent) -> Option<ResolvedExternalAgent> {
         let entry = self.agents.get(agent);
         if entry.is_some_and(|entry| entry.disabled) {
@@ -231,6 +238,7 @@ impl AcpConfig {
         })
     }
 
+    /// Resolve all enabled built-in and custom ACP agents in deterministic catalog order.
     pub fn resolve_catalog(&self) -> Vec<ResolvedExternalAgent> {
         let mut catalog = Vec::new();
         for builtin in ExternalAgent::builtins() {
@@ -263,6 +271,7 @@ fn valid_configured_env_name(name: &str) -> bool {
         && !name.to_ascii_uppercase().starts_with("AGENA_")
 }
 
+/// Return `true` when `id` is a valid 1..=64 character lowercase ASCII slug for a custom ACP agent.
 pub fn valid_external_agent_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     let Some(&first) = bytes.first() else {
@@ -282,6 +291,7 @@ pub struct ExternalAgentProviders {
     pub providers: Vec<ExternalAgentProvider>,
 }
 
+/// One provider slot reported by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentProvider {
     pub provider_id: String,
@@ -290,22 +300,29 @@ pub struct ExternalAgentProvider {
     pub current: Option<ExternalAgentProviderTarget>,
 }
 
+/// Active API endpoint target configured for an [`ExternalAgentProvider`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentProviderTarget {
     pub api_type: String,
     pub base_url: String,
 }
 
+/// Category of a configurable option exposed by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum ExternalAgentOptionKind {
+    /// Model selection option (`"model"`).
     Model,
+    /// Reasoning or thinking depth option (`"thought_level"`).
     ThoughtLevel,
+    /// Execution mode option (`"mode"`).
     Mode,
+    /// Agent-specific configuration key serialized as `"config:<id>"`.
     Config(String),
 }
 
 impl ExternalAgentOptionKind {
+    /// Return a human-readable label for this option kind.
     pub fn label(&self) -> &str {
         match self {
             Self::Model => "model",
@@ -348,6 +365,7 @@ impl TryFrom<String> for ExternalAgentOptionKind {
 /// Explicit choices apply when the Agena session opens a native conversation.
 pub type ExternalAgentSelection = BTreeMap<ExternalAgentOptionKind, String>;
 
+/// Requested update to a single external agent option (`None` clears an explicit override).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalAgentOptionChange {
@@ -355,6 +373,7 @@ pub struct ExternalAgentOptionChange {
     pub value: Option<String>,
 }
 
+/// One selectable choice for an [`ExternalAgentOption`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentOptionValue {
     pub value: String,
@@ -365,14 +384,18 @@ pub struct ExternalAgentOptionValue {
     pub group: Option<String>,
 }
 
+/// Value control type for an [`ExternalAgentOption`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentOptionType {
+    /// Discrete selection from a list of choices.
     #[default]
     Select,
+    /// Boolean toggle option.
     Boolean,
 }
 
+/// Definition and current value of a configurable option advertised by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentOption {
     pub id: String,
@@ -392,6 +415,7 @@ pub struct ExternalAgentOption {
     pub choices: Vec<ExternalAgentOptionValue>,
 }
 
+/// Combined explicit selections, advertised options, and preview commands for an external agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentOptions {
     pub selection: ExternalAgentSelection,
@@ -415,6 +439,7 @@ pub enum ExternalAgentAuthAction {
     Logout,
 }
 
+/// Snapshot of an external agent's authentication methods, state, and accounts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalAgentAuth {
     pub agent: ExternalAgent,
@@ -431,6 +456,7 @@ pub struct ExternalAgentAuth {
     pub accounts: Vec<ExternalAgentAuthAccount>,
 }
 
+/// One authentication method advertised by an external ACP agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalAgentAuthMethod {
     pub id: String,
@@ -441,10 +467,13 @@ pub struct ExternalAgentAuthMethod {
     pub flow: ExternalAgentAuthFlow,
 }
 
+/// How an [`ExternalAgentAuthMethod`] executes sign-in.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExternalAgentAuthFlow {
+    /// Authentication handled directly by the agent process.
     Agent,
+    /// Interactive terminal login launched with validated arguments and environment variables.
     Terminal {
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -471,6 +500,7 @@ pub fn validate_external_agent_terminal_launch(
     Ok(())
 }
 
+/// Return `true` when `name` is a safe environment variable name for ACP terminal login.
 pub fn valid_terminal_environment_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 128
@@ -515,6 +545,7 @@ pub fn valid_terminal_environment_name(name: &str) -> bool {
         && !name.ends_with("_PROXY")
 }
 
+/// Authentication status summary returned by an external agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentAuthStatus {
     pub state: String,
@@ -522,6 +553,7 @@ pub struct ExternalAgentAuthStatus {
     pub accounts: Vec<ExternalAgentAuthAccount>,
 }
 
+/// An authenticated account reported by an external agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentAuthAccount {
     pub label: String,
@@ -537,7 +569,9 @@ pub struct ExternalAgentAuthAccount {
     pub organization: Option<String>,
 }
 
+/// `UserInputRequest` kind used when an external agent prompts the user to open an authorization URL.
 pub const EXTERNAL_AGENT_URL_INPUT_KIND: &str = "external_agent_url";
+/// Option label presented for opening an external agent's web authorization page.
 pub const EXTERNAL_AGENT_URL_OPEN_OPTION: &str = "Open authorization page";
 
 /// Validate before presenting a native agent's web authorization action
@@ -574,7 +608,9 @@ pub struct ExternalAgentCommand {
     pub skill_path: Option<String>,
 }
 
+/// Prefix used in slash-command input to route commands to an external ACP agent (`"agent:"`).
 pub const EXTERNAL_AGENT_COMMAND_PREFIX: &str = "agent:";
+/// Data-URL prefix used for inline binary attachments exchanged with ACP agents.
 pub const ACP_INLINE_ATTACHMENT_PREFIX: &str = "data:application/octet-stream;base64,";
 
 /// Process-local ACP view IDs occupy the upper half of the safe JS integer
@@ -582,11 +618,13 @@ pub const ACP_INLINE_ATTACHMENT_PREFIX: &str = "data:application/octet-stream;ba
 /// with a durable Agena session or a native agent's string ID.
 pub const ACP_SESSION_ID_START: i64 = 1 << 52;
 
+/// Return `true` when `id` falls within the process-local ACP session ID range.
 pub fn is_acp_session_id(id: i64) -> bool {
     (ACP_SESSION_ID_START..(ACP_SESSION_ID_START << 1)).contains(&id)
 }
 
 impl ExternalAgentCommand {
+    /// Return `true` when `name` is a valid non-empty ACP slash command token.
     pub fn accepts_name(name: &str) -> bool {
         !name.is_empty()
             && name.len() <= 256
@@ -613,14 +651,17 @@ pub fn external_agent_command_input(text: &str) -> Option<&str> {
 }
 
 impl ExternalAgent {
+    /// Return all built-in external agents in default catalog order.
     pub fn builtins() -> [Self; 2] {
         [Self::ClaudeCode, Self::Antigravity]
     }
 
+    /// Return `true` if this variant is a built-in external agent.
     pub fn is_builtin(&self) -> bool {
         matches!(self, Self::Antigravity | Self::ClaudeCode)
     }
 
+    /// Return the default executable and arguments for a built-in external agent, or `None` for custom agents.
     pub fn builtin_command(&self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
             Self::Antigravity => Some(("agy", &["acp", "--process-per-session"])),
@@ -629,6 +670,7 @@ impl ExternalAgent {
         }
     }
 
+    /// Return the stable string identifier for this external agent.
     pub fn id(&self) -> &str {
         match self {
             Self::Antigravity => "antigravity",
@@ -637,6 +679,7 @@ impl ExternalAgent {
         }
     }
 
+    /// Return the default human-readable display label for this external agent.
     pub fn label(&self) -> &str {
         match self {
             Self::Antigravity => "Antigravity",

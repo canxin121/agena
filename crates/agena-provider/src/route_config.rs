@@ -27,6 +27,8 @@ impl Default for ProviderProtocolPathsConfig {
     }
 }
 
+/// Returns the default `ProviderProtocolPathsConfig` with the OpenAI path set
+/// to `CLINE_API_OPENAI_PROTOCOL_PATH`.
 pub fn cline_api_protocol_paths() -> ProviderProtocolPathsConfig {
     ProviderProtocolPathsConfig {
         openai: CLINE_API_OPENAI_PROTOCOL_PATH.to_owned(),

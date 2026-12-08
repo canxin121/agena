@@ -127,6 +127,7 @@ impl SessionManager {
             })
     }
 
+    /// Resolves the optional workspace root directory bound to a session.
     pub fn session_workspace_root_optional(
         &self,
         id: i64,
@@ -209,6 +210,7 @@ impl SessionManager {
         }
     }
 
+    /// Fetches the full `Session` projection (messages, parts, and status) for a session ID.
     pub fn get_session(
         &self,
         id: i64,
@@ -705,6 +707,7 @@ impl SessionManager {
         .await
     }
 
+    /// Verifies that an execution belongs to a session accessible under the caller's channel scope.
     pub fn verify_channel_execution(
         &self,
         id: i64,
@@ -880,6 +883,7 @@ impl SessionManager {
         );
         Ok(context)
     }
+    /// Lists paginated `SessionSummary` entries matching the requested filter criteria.
     pub fn list_session_summaries(
         &self,
         request: SessionListRequest,
@@ -913,6 +917,7 @@ impl SessionManager {
         }
         Ok(result)
     }
+    /// Fetches the `SessionSummary` metadata record for a single session.
     pub fn get_session_summary(
         &self,
         id: i64,
@@ -953,6 +958,7 @@ impl SessionManager {
             last_message_at: summary.last_message_at_ms.map(timestamp),
         }
     }
+    /// Lists all sessions belonging to the same root session tree (lead plus delegated subagents).
     pub fn list_session_tree(
         &self,
         root: i64,
@@ -1019,6 +1025,7 @@ impl SessionManager {
         }
         Ok(result)
     }
+    /// Returns `true` if `candidate_id` is a descendant of `ancestor_id` in the session tree.
     pub fn is_descendant_session(
         &self,
         descendant: i64,
@@ -1053,6 +1060,7 @@ impl SessionManager {
             "session lineage exceeds maximum depth".into(),
         ))
     }
+    /// Computes token, cost, and context-window usage metrics for a session asynchronously.
     pub fn session_usage_async<'a>(
         &'a self,
         session: &'a Session,
@@ -1185,6 +1193,7 @@ impl SessionManager {
             last_performance,
         })
     }
+    /// Returns the resolved model, provider, and context-limit status for a session.
     pub fn session_model_status(
         &self,
         session: &Session,
@@ -1230,6 +1239,7 @@ impl SessionManager {
         .clone();
         Ok(summary)
     }
+    /// Aggregates historical usage statistics across sessions matching `query`.
     pub fn usage_stats(
         &self,
         query: agena_domain::UsageStatsQuery,
@@ -1253,6 +1263,7 @@ impl SessionManager {
             .map_err(kernel_error)?;
         Ok(accumulator.finish(&query, Utc::now()))
     }
+    /// Lists currently pending interactive permission and user-input requests for a session.
     pub fn pending_interactive_requests<'a>(
         &'a self,
         root: &'a SessionControlSnapshot,

@@ -3,6 +3,8 @@
 use agena_domain::{ContentCursor, ContentId};
 use serde::{Deserialize, Serialize};
 
+/// Parameters for reading a bounded chunk of a content resource after an
+/// optional cursor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadContentParams {
@@ -12,6 +14,8 @@ pub struct ReadContentParams {
     pub max_bytes: usize,
 }
 
+/// Parameters for reading a bounded UTF-8 text slice of a content resource from
+/// an optional text position.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadContentTextParams {

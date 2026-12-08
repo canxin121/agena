@@ -16,6 +16,8 @@ use ipnet::IpNet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Network proxy and synthetic DNS configuration for outbound web and browser
+/// plugin requests.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebNetworkConfig {
@@ -91,10 +93,15 @@ fn parse_fake_ip_ranges(fake_ip_ranges: &[String]) -> SdkResult<Vec<IpNet>> {
     }).collect()
 }
 
+/// Validates that `fake_ip_ranges` contains at most 16 canonical synthetic
+/// CIDRs within the permitted Fake-IP address spaces (`198.18.0.0/15`,
+/// `fc00::/18`, or IPv6 ULA `/64` and narrower).
 pub fn validate_fake_ip_ranges(fake_ip_ranges: &[String]) -> SdkResult<()> {
     compiled_fake_ip_ranges(fake_ip_ranges).map(|_| ())
 }
 
+/// Validates both the optional proxy URL scheme/host and any configured
+/// synthetic `fake_ip_ranges` in `config`.
 pub fn validate_config(config: &WebNetworkConfig) -> SdkResult<()> {
     if let Some(proxy) = config.proxy.as_deref().filter(|s| !s.is_empty()) {
         let proxy = if proxy.contains("://") {
@@ -234,6 +241,9 @@ pub async fn require_browser_target(
     Ok(())
 }
 
+/// Resolves DNS addresses for a browser navigation target `url` and verifies
+/// that every candidate address is public or falls within allowed Fake-IP
+/// ranges.
 pub async fn resolve_browser_addresses(
     url: &url::Url,
     fake_ip_ranges: &[String],
@@ -244,6 +254,12 @@ pub async fn resolve_browser_addresses(
     Ok(addresses)
 }
 
+/// Checks each resolved `SocketAddr` for `url` against the host's network
+/// permission policy, returning the authorized subset.
+///
+/// When `require_all` is `true`, any single denied or unapproved address fails
+/// immediately with `PluginErrorKind::PolicyDenied`. Otherwise, the call fails
+/// only if no resolved address is permitted.
 pub async fn authorized_network_addresses(
     url: &url::Url,
     addresses: Vec<std::net::SocketAddr>,
@@ -281,6 +297,8 @@ pub async fn authorized_network_addresses(
     Ok(permitted)
 }
 
+/// Validates `url` as a public HTTP(S) destination, resolves its addresses
+/// using pinned DNS, and filters them according to `network` Fake-IP rules.
 pub async fn resolve_public_network_target(
     url: &url::Url,
     network: &WebNetworkConfig,

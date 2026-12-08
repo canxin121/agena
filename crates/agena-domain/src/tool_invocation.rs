@@ -18,6 +18,7 @@ pub struct ToolInvocation {
 }
 
 impl ToolInvocation {
+    /// Creates a tool invocation for `name` with structured `input`.
     pub fn new(name: impl Into<String>, input: StructuredObject) -> Self {
         Self {
             name: name.into(),
@@ -26,6 +27,7 @@ impl ToolInvocation {
         }
     }
 
+    /// Creates a tool invocation explicitly scoped to `plugin_name`.
     pub fn plugin_named(
         name: impl Into<String>,
         plugin_name: impl Into<String>,

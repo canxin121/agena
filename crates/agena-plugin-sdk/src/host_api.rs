@@ -108,9 +108,11 @@ pub const SESSION_SCOPED_CALL_ID: i64 = -1;
 #[async_trait]
 /// Client interface used by plugins to call host capabilities.
 pub trait HostClient: Send + Sync + 'static {
+    /// Reads the current operator Bot context snapshot.
     async fn bot_context(&self) -> Result<serde_json::Value> {
         Err(unavailable())
     }
+    /// Executes an operator Bot action against registered projects or sessions.
     async fn bot_operation(&self, _request: BotRequest) -> Result<serde_json::Value> {
         Err(unavailable())
     }
@@ -122,19 +124,24 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Lists, inspects, proposes, or pauses assistant integration bindings.
     async fn manage_integrations(&self, _request: IntegrationRequest) -> Result<serde_json::Value> {
         Err(unavailable())
     }
 
+    /// Reads the current assistant companion context snapshot.
     async fn companion_context(&self) -> Result<serde_json::Value> {
         Err(unavailable())
     }
+    /// Executes an assistant companion profile or reminder operation.
     async fn companion_operation(&self, _request: CompanionRequest) -> Result<serde_json::Value> {
         Err(unavailable())
     }
 
+    /// Emits a structured log record to the host logger.
     async fn log(&self, level: LogLevel, message: String, fields: serde_json::Value);
 
+    /// Publishes an event onto the host event bus.
     async fn publish_event(&self, env: EventEnvelope) -> Result<()>;
 
     /// Publish a lifecycle observation for notification history.
@@ -151,13 +158,16 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Subscribes to host event bus envelopes matching `filter`.
     async fn subscribe_events(&self, filter: EventFilter) -> Result<EventSubscription>;
 
+    /// Cancels a previously created event or session-stream subscription.
     async fn unsubscribe_events(&self, subscription_id: String) -> Result<()> {
         let _ = subscription_id;
         Err(unavailable())
     }
 
+    /// Reads resolved host configuration, optionally narrowed to a dotted `path`.
     async fn read_config(&self, path: Option<String>) -> Result<serde_json::Value>;
 
     /// Authorize the native MCP management plugin's read of the configured
@@ -255,6 +265,7 @@ pub trait HostClient: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Invokes another tool registered in the host by canonical or model-visible name.
     async fn invoke_tool(&self, tool: String, input: serde_json::Value)
     -> Result<ToolInvokeOutput>;
 
@@ -271,7 +282,9 @@ pub trait HostClient: Send + Sync + 'static {
     // ---------------- Host workflow capabilities ----------------
     //
     // These are optional host APIs any plugin may call; hosts that do not
-    // implement one return `HostUnavailable`.    /// Prompt the user for input via the active session UI (used by the
+    // implement one return `HostUnavailable`.
+
+    /// Prompt the user for input via the active session UI (used by the
     /// `ask_user` tool).
     async fn ask_user(&self, _req: AskUserRequest) -> Result<AskUserResponse> {
         Err(unavailable())
@@ -811,6 +824,7 @@ where
     agena_async::permission_wait::scope(key, HOST_CALLBACK_CONTEXT.scope(context, fut)).await
 }
 
+/// Returns a clone of the task-local [`HostCallbackContext`], if one is active.
 pub fn current_host_callback_context() -> Option<HostCallbackContext> {
     HOST_CALLBACK_CONTEXT.try_with(Clone::clone).ok()
 }
@@ -828,6 +842,7 @@ pub struct PathPermissionQuery {
 }
 
 impl PathPermissionQuery {
+    /// Creates a read permission query for `path`.
     pub fn read(path: impl Into<String>) -> Self {
         Self {
             kind: PathKind::Read,
@@ -835,6 +850,7 @@ impl PathPermissionQuery {
         }
     }
 
+    /// Creates a write permission query for `path`.
     pub fn write(path: impl Into<String>) -> Self {
         Self {
             kind: PathKind::Write,
@@ -863,6 +879,7 @@ pub enum PermissionQuery {
 }
 
 impl PermissionQuery {
+    /// Returns `true` when the effective policy unconditionally allows the target.
     pub fn is_allowed(&self) -> bool {
         matches!(self, Self::Allow {})
     }
@@ -975,6 +992,7 @@ pub struct AskUserResponse {
 
 // ---------------- agents ----------------
 
+/// Request to launch a child subagent attached to the current session.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1022,6 +1040,7 @@ pub struct AgentSpawnRequest {
     pub max_cost_microusd: Option<u64>,
 }
 
+/// Optional provider, model, and decoding overrides for a spawned subagent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentModelSelection {
@@ -1034,6 +1053,7 @@ pub struct AgentModelSelection {
     pub parallel_tool_calls: Option<bool>,
 }
 
+/// Handle describing a spawned or updated child subagent.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentHandle {
     /// Numeric session ID of the child agent.
@@ -1050,6 +1070,7 @@ pub struct AgentHandle {
     pub status: agena_domain::AgentStatus,
 }
 
+/// Request to send a mailbox message or followup instruction to another agent.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target", "message"), non_empty("target", "message"))]
 #[serde(deny_unknown_fields)]
@@ -1060,6 +1081,7 @@ pub struct AgentMessageRequest {
     pub message: String,
 }
 
+/// Request identifying a direct child subagent by numeric ID or visible name.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
@@ -1068,6 +1090,7 @@ pub struct AgentTargetRequest {
     pub target: String,
 }
 
+/// Request to wait for incoming agent messages, user input, or a timeout.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1079,6 +1102,7 @@ pub struct AgentWaitRequest {
     pub timeout_ms: Option<u64>,
 }
 
+/// Acknowledgement returned after queueing an agent message or cancellation.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentMessageReceipt {
     /// Numeric session ID of the recipient or child.
@@ -1089,6 +1113,7 @@ pub struct AgentMessageReceipt {
     pub state: String,
 }
 
+/// Event that woke a waiting agent from [`HostClient::wait_agent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentWakeReason {
@@ -1097,6 +1122,7 @@ pub enum AgentWakeReason {
     Timeout,
 }
 
+/// Response returned by [`HostClient::wait_agent`].
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentWaitResponse {
     /// Event that resumed the wait. Messages reach the next model request.
@@ -1105,6 +1131,7 @@ pub struct AgentWaitResponse {
 
 // ---------------- Native Agent Teams ----------------
 
+/// Draft specification for a task on the shared Agent Teams task board.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTeamTaskDraft {
@@ -1121,6 +1148,7 @@ pub struct AgentTeamTaskDraft {
     pub blocked_by: Vec<String>,
 }
 
+/// Request to create a new Agent Team for the active session tree.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("name"), non_empty("name"))]
 #[serde(deny_unknown_fields)]
@@ -1135,6 +1163,7 @@ pub struct AgentTeamCreateRequest {
     pub tasks: Vec<AgentTeamTaskDraft>,
 }
 
+/// Request to inspect the current Agent Team status and task board.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1145,6 +1174,7 @@ pub struct AgentTeamStatusRequest {
     pub include_tasks: bool,
 }
 
+/// Request to spawn a new teammate in the active Agent Team.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(
     trim("name", "prompt"),
@@ -1184,6 +1214,7 @@ pub struct AgentTeamSpawnRequest {
     pub max_cost_microusd: Option<u64>,
 }
 
+/// Request to assign a shared team task to a teammate or the team lead.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("task_id", "assignee"), non_empty("task_id", "assignee"))]
 #[serde(deny_unknown_fields)]
@@ -1200,6 +1231,7 @@ pub struct AgentTeamAssignRequest {
     pub wake: bool,
 }
 
+/// Request to add one task or a batch of tasks to the team task board.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1222,6 +1254,7 @@ pub struct AgentTeamTaskCreateRequest {
     pub tasks: Vec<AgentTeamTaskDraft>,
 }
 
+/// Request to claim a ready task from the shared team task board.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1232,6 +1265,7 @@ pub struct AgentTeamTaskClaimRequest {
     pub task_id: Option<String>,
 }
 
+/// Request to update fields, ownership, blockers, or status of a team task.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("task_id"), non_empty("task_id"))]
 #[serde(deny_unknown_fields)]
@@ -1267,6 +1301,7 @@ pub struct AgentTeamTaskUpdateRequest {
     pub notify_lead: bool,
 }
 
+/// Request to send a direct message to a teammate or the team lead.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("to", "message"), non_empty("to", "message"))]
 #[serde(deny_unknown_fields)]
@@ -1280,6 +1315,7 @@ pub struct AgentTeamMessageRequest {
     pub wake: bool,
 }
 
+/// Request to broadcast a message to all active peers in the team.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("message"), non_empty("message"))]
 #[serde(deny_unknown_fields)]
@@ -1294,6 +1330,7 @@ pub struct AgentTeamBroadcastRequest {
     pub wake: bool,
 }
 
+/// Request to stop one or all teammates and optionally disband the team.
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput,
 )]
@@ -1310,6 +1347,7 @@ pub struct AgentTeamShutdownRequest {
     pub summary: Option<String>,
 }
 
+/// Request to inspect the Git diff of a teammate's isolated worktree.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
@@ -1318,6 +1356,7 @@ pub struct AgentTeamWorktreeDiffRequest {
     pub target: String,
 }
 
+/// Request to check or integrate a teammate's isolated worktree into the lead workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
@@ -1332,6 +1371,7 @@ pub struct AgentTeamWorktreeIntegrateRequest {
     pub cleanup_after: bool,
 }
 
+/// Request to discard a teammate's isolated Git worktree.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, agena_macros::ToolInput)]
 #[input(trim("target"), non_empty("target"))]
 #[serde(deny_unknown_fields)]
@@ -1343,6 +1383,8 @@ pub struct AgentTeamWorktreeDiscardRequest {
     pub force: bool,
 }
 
+/// Tagged union of built-in Agent Teams operations routed through
+/// [`HostClient::team_operation`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AgentTeamOperation {
@@ -2020,6 +2062,7 @@ pub struct HostDisplayRemoveResponse {
     pub removed: bool,
 }
 
+/// Acceptance response returned by [`HostClient::request_config_reload`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfigReloadRequestResponse {
@@ -2028,12 +2071,14 @@ pub struct HostConfigReloadRequestResponse {
     pub started: bool,
 }
 
+/// Request to query the status of a queued configuration reload task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfigReloadStatusRequest {
     pub task_id: String,
 }
 
+/// Status snapshot for a previously queued configuration reload task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfigReloadStatusResponse {
@@ -2041,6 +2086,7 @@ pub struct HostConfigReloadStatusResponse {
     pub state: HostConfigReloadState,
 }
 
+/// Lifecycle state of an asynchronous host configuration reload task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostConfigReloadState {

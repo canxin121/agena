@@ -40,6 +40,7 @@ const APP_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 static SCHEMA_WORK: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
 #[derive(Debug, thiserror::Error)]
+/// Error returned while opening, polling, or replying to an MCP App view.
 pub enum McpAppViewError {
     #[error("The MCP App view or tool is no longer available.")]
     Unavailable,
@@ -58,6 +59,7 @@ pub enum McpAppViewError {
 }
 
 #[derive(Default)]
+/// Thread-safe registry managing active MCP App views, pending host requests, and server tasks.
 pub struct McpAppViews(Mutex<Registry>);
 
 #[derive(Default)]
@@ -115,20 +117,24 @@ impl ViewResponse {
     }
 }
 
+/// Concurrency-bounded handle representing one active operation on an open MCP App view.
 pub struct McpAppViewOperation {
     view: Arc<View>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl McpAppViewOperation {
+    /// Returns `true` if the backing view supports the MCP task extension.
     pub fn task_extension(&self) -> bool {
         self.view.task_extension
     }
 
+    /// Returns the cancellation token triggered when the MCP App view is closed.
     pub fn cancellation(&self) -> &CancellationToken {
         &self.view.closed
     }
 
+    /// Runs `work` to completion or aborts with `McpAppViewError::Unavailable` if the view closes.
     pub async fn run<T>(&self, work: impl Future<Output = T>) -> Result<T, McpAppViewError> {
         tokio::select! {
             biased;
@@ -237,6 +243,7 @@ impl McpAppViews {
         self.0.lock().generation
     }
 
+    /// Opens and registers a new MCP App view bound to a session and returns its view ID.
     pub async fn open(
         &self,
         generation: u64,
@@ -282,6 +289,7 @@ impl McpAppViews {
         Ok(id)
     }
 
+    /// Acquires an operation permit for a view request, enforcing capacity and binding checks.
     pub fn begin_request(
         &self,
         scope: &McpAppViewScope,
@@ -336,6 +344,7 @@ impl McpAppViews {
         }
     }
 
+    /// Publishes an asynchronous view-to-host request (e.g., elicitation or sampling) and awaits its reply.
     pub async fn publish(
         &self,
         binding: &McpAppViewBinding,
@@ -358,6 +367,7 @@ impl McpAppViews {
         Ok(())
     }
 
+    /// Polls for pending host requests queued for an MCP App view.
     pub async fn poll(
         &self,
         binding: &McpAppViewBinding,
@@ -383,6 +393,7 @@ impl McpAppViews {
         Ok(view.live_state()?.calls())
     }
 
+    /// Delivers a client reply to a pending MCP App view request by request ID.
     pub fn reply(
         &self,
         binding: &McpAppViewBinding,
@@ -439,6 +450,7 @@ impl McpAppViews {
         Ok(())
     }
 
+    /// Closes the MCP App view identified by `id` if it matches `binding`, cancelling active operations.
     pub fn close(&self, binding: &McpAppViewBinding, id: Uuid) {
         let mut registry = self.0.lock();
         if registry

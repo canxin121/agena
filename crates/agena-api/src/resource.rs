@@ -27,6 +27,7 @@ pub use agena_session_api::resource::{
 
 use std::collections::BTreeMap;
 
+/// Authentication and operator-session resource DTOs.
 pub mod auth;
 mod conversation;
 mod file_changes;
@@ -63,8 +64,11 @@ pub struct ServerEndpointRecord {
 }
 
 impl ServerEndpointRecord {
+    /// Current schema version for persisted server endpoint records.
     pub const SCHEMA: u32 = 1;
 
+    /// Returns `true` when this endpoint record matches the live server
+    /// identity (schema, id, pid, start time, and protocol version).
     pub fn matches(&self, identity: &ServerIdentityResource) -> bool {
         self.schema == Self::SCHEMA
             && self.server_id == identity.id
@@ -136,6 +140,7 @@ pub struct CatalogModelMatchResource {
     pub catalog: Option<CatalogModelResource>,
 }
 
+/// Response containing catalog match results for requested model ids.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCatalogMatchResponse {
     pub items: Vec<CatalogModelMatchResource>,
@@ -239,6 +244,7 @@ pub use agena_provider::{
     ModelCapabilityFeature as ModelCapabilityFeatureResource,
     ModelCapabilityPatch as ModelCapabilityPatchResource,
 };
+/// Helper projections between public model catalog resources and provider configs.
 pub mod model_catalog;
 
 // Stable model value types have identical public and domain semantics.

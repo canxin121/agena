@@ -10,8 +10,9 @@ use strum::{AsRefStr, Display, EnumString};
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
-/// Kind of a message part.
 pub enum PartKind {
+    /// Plain or formatted text content part.
     Text,
+    /// Structured activity part (tool call, resource, reasoning, interaction, notice, or error).
     Activity,
 }

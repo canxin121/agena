@@ -161,10 +161,12 @@ impl LifecycleDriver for SystemLifecycleDriver {
 }
 
 impl TerminalLifecycle {
+    /// Returns `true` if enhanced keyboard protocol mode is currently active.
     pub const fn keyboard_enhancement_active(&self) -> bool {
         self.keyboard_enhancement
     }
 
+    /// Resets tracked terminal mode flags after an external emergency restore.
     pub fn acknowledge_emergency_restore(&mut self) {
         self.raw = false;
         self.alternate_screen = false;
@@ -176,6 +178,7 @@ impl TerminalLifecycle {
         self.phase = Phase::Detached;
     }
 
+    /// Enables or disables terminal mouse capture according to lifecycle capabilities.
     pub fn set_mouse_capture(
         &mut self,
         enabled: bool,
@@ -210,6 +213,7 @@ impl TerminalLifecycle {
         Ok(())
     }
 
+    /// Enters raw mode, alternate screen, and configured terminal modes.
     pub fn enter(&mut self, capabilities: &LifecycleCapabilities) -> Result<()> {
         self.enter_with(capabilities, &mut SystemLifecycleDriver::new())
     }
@@ -221,6 +225,7 @@ impl TerminalLifecycle {
         self.begin_startup_probe_with(capabilities, &mut SystemLifecycleDriver::new())
     }
 
+    /// Enables deferred post-probe terminal modes such as keyboard enhancement and mouse capture.
     pub fn activate_after_startup_probe(
         &mut self,
         capabilities: &LifecycleCapabilities,
@@ -341,6 +346,7 @@ impl TerminalLifecycle {
         Ok(())
     }
 
+    /// Temporarily leaves TUI terminal modes before suspending or spawning an external tool.
     pub fn suspend(&mut self, _reason: SuspendReason) -> Result<()> {
         if self.phase != Phase::Active {
             return Ok(());
@@ -350,10 +356,12 @@ impl TerminalLifecycle {
         result
     }
 
+    /// Re-enters TUI terminal modes after returning from suspension.
     pub fn resume(&mut self, capabilities: &LifecycleCapabilities) -> Result<()> {
         self.enter(capabilities)
     }
 
+    /// Leaves TUI terminal modes and transitions lifecycle phase to `Detached`.
     pub fn shutdown(&mut self) -> Result<()> {
         let result = self.leave();
         if result.is_ok() {
@@ -457,6 +465,7 @@ fn keyboard_enhancement_flags(capabilities: &LifecycleCapabilities) -> KeyboardE
     flags
 }
 
+/// Best-effort terminal restoration called from panic hooks or signal handlers.
 pub fn emergency_restore(pop_keyboard: bool) -> Result<()> {
     if pop_keyboard {
         let mut stdout = io::stdout();

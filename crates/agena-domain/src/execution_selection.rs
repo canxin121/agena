@@ -31,6 +31,7 @@ pub struct ExecutionSelection {
 }
 
 impl ExecutionSelection {
+    /// Return `true` when no model, mode, or permission overrides are set.
     pub fn is_empty(&self) -> bool {
         self.provider.is_none()
             && self.adapter.is_none()
@@ -42,6 +43,7 @@ impl ExecutionSelection {
             && self.permission.is_empty()
     }
 
+    /// Trim string fields in place and clear whitespace-only entries to `None`.
     pub fn normalize(&mut self) {
         self.provider = normalize_optional_string(self.provider.take());
         self.adapter = normalize_optional_string(self.adapter.take());
@@ -51,6 +53,7 @@ impl ExecutionSelection {
         self.verbosity = normalize_optional_string(self.verbosity.take());
     }
 
+    /// Build a [`ModelRef`] when both `provider` and `model` are present.
     pub fn model_ref(&self) -> Result<Option<ModelRef>, crate::IdentifierError> {
         let Some(provider_id) = self.provider.as_deref() else {
             return Ok(None);
@@ -65,6 +68,7 @@ impl ExecutionSelection {
         Ok(Some(model))
     }
 
+    /// Set provider/adapter/model overrides and reset dependent mode overrides.
     pub fn set_model_override(
         &mut self,
         provider: Option<String>,
@@ -80,6 +84,7 @@ impl ExecutionSelection {
         self.parallel_tool_calls = None;
     }
 
+    /// Update thinking, speed, verbosity, and parallel-tool-call overrides in place.
     pub fn set_model_mode_overrides(
         &mut self,
         thinking_mode: Option<String>,
@@ -93,6 +98,7 @@ impl ExecutionSelection {
         self.parallel_tool_calls = parallel_tool_calls;
     }
 
+    /// Combine `self` with `overlay`, cascading lower-level mode resets when provider/adapter/model changes.
     pub fn overlay_with_cascade(&self, overlay: &Self) -> Self {
         let mut effective = self.clone();
 

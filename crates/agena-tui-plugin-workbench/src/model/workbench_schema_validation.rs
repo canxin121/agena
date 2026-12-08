@@ -11,6 +11,7 @@ pub(crate) use self::{
     schema_validation::*,
 };
 
+/// Public helper exports for config focus cycling, enum merging, and schema introspection.
 pub mod api {
     pub use super::config_rows::{next_config_focus, previous_config_focus};
     pub use super::formats::merge_multi_enum_selection;

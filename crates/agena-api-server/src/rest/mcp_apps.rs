@@ -6,6 +6,7 @@ use agena_domain::mcp_app_tools::{McpAppToolReply, McpAppViewBinding};
 use axum::http::{StatusCode, header::CACHE_CONTROL};
 use uuid::Uuid;
 
+/// HTTP handler returning the authenticated HTML document and initial payload for an MCP App.
 pub async fn get_mcp_app_document(
     State(state): State<AppState>,
     Path((session_id, part_id)): Path<(i64, i64)>,
@@ -17,6 +18,7 @@ pub async fn get_mcp_app_document(
     Ok(([(CACHE_CONTROL, "private, no-store")], Json(document)))
 }
 
+/// HTTP handler executing a guest-initiated MCP App request.
 pub async fn request_mcp_app(
     State(state): State<AppState>,
     Path((session_id, part_id)): Path<(i64, i64)>,
@@ -31,6 +33,7 @@ pub async fn request_mcp_app(
     Ok(([(CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
+/// HTTP handler executing a server-scoped MCP App request (tool call, resource, sampling, or task).
 pub async fn request_mcp_app_server(
     State(state): State<AppState>,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
@@ -47,10 +50,12 @@ pub async fn request_mcp_app_server(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters for long-polling MCP App catalog revision changes.
 pub struct McpAppCatalogQuery {
     after: String,
 }
 
+/// HTTP handler awaiting an MCP App tool or resource catalog revision change.
 pub async fn watch_mcp_app_catalog(
     State(state): State<AppState>,
     Path((session_id, part_id, catalog)): Path<(i64, i64, McpAppCatalog)>,
@@ -70,6 +75,7 @@ pub async fn watch_mcp_app_catalog(
     Ok(([(CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
+/// HTTP handler opening a new authenticated MCP App view.
 pub async fn open_mcp_app_view(
     State(state): State<AppState>,
     Path((session_id, part_id)): Path<(i64, i64)>,
@@ -84,6 +90,7 @@ pub async fn open_mcp_app_view(
     Ok(([(CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
+/// HTTP handler updating tools or metadata published by an open MCP App view.
 pub async fn update_mcp_app_view(
     State(state): State<AppState>,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
@@ -100,6 +107,7 @@ pub async fn update_mcp_app_view(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// HTTP handler closing an open MCP App view.
 pub async fn close_mcp_app_view(
     State(state): State<AppState>,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
@@ -112,10 +120,12 @@ pub async fn close_mcp_app_view(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Query parameters for polling pending tool calls routed to an MCP App view.
 pub struct McpAppViewCallsQuery {
     after: Option<u64>,
 }
 
+/// HTTP handler polling pending host-to-guest tool calls for an MCP App view.
 pub async fn poll_mcp_app_view_calls(
     State(state): State<AppState>,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
@@ -132,6 +142,7 @@ pub async fn poll_mcp_app_view_calls(
     Ok(([(CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
+/// HTTP handler submitting a guest response for a polled MCP App view call.
 pub async fn reply_mcp_app_view_call(
     State(state): State<AppState>,
     Path((session_id, part_id, view, call)): Path<(i64, i64, Uuid, Uuid)>,

@@ -44,6 +44,7 @@ pub enum LocalSurface {
 }
 
 impl LocalSurface {
+    /// Returns the canonical snake_case surface name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Web => "web",
@@ -78,10 +79,12 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// Constructs a `Platform::Local` for the given `surface`.
     pub fn local(surface: LocalSurface) -> Self {
         Self::Local { surface }
     }
 
+    /// Constructs a `Platform::Chat` for the given adapter `id` and `account`.
     pub fn chat(id: impl Into<String>, account: impl Into<String>) -> Self {
         Self::Chat {
             platform: ChatPlatform {
@@ -96,6 +99,7 @@ impl Platform {
         matches!(self, Self::Local { .. })
     }
 
+    /// Returns the `LocalSurface` if this platform is local.
     pub fn local_surface(&self) -> Option<LocalSurface> {
         match self {
             Self::Local { surface } => Some(*surface),
@@ -103,6 +107,7 @@ impl Platform {
         }
     }
 
+    /// Returns the `ChatPlatform` descriptor if this platform is an external chat adapter.
     pub fn chat_platform(&self) -> Option<&ChatPlatform> {
         match self {
             Self::Local { .. } => None,
@@ -114,12 +119,8 @@ impl Platform {
 /// The shape of the conversation a message was sent in.
 ///
 /// This is a property of the message, not of the binding: one platform account
-/// serves direct chats, groups and channels at the same time.
-/// The shape of the conversation a message was sent in.
-///
-/// This is a property of the message, not of the binding: one platform account
 /// serves direct chats, multi-party rooms and broadcast channels at the same
-/// time. Four mutually exclusive values cover every adapter surveyed:
+/// time. Three mutually exclusive values cover every adapter surveyed:
 ///
 /// - `Direct` — a one-to-one conversation (Telegram private, WeCom single,
 ///   Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).
@@ -159,6 +160,7 @@ pub enum ConversationKind {
 }
 
 impl ConversationKind {
+    /// Returns the canonical snake_case conversation kind string.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Direct => "direct",
@@ -167,6 +169,7 @@ impl ConversationKind {
         }
     }
 
+    /// Parses a canonical snake_case conversation kind string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "direct" => Some(Self::Direct),
@@ -215,10 +218,12 @@ pub enum AuthorKind {
 }
 
 impl AuthorKind {
+    /// Returns `true` if this author is the local `InstanceOperator`.
     pub fn is_instance_operator(&self) -> bool {
         matches!(self, Self::InstanceOperator)
     }
 
+    /// Returns the resolved `ChannelRole` for a `ChannelMember`, or `None` otherwise.
     pub fn channel_role(&self) -> Option<ChannelRole> {
         match self {
             Self::ChannelMember { role } => Some(*role),
@@ -226,6 +231,7 @@ impl AuthorKind {
         }
     }
 
+    /// Returns `true` if this author is a host-generated `System` author.
     pub fn is_system(&self) -> bool {
         matches!(self, Self::System { .. })
     }
@@ -254,6 +260,7 @@ pub struct MessageAuthor {
 }
 
 impl MessageAuthor {
+    /// Constructs the local `InstanceOperator` message author.
     pub fn instance_operator() -> Self {
         Self {
             id: "instance_operator".into(),
@@ -264,6 +271,7 @@ impl MessageAuthor {
         }
     }
 
+    /// Constructs an externally authenticated `ChannelMember` author.
     pub fn channel_member(
         actor: impl Into<String>,
         role: ChannelRole,
@@ -278,6 +286,7 @@ impl MessageAuthor {
         }
     }
 
+    /// Constructs a host-produced `System` message author.
     pub fn system(source: SystemAuthorKind) -> Self {
         Self {
             id: format!("system:{}", system_slug(source)),
@@ -332,6 +341,7 @@ pub struct MessageOrigin {
 }
 
 impl MessageOrigin {
+    /// Constructs a direct local `MessageOrigin` for `surface` and `conversation`.
     pub fn local(surface: LocalSurface, conversation: impl Into<String>) -> Self {
         Self {
             platform: Platform::local(surface),

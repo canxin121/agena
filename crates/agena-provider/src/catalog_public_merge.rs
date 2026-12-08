@@ -9,6 +9,7 @@ use crate::{
     merge_unique,
 };
 
+/// Merges all model definitions from a public `ModelCatalogDocument` into `current`.
 pub fn merge_public_source_catalog_document(
     current: &mut BTreeMap<String, CatalogModelDefinition>,
     next: ModelCatalogDocument,
@@ -21,6 +22,7 @@ pub fn merge_public_source_catalog_document(
     }
 }
 
+/// Merges fields from a public source `CatalogModelDefinition` into `current`.
 pub fn merge_public_source_catalog_definition(
     current: &mut CatalogModelDefinition,
     next: &CatalogModelDefinition,

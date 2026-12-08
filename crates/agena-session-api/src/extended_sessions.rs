@@ -9,6 +9,8 @@ use crate::{
     resource::{PermissionConfigResource, RunOptions},
 };
 
+/// Extended read-only session queries shared across HTTP, native, and callback
+/// transports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SessionQuery {
@@ -57,6 +59,8 @@ pub enum SessionQuery {
     ReadTransfer(ReadTransferParams),
 }
 
+/// Extended side-effectful session commands (metadata/permission updates,
+/// queue management, live streams, and file/media transfers).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum SessionCommand {
@@ -133,6 +137,7 @@ pub enum SessionCommand {
     },
 }
 
+/// Partial metadata update payload for an existing session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionMetadataUpdate {
@@ -145,6 +150,7 @@ pub struct SessionMetadataUpdate {
     pub prompts: Option<agena_prompt_layers::PromptLayer>,
 }
 
+/// Query parameters for listing or reading file changes recorded in a session.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionFileChangesParams {
     #[serde(default)]
@@ -156,6 +162,7 @@ pub struct SessionFileChangesParams {
     pub max_bytes: Option<usize>,
 }
 
+/// Subscription scope for a live session-change stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChangeScope {
@@ -164,6 +171,7 @@ pub enum ChangeScope {
     Session { session_id: i64 },
 }
 
+/// Source subscribed to when opening a live event stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "params", rename_all = "snake_case")]
 pub enum StreamSource {
@@ -182,6 +190,7 @@ pub enum StreamSource {
     },
 }
 
+/// Server handle returned when a live event stream is opened.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamHandle {
     pub stream_id: Uuid,
@@ -190,6 +199,7 @@ pub struct StreamHandle {
     pub idle_timeout_ms: u64,
 }
 
+/// Parameters for polling events from an open live stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadStreamParams {
     pub stream_id: Uuid,
@@ -199,6 +209,7 @@ pub struct ReadStreamParams {
     pub wait_ms: Option<u64>,
 }
 
+/// One sequenced event delivered by a live stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamEvent {
     pub sequence: u64,
@@ -206,6 +217,7 @@ pub struct StreamEvent {
     pub data: serde_json::Value,
 }
 
+/// One page of events returned from a live stream poll.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamPage {
     pub events: Vec<StreamEvent>,
@@ -215,6 +227,7 @@ pub struct StreamPage {
     pub closed: bool,
 }
 
+/// Purpose and target context for a chunked upload transfer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UploadPurpose {
@@ -228,6 +241,7 @@ pub enum UploadPurpose {
     },
 }
 
+/// Server handle for a bounded, seekable download or upload transfer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferHandle {
     pub transfer_id: Uuid,
@@ -237,6 +251,7 @@ pub struct TransferHandle {
     pub idle_timeout_ms: u64,
 }
 
+/// Parameters for reading a byte range from an open transfer handle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadTransferParams {
     pub transfer_id: Uuid,
@@ -245,6 +260,7 @@ pub struct ReadTransferParams {
     pub max_bytes: Option<usize>,
 }
 
+/// One base64-encoded byte chunk returned from a transfer read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferChunk {
     pub offset: u64,
@@ -254,6 +270,7 @@ pub struct TransferChunk {
 }
 
 impl SessionQuery {
+    /// Returns the target session ID when this query is session-scoped.
     pub fn session_id(&self) -> Option<i64> {
         match self {
             Self::ExecutionAttempt { session_id, .. }
@@ -269,6 +286,7 @@ impl SessionQuery {
     }
 }
 impl SessionCommand {
+    /// Returns the target session ID when this command is session-scoped.
     pub fn session_id(&self) -> Option<i64> {
         match self {
             Self::UpdateMetadata { session_id, .. }
@@ -289,6 +307,7 @@ impl SessionCommand {
     }
 }
 impl StreamSource {
+    /// Returns the target session ID when this stream source is session-scoped.
     pub fn session_id(&self) -> Option<i64> {
         match self {
             Self::Changes {

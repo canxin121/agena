@@ -43,6 +43,8 @@ fn memory_url(url: &str) -> bool {
             .any(|(key, value)| key == "mode" && value == "memory")
 }
 
+/// Returns `true` if `url` is a valid SQLite URL targeting an in-memory
+/// database (`:memory:` or `mode=memory`).
 pub fn is_memory_database(url: &str) -> bool {
     url.starts_with("sqlite:") && SqliteConnectOptions::from_str(url).is_ok_and(|_| memory_url(url))
 }
@@ -416,6 +418,14 @@ pub struct KernelDatabase {
 }
 
 impl KernelDatabase {
+    /// Opens or creates an instance SQLite database at `url`.
+    ///
+    /// For file-backed databases, this acquires an exclusive `.owner-lock`,
+    /// validates any existing schema without mutating the original files,
+    /// initializes the baseline schema on fresh databases, enables WAL mode,
+    /// and configures one writer connection plus up to four `query_only`
+    /// reader connections. In-memory databases retain a single private
+    /// connection shared by writer and reader handles.
     pub async fn open(url: &str) -> Result<Self, DbErr> {
         let (options, owner, memory) = prepare(url).await?;
         if let Some(owner) = &owner {

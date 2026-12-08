@@ -29,6 +29,7 @@ pub struct ChannelIdentity {
 }
 
 impl ChannelIdentity {
+    /// Extracts the `ChannelAccount` corresponding to this transport identity.
     pub fn account(&self) -> ChannelAccount {
         ChannelAccount {
             tenant: self.tenant.clone(),
@@ -36,6 +37,7 @@ impl ChannelIdentity {
         }
     }
 }
+/// Verified ingress metadata attached to an incoming external chat message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelEnvelope {
@@ -51,19 +53,26 @@ pub struct ChannelEnvelope {
     pub addressed_to_bot: bool,
     pub verified_at_ms: i64,
 }
+/// Host-assigned membership role for an external chat participant.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelRole {
+    /// Explicitly denied access to this binding.
     Blocked,
+    /// Standard admitted participant.
     #[default]
     Member,
+    /// Elevated participant without membership-management authority.
     Operator,
+    /// Can manage lower-ranked member assignments remotely.
     Administrator,
+    /// Local binding owner with highest administrative rank.
     Owner,
 }
 impl ChannelRole {
+    /// Returns the canonical snake_case role string.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Blocked => "blocked",
@@ -73,9 +82,11 @@ impl ChannelRole {
             Self::Owner => "owner",
         }
     }
+    /// Returns `true` for roles permitted to manage lower-ranked members.
     pub fn can_manage(self) -> bool {
         matches!(self, Self::Administrator | Self::Owner)
     }
+    /// Parses a canonical snake_case role string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "blocked" => Some(Self::Blocked),
@@ -87,6 +98,7 @@ impl ChannelRole {
         }
     }
 }
+/// Explicit local role assignment for one external chat actor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelMember {
@@ -111,20 +123,27 @@ pub enum ChannelSessionMode {
     PerConversation,
     PerActor,
 }
+/// How threaded messages in a multi-party room map onto sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelThreadMode {
+    /// Match the exact thread identifier reported by the adapter.
     #[default]
     Exact,
+    /// Isolate each thread into its own session.
     PerThread,
 }
+/// Condition controlling when the bot responds to incoming channel messages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelTrigger {
+    /// Respond only in direct messages or when explicitly mentioned.
     #[default]
     DirectOrMention,
+    /// Respond to every admitted message in the room.
     EveryMessage,
 }
+/// Capability grant scoped to a channel binding or automated service session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChannelGrant {
@@ -186,12 +205,14 @@ fn is_channel_management_tool(canonical: &str) -> bool {
 }
 
 impl ChannelGrant {
+    /// Returns `true` if `server`/`tool` is explicitly allowlisted in `mcp_tools`.
     pub fn allows_mcp_tool(&self, server: &str, tool: &str) -> bool {
         self.mcp_tools
             .get(server)
             .is_some_and(|tools| tools.contains(tool))
     }
 
+    /// Returns `true` if this grant enables any tools, memory, workspace, or network access.
     pub fn has_effects(&self) -> bool {
         !self.tools.is_empty()
             || !self.mcp_tools.is_empty()
@@ -199,6 +220,7 @@ impl ChannelGrant {
             || self.source_workspace
             || !self.network_hosts.is_empty()
     }
+    /// Validates tool IDs, MCP server/tool entries, and literal network destinations.
     pub fn validate(&self) -> Result<(), String> {
         if self.tools.len() > 64 || self.network_hosts.len() > 32 || self.mcp_tools.len() > 16 {
             return Err("channel grant exceeds tool/network bounds".into());
@@ -244,6 +266,7 @@ impl ChannelGrant {
             .copied()
     }
 
+    /// Returns the union of directly granted tools and scoped MCP/memory entry-point tools.
     pub fn allowed_tools(&self) -> BTreeSet<String> {
         self.tools
             .iter()
@@ -252,6 +275,7 @@ impl ChannelGrant {
             .collect()
     }
 }
+/// Host-owned access policy governing one external chat channel binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelAccessPolicy {
@@ -299,6 +323,7 @@ pub struct ChannelAccessPolicy {
 fn daily() -> u32 {
     50
 }
+/// Returns `true` if `value` is a non-empty, non-reserved channel identifier without whitespace or control characters.
 pub fn valid_channel_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -316,6 +341,7 @@ impl ChannelAccessPolicy {
                 .is_ok_and(|(role, _)| role.can_manage())
     }
 
+    /// Returns the effective session partitioning mode for `actor` at timestamp `now`.
     pub fn session_mode_for(&self, actor: &str, now: i64) -> ChannelSessionMode {
         if self.is_source_administrator(actor, now) {
             ChannelSessionMode::PerActor
@@ -338,6 +364,7 @@ impl ChannelAccessPolicy {
                 .all(|kind| *kind == crate::ConversationKind::Direct)
     }
 
+    /// Validates policy invariants including owner presence, member IDs, and grant safety.
     pub fn validate(&self, now: i64) -> Result<(), String> {
         if !valid_channel_id(&self.identity.tenant) || !valid_channel_id(&self.identity.account) {
             return Err("channel tenant and account must be exact stable IDs".into());
@@ -388,6 +415,7 @@ impl ChannelAccessPolicy {
         }
         Ok(())
     }
+    /// Resolves `actor`'s current role and optional expiry at timestamp `now`.
     pub fn member(
         &self,
         actor: &str,
@@ -411,6 +439,7 @@ impl ChannelAccessPolicy {
             Err("member_not_authorized")
         }
     }
+    /// Applies a remote role update requested by `actor` for `target`, enforcing anti-escalation rules.
     pub fn remote_assignment(
         &self,
         actor: &str,
@@ -472,6 +501,7 @@ pub struct SessionChannelScope {
 }
 
 impl SessionChannelScope {
+    /// Returns the conversation shape (`Direct`, `Group`, or `Broadcast`) of this scope.
     pub fn conversation_kind(&self) -> crate::ConversationKind {
         self.kind
     }
@@ -581,10 +611,12 @@ impl ChannelAuthority {
         }
     }
 
+    /// Returns `true` when this authority is neither revoked nor expired at `now`.
     pub fn active_at(&self, now: i64) -> bool {
         !self.revoked && (self.expires_at_ms == 0 || now < self.expires_at_ms)
     }
 
+    /// Returns `true` when tool permissions are governed by resolved access-control profiles.
     pub fn uses_profile_tool_permissions(&self) -> bool {
         !self.profile_ids.is_empty() && valid_channel_id(&self.actor)
     }
@@ -602,14 +634,17 @@ impl ChannelAuthority {
                     self.grant.tools.contains(canonical)
                 })
     }
+    /// Returns `true` if `server`/`tool` is permitted for this speaker at timestamp `now`.
     pub fn allows_mcp_tool(&self, server: &str, tool: &str, now: i64) -> bool {
         self.actor != "@shared"
             && self.active_at(now)
             && (self.source_admin || self.grant.allows_mcp_tool(server, tool))
     }
+    /// Returns `true` if this speaker may access private memory.
     pub fn allows_private_memory(&self) -> bool {
         self.actor != "@shared" && (self.source_admin || self.grant.private_memory)
     }
+    /// Builds the effective path and network permission fence for this execution.
     pub fn permission_fence(&self) -> crate::PermissionConfig {
         if self.source_admin {
             return crate::PermissionConfig::default();

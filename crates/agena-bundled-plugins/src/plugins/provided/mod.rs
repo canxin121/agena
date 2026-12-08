@@ -1,3 +1,6 @@
+//! Re-exports of the split built-in plugin implementation modules and tool
+//! router aggregated by `agena-bundled-plugins`.
+
 pub use agena_plugin_channels::{chat_channels, telegram};
 pub use agena_plugin_core::{
     agent, bot, commands, companion, inline_ui, interaction, notifications, planning, provider,

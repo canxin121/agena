@@ -17,10 +17,12 @@ pub struct SeaWorkspaceRepository {
 }
 
 impl SeaWorkspaceRepository {
+    /// Creates a repository using the same connection pool for reads and writes.
     pub fn new(db: Arc<DatabaseConnection>) -> Self {
         Self::with_reader(db.clone(), db)
     }
 
+    /// Creates a repository with separate writer and `query_only` reader pools.
     pub fn with_reader(db: Arc<DatabaseConnection>, reader: Arc<DatabaseConnection>) -> Self {
         Self { db, reader }
     }

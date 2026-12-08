@@ -27,6 +27,7 @@ pub struct InProcessTransport<P: Plugin> {
 }
 
 impl<P: Plugin> InProcessTransport<P> {
+    /// Wrap an in-process [`Plugin`] implementation without manifest rewriting.
     pub fn new(plugin: P) -> Self {
         Self {
             dispatcher: Arc::new(PluginDispatcher::new(plugin)),
@@ -35,6 +36,8 @@ impl<P: Plugin> InProcessTransport<P> {
         }
     }
 
+    /// Wrap an in-process [`Plugin`] and apply `transform` to manifests returned
+    /// by `meta/manifest` and `meta/init` (e.g. for documentation localization).
     pub fn new_with_manifest_transform(
         plugin: P,
         transform: impl Fn(&mut PluginManifest) + Send + Sync + 'static,
@@ -72,6 +75,7 @@ impl<P: Plugin> InProcessTransport<P> {
         }
     }
 
+    /// Install or replace the [`HostClient`] callback handle on the underlying dispatcher.
     pub async fn set_host(&self, host: Arc<dyn HostClient>) {
         self.dispatcher.set_host(host).await;
     }

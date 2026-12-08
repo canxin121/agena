@@ -18,12 +18,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::collections::BTreeSet;
 
+/// Current inline UI document schema version.
 pub const INLINE_UI_VERSION: u8 = 1;
 // Reserve envelope/metadata space below the runtime’s 64 KiB inline payload limit.
+/// Maximum serialized byte size of an `InlineDocument`.
 pub const INLINE_UI_MAX_BYTES: usize = 60 * 1024;
+/// Maximum number of blocks allowed in one `InlineDocument`.
 pub const INLINE_UI_MAX_BLOCKS: usize = 24;
+/// Canonical tool ID used to prepare an inline UI document.
 pub const INLINE_UI_TOOL: &str = "agena.inline_ui.prepare";
 
+/// Bounded, immutable semantic UI document embedded in an assistant reply.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineDocument {
@@ -36,6 +41,7 @@ pub struct InlineDocument {
     pub blocks: Vec<InlineBlock>,
 }
 
+/// Single semantic block inside an `InlineDocument`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InlineBlock {
@@ -99,6 +105,7 @@ pub enum InlineBlock {
     },
 }
 
+/// Visual tone of an `InlineBlock::Callout`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InlineTone {
@@ -108,6 +115,7 @@ pub enum InlineTone {
     Warning,
 }
 
+/// Icon identifier displayed alongside an `InlineStep`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InlineIcon {
@@ -122,6 +130,7 @@ pub enum InlineIcon {
     Code,
 }
 
+/// One step entry inside an `InlineBlock::Steps`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineStep {
@@ -134,6 +143,7 @@ pub struct InlineStep {
     pub icon: InlineIcon,
 }
 
+/// One labeled row inside an `InlineBlock::Comparison`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineComparisonRow {
@@ -141,6 +151,7 @@ pub struct InlineComparisonRow {
     pub values: Vec<String>,
 }
 
+/// Single key/value metric card inside an `InlineBlock::Metrics`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineMetric {
@@ -151,6 +162,7 @@ pub struct InlineMetric {
     pub detail: String,
 }
 
+/// Supported visualization types for an `InlineBlock::Chart`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InlineChartType {
@@ -160,6 +172,7 @@ pub enum InlineChartType {
     Pie,
 }
 
+/// Named numeric data series inside an `InlineBlock::Chart`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineSeries {
@@ -168,6 +181,7 @@ pub struct InlineSeries {
 }
 
 impl InlineBlock {
+    /// Returns the block's unique identifier within its document.
     pub fn id(&self) -> &str {
         match self {
             Self::Panel { id, .. }
@@ -182,6 +196,7 @@ impl InlineBlock {
         }
     }
 
+    /// Returns the canonical snake_case block type name.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Panel { .. } => "panel",
@@ -246,6 +261,7 @@ impl InlineDocument {
         Ok(document)
     }
 
+    /// Validates schema version, byte budget, block IDs, and per-block constraints.
     pub fn validate(&self) -> Result<(), String> {
         if self.version != INLINE_UI_VERSION {
             return Err("version: expected 1".into());

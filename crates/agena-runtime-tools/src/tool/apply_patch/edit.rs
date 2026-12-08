@@ -24,6 +24,7 @@ pub(super) struct MatchBudget<'a> {
 }
 
 impl<'a> MatchBudget<'a> {
+    /// Creates a new patch-matching budget with default byte/time bounds and an optional cancellation token.
     pub fn new(cancel: Option<&'a tokio_util::sync::CancellationToken>) -> Self {
         Self {
             remaining: 256 * 1024 * 1024,

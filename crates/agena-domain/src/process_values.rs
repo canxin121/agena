@@ -19,8 +19,10 @@ use strum::{Display, EnumString};
 #[strum(serialize_all = "snake_case")]
 /// Shell used to run a process.
 pub enum ProcessShell {
+    /// POSIX / GNU Bash shell.
     #[default]
     Bash,
+    /// PowerShell (`pwsh` / Windows PowerShell).
     Powershell,
 }
 
@@ -47,7 +49,9 @@ pub struct TerminalScreen {
 #[strum(serialize_all = "snake_case")]
 /// Output stream of a process event.
 pub enum ProcessStream {
+    /// Standard output stream.
     Stdout,
+    /// Standard error stream.
     Stderr,
 }
 #[derive(
@@ -57,10 +61,15 @@ pub enum ProcessStream {
 #[strum(serialize_all = "snake_case")]
 /// Status of a monitored process.
 pub enum ProcessStatus {
+    /// Process is currently executing.
     Running,
+    /// Process exited normally or with a status code.
     Exited,
+    /// Process exceeded its timeout and was terminated.
     TimedOut,
+    /// Process was explicitly stopped by a caller or operator.
     Stopped,
+    /// Process failed to start or crashed abnormally.
     Failed,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]

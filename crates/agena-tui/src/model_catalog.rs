@@ -32,6 +32,7 @@ pub struct ModelCatalogDetail {
 }
 
 impl ModelCatalogDetail {
+    /// Builds formatted ratatui `Text` for this model catalog detail block.
     pub fn text(&self) -> Text<'static> {
         build_detail_text(self.lines.iter().cloned(), &DetailTextSpec::label_width(14))
     }
@@ -51,6 +52,7 @@ pub struct ModelCatalogPresentation {
 }
 
 impl ModelCatalogPresentation {
+    /// Creates a new `ModelCatalogPresentation` with title, footer, and page size `limit`.
     pub fn new(title: impl Into<String>, footer: impl Into<String>, limit: usize) -> Self {
         Self {
             title: title.into(),
@@ -64,34 +66,42 @@ impl ModelCatalogPresentation {
         }
     }
 
+    /// Returns the active model catalog search query string.
     pub fn query(&self) -> &str {
         &self.query
     }
 
+    /// Returns the total number of matching models reported by the backend.
     pub fn total(&self) -> usize {
         self.total
     }
 
+    /// Returns the current pagination offset into the catalog.
     pub fn offset(&self) -> usize {
         self.offset
     }
 
+    /// Returns the number of items requested per catalog page.
     pub fn limit(&self) -> usize {
         self.limit
     }
 
+    /// Returns `true` while a catalog page or refresh request is in flight.
     pub fn loading(&self) -> bool {
         self.loading
     }
 
+    /// Returns the underlying `SelectableListState` of loaded catalog items.
     pub fn list(&self) -> &SelectableListState<ModelCatalogItem> {
         &self.list
     }
 
+    /// Returns the currently selected `ModelCatalogItem`, if any.
     pub fn selected_item(&self) -> Option<&ModelCatalogItem> {
         self.list.selected_item()
     }
 
+    /// Starts a new search query from offset 0 and returns the load effect.
     pub fn begin_query(&mut self, query: impl Into<String>) -> ModelCatalogEffect {
         self.query = query.into();
         self.offset = 0;
@@ -103,11 +113,13 @@ impl ModelCatalogPresentation {
         }
     }
 
+    /// Marks the catalog as loading and returns a refresh effect.
     pub fn begin_refresh(&mut self) -> ModelCatalogEffect {
         self.loading = true;
         ModelCatalogEffect::Refresh
     }
 
+    /// Applies a fetched page of catalog items and updates total/offset state.
     pub fn apply_page(
         &mut self,
         items: Vec<ModelCatalogItem>,
@@ -123,10 +135,12 @@ impl ModelCatalogPresentation {
         self.list.clamp_selection();
     }
 
+    /// Clears the loading flag when a page fetch fails or is discarded.
     pub fn reject_page(&mut self) {
         self.loading = false;
     }
 
+    /// Resets pagination to the first page after a catalog refresh and returns the load effect.
     pub fn request_first_page_after_refresh(&mut self) -> ModelCatalogEffect {
         self.offset = 0;
         self.list.selected = 0;
@@ -148,6 +162,7 @@ pub enum ModelCatalogEffect {
     LoadPage { query: String, offset: usize },
 }
 
+/// Handles a key event on the model catalog browser and returns the resulting effect.
 pub fn handle_key(
     presentation: &mut ModelCatalogPresentation,
     key: KeyEvent,

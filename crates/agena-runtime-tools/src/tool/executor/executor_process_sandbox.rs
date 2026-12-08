@@ -146,6 +146,7 @@ impl ToolExecutor {
         Ok(crate::canonicalize_mutation_path(&path))
     }
 
+    /// Synchronously derives all filesystem and network permission checks for `HostProcessResources`.
     pub fn process_sandbox_permission_checks(
         &self,
         resources: &HostProcessResources,
@@ -166,6 +167,7 @@ impl ToolExecutor {
         Ok(checks)
     }
 
+    /// Asynchronously derives all filesystem and network permission checks for `HostProcessResources`.
     pub async fn process_sandbox_permission_checks_async(
         &self,
         resources: &HostProcessResources,

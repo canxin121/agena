@@ -21,6 +21,7 @@ use agena_provider::CompletionStreamEvent;
 use agena_provider::ProviderNativeToolsConfig;
 use agena_provider::{ProviderImageCapabilities, ProviderImageRequest, ProviderImageResponse};
 
+/// Boxed async stream of `CompletionStreamEvent` results emitted by a `ModelRuntime`.
 pub type CompletionEventStream =
     std::pin::Pin<Box<dyn Stream<Item = Result<CompletionStreamEvent, ProviderError>> + Send>>;
 
@@ -98,8 +99,11 @@ pub(crate) use impl_model_runtime_target_methods;
 #[async_trait]
 /// Runtime interface of a model provider.
 pub trait ModelRuntime: Send + Sync {
+    /// Returns the unique provider identifier.
     fn id(&self) -> &str;
+    /// Returns the provider's default model identifier.
     fn default_model(&self) -> &ModelId;
+    /// Returns the provider's default adapter identifier, if it routes across adapters.
     fn default_adapter(&self) -> Option<&AdapterId> {
         None
     }
@@ -116,11 +120,13 @@ pub trait ModelRuntime: Send + Sync {
             .or_else(|| self.default_adapter().cloned()))
     }
 
+    /// Returns the configured provider-native tool settings for `model`.
     fn provider_native_tools_config(&self, model: &ModelId) -> ProviderNativeToolsConfig {
         let _ = model;
         ProviderNativeToolsConfig::default()
     }
 
+    /// Returns the configured provider-native tool settings for an explicit adapter and `model`.
     fn provider_native_tools_config_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -130,6 +136,7 @@ pub trait ModelRuntime: Send + Sync {
         self.provider_native_tools_config(model)
     }
 
+    /// Resolves the effective `AgenaToolMode` for `model`.
     fn agena_tool_mode(&self, model: &ModelId) -> AgenaToolMode {
         self.agena_tool_mode_override(model).unwrap_or_else(|| {
             AgenaToolMode::from_tool_calling_support(Some(
@@ -166,6 +173,7 @@ pub trait ModelRuntime: Send + Sync {
         None
     }
 
+    /// Returns an explicit `AgenaToolMode` override for `adapter_id` and `model`, if configured.
     fn agena_tool_mode_override_for_adapter(
         &self,
         _adapter_id: Option<&AdapterId>,
@@ -174,6 +182,7 @@ pub trait ModelRuntime: Send + Sync {
         self.agena_tool_mode_override(model)
     }
 
+    /// Resolves the effective `AgenaToolMode` for an explicit adapter and `model`.
     fn agena_tool_mode_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -201,6 +210,7 @@ pub trait ModelRuntime: Send + Sync {
         true
     }
 
+    /// Returns whether provider-native conversation compaction is enabled for an adapter and `model`.
     fn native_compaction_enabled_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -210,11 +220,13 @@ pub trait ModelRuntime: Send + Sync {
         self.native_compaction_enabled(model)
     }
 
+    /// Returns the compaction configuration for `model`.
     fn compaction_config(&self, model: &ModelId) -> ModelCompactionConfig {
         let _ = model;
         ModelCompactionConfig::default()
     }
 
+    /// Returns the compaction configuration for an explicit adapter and `model`.
     fn compaction_config_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -224,10 +236,12 @@ pub trait ModelRuntime: Send + Sync {
         self.compaction_config(model)
     }
 
+    /// Returns the provider's baseline `CapabilityFamily`, if applicable.
     fn capability_family(&self) -> Option<CapabilityFamily> {
         None
     }
 
+    /// Returns the resolved `ModelCapabilities` for `model`.
     fn model_capabilities(&self, model: &ModelId) -> ModelCapabilities {
         match self.capability_family() {
             Some(family) => CapabilityResolver::capabilities_for_family(
@@ -239,6 +253,7 @@ pub trait ModelRuntime: Send + Sync {
         }
     }
 
+    /// Returns the resolved `ModelCapabilities` for an explicit adapter and `model`.
     fn model_capabilities_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -248,6 +263,7 @@ pub trait ModelRuntime: Send + Sync {
         self.model_capabilities(model)
     }
 
+    /// Returns the resolved `ModelMetadata` for `model`.
     fn model_metadata(&self, model: &ModelId) -> ModelMetadata {
         match self.capability_family() {
             Some(family) => agena_provider::default_model_metadata_registry()
@@ -256,6 +272,7 @@ pub trait ModelRuntime: Send + Sync {
         }
     }
 
+    /// Returns the resolved `ModelMetadata` for an explicit adapter and `model`.
     fn model_metadata_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -273,6 +290,7 @@ pub trait ModelRuntime: Send + Sync {
         Vec::new()
     }
 
+    /// Returns the thinking modes available for an explicit adapter and `model`.
     fn model_thinking_modes_for_adapter(
         &self,
         _adapter_id: Option<&AdapterId>,
@@ -281,11 +299,13 @@ pub trait ModelRuntime: Send + Sync {
         self.model_thinking_modes(model)
     }
 
+    /// Returns the configured speed modes for `model`.
     fn model_speed_modes(&self, model: &ModelId) -> BTreeMap<String, ModelSpeedMode> {
         let _ = model;
         BTreeMap::new()
     }
 
+    /// Returns the configured speed modes for an explicit adapter and `model`.
     fn model_speed_modes_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -295,10 +315,12 @@ pub trait ModelRuntime: Send + Sync {
         self.model_speed_modes(model)
     }
 
+    /// Returns the provider's default stream resume policy.
     fn stream_resume_policy(&self) -> StreamResumePolicy {
         StreamResumePolicy::Disabled
     }
 
+    /// Returns the stream resume policy for an explicit adapter and `model`.
     fn stream_resume_policy_for_adapter(
         &self,
         _adapter_id: Option<&AdapterId>,
@@ -307,11 +329,13 @@ pub trait ModelRuntime: Send + Sync {
         self.stream_resume_policy()
     }
 
+    /// Returns `true` if `model` supports prompt continuation across turns.
     fn supports_prompt_continuation(&self, model: &ModelId) -> bool {
         let _ = model;
         false
     }
 
+    /// Returns `true` if `adapter_id` and `model` support prompt continuation.
     fn supports_prompt_continuation_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -321,11 +345,13 @@ pub trait ModelRuntime: Send + Sync {
         self.supports_prompt_continuation(model)
     }
 
+    /// Returns the prompt-cache identity shape for `model`, if supported.
     fn prompt_cache_shape(&self, model: &ModelId) -> Option<PromptCacheShape> {
         let _ = model;
         None
     }
 
+    /// Returns the prompt-cache identity shape for an explicit adapter and `model`.
     fn prompt_cache_shape_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -335,6 +361,7 @@ pub trait ModelRuntime: Send + Sync {
         self.prompt_cache_shape(model)
     }
 
+    /// Populates the assistant reasoning wire field on prior turns according to model metadata.
     fn backfill_assistant_reasoning_field(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -359,6 +386,7 @@ pub trait ModelRuntime: Send + Sync {
         Ok(())
     }
 
+    /// Validates that any provider-native tools requested in `request` are supported by the route.
     fn validate_provider_native_tools_request(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -384,6 +412,7 @@ pub trait ModelRuntime: Send + Sync {
         None
     }
 
+    /// Returns direct image capabilities for an explicit adapter and `model`, if supported.
     fn image_capabilities_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -408,6 +437,7 @@ pub trait ModelRuntime: Send + Sync {
         )))
     }
 
+    /// Executes a direct image request through an explicit adapter and `model`.
     async fn execute_image_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -424,8 +454,10 @@ pub trait ModelRuntime: Send + Sync {
         Vec::new()
     }
 
+    /// Lists models available from this provider (potentially performing remote discovery).
     async fn list_models(&self) -> Result<Vec<Model>, ProviderError>;
 
+    /// Discovers models along with per-adapter discovery status and warnings.
     async fn discover_models(
         &self,
     ) -> Result<agena_provider::ProviderModelDiscovery, ProviderError> {
@@ -442,11 +474,13 @@ pub trait ModelRuntime: Send + Sync {
         self.discover_models().await
     }
 
+    /// Executes a non-streaming completion request.
     async fn complete(
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse, ProviderError>;
 
+    /// Executes a non-streaming completion request targeting an explicit adapter.
     async fn complete_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -467,6 +501,7 @@ pub trait ModelRuntime: Send + Sync {
         Ok(None)
     }
 
+    /// Executes provider-native conversation compaction targeting an explicit adapter.
     async fn compact_conversation_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -476,6 +511,7 @@ pub trait ModelRuntime: Send + Sync {
         self.compact_conversation(request).await
     }
 
+    /// Executes a streaming completion request, defaulting to adapting `complete`.
     async fn complete_stream(
         &self,
         request: CompletionRequest,
@@ -532,6 +568,7 @@ pub trait ModelRuntime: Send + Sync {
         Ok(Box::pin(stream::iter(events)))
     }
 
+    /// Executes a streaming completion request targeting an explicit adapter.
     async fn complete_stream_for_adapter(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -548,13 +585,16 @@ pub trait ModelRuntime: Send + Sync {
 #[async_trait]
 /// Model runtime that forwards to a target runtime.
 pub trait ForwardingModelRuntime: Send + Sync {
+    /// Returns the wrapped target `ModelRuntime`.
     fn target(&self) -> &dyn ModelRuntime;
 
+    /// Hook to mutate a `CompletionRequest` before forwarding it to `target()`.
     fn prepare_request(&self, adapter_id: Option<&AdapterId>, request: &mut CompletionRequest) {
         let _ = adapter_id;
         let _ = request;
     }
 
+    /// Hook to transform a `CompletionResponse` returned by `target()`.
     fn rewrite_response(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -564,6 +604,7 @@ pub trait ForwardingModelRuntime: Send + Sync {
         response
     }
 
+    /// Hook to wrap or transform a `CompletionEventStream` returned by `target()`.
     fn rewrite_stream(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -573,6 +614,7 @@ pub trait ForwardingModelRuntime: Send + Sync {
         stream
     }
 
+    /// Prepares `request`, forwards `complete_for_adapter` to `target()`, and rewrites the response.
     async fn forward_complete(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -586,6 +628,7 @@ pub trait ForwardingModelRuntime: Send + Sync {
         Ok(self.rewrite_response(adapter_id, response))
     }
 
+    /// Prepares `request` and forwards `compact_conversation_for_adapter` to `target()`.
     async fn forward_compact_conversation(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -597,6 +640,7 @@ pub trait ForwardingModelRuntime: Send + Sync {
             .await
     }
 
+    /// Prepares `request`, forwards `complete_stream_for_adapter` to `target()`, and rewrites the stream.
     async fn forward_complete_stream(
         &self,
         adapter_id: Option<&AdapterId>,
@@ -611,6 +655,7 @@ pub trait ForwardingModelRuntime: Send + Sync {
     }
 }
 
+/// Rewrites the `provider_id` field of a `CompletionStreamEvent` to `provider_id`.
 pub fn remap_stream_event_provider_id(
     provider_id: &ProviderId,
     event: CompletionStreamEvent,
@@ -745,6 +790,7 @@ pub fn remap_stream_event_provider_id(
     }
 }
 
+/// Rewrites both `provider_id` and `model` fields of a `CompletionStreamEvent`.
 pub fn remap_stream_event_provider_and_model(
     provider_id: &ProviderId,
     model: &ModelId,

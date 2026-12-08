@@ -60,24 +60,28 @@ pub enum PendingInteractiveRequest {
 }
 
 impl PendingInteractiveRequest {
+    /// Returns whether this request is a permission prompt or a user-input prompt.
     pub const fn kind(&self) -> PendingInteractiveRequestKind {
         match self {
             Self::Permission { .. } => PendingInteractiveRequestKind::Permission,
             Self::UserInput { .. } => PendingInteractiveRequestKind::UserInput,
         }
     }
+    /// Returns the inner `PermissionRequest` if this is a permission prompt.
     pub const fn as_permission(&self) -> Option<&PermissionRequest> {
         match self {
             Self::Permission { request } => Some(request),
             Self::UserInput { .. } => None,
         }
     }
+    /// Returns the inner `UserInputRequest` if this is a user-input prompt.
     pub const fn as_user_input(&self) -> Option<&UserInputRequest> {
         match self {
             Self::Permission { .. } => None,
             Self::UserInput { request } => Some(request),
         }
     }
+    /// Returns the unique request identifier for this interactive prompt.
     pub fn request_id(&self) -> &str {
         match self {
             Self::Permission { request } => request.request_id.as_str(),
@@ -86,6 +90,7 @@ impl PendingInteractiveRequest {
     }
 }
 
+/// Serde helper returning `true` when a user-input answer map has no entries.
 pub fn user_input_answers_is_empty(
     value: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> bool {

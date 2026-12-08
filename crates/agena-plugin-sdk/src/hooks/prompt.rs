@@ -1,3 +1,5 @@
+//! User prompt submission interception hook contracts (`prompt.submit`).
+
 use serde::{Deserialize, Serialize};
 
 // ── prompt.submit ─────────────────────────────────────────────────────────

@@ -315,10 +315,12 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// Constructs `AppError::Config` from an error's formatted source chain.
     pub fn config_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Config(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Constructs `AppError::Internal` from an error's formatted source chain.
     pub fn internal_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Internal(agena_failure::diagnostic::format_error_chain(error))
     }
@@ -1032,6 +1034,7 @@ impl AppError {
         }
     }
 
+    /// Returns `true` if this error represents a transient failure eligible for retry.
     pub fn retryable(&self) -> bool {
         match self {
             Self::HttpStatus { retryable, .. } | Self::ProviderClassified { retryable, .. } => {
@@ -1045,6 +1048,7 @@ impl AppError {
         }
     }
 
+    /// Maps this error to a `ProviderErrorKind` when it originated from a provider or transport failure.
     pub fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         match self {
             Self::HttpStatus { kind, .. } | Self::ProviderClassified { kind, .. } => Some(*kind),

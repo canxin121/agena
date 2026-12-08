@@ -32,6 +32,7 @@ pub use crate::permission::{
     SandboxPolicyError,
 };
 
+/// Overlay path rules from `config` onto `base`, returning the updated [`PermissionPolicy`].
 pub fn apply_to_permission_policy(
     config: &PermissionConfig,
     base: PermissionPolicy,
@@ -42,6 +43,7 @@ pub fn apply_to_permission_policy(
     }
 }
 
+/// Overlay plugin enablement and tool rules from `config` onto `base`.
 pub fn apply_to_tool_permission_policy(
     config: &PermissionConfig,
     mut base: ToolPermissionPolicy,
@@ -64,6 +66,7 @@ pub fn apply_to_tool_permission_policy(
     }
 }
 
+/// Compile network rules from `config` into a [`NetworkPermissionPolicy`], or keep `base` if unset.
 pub fn apply_to_network_permission_policy(
     config: &PermissionConfig,
     base: NetworkPermissionPolicy,
@@ -99,6 +102,7 @@ fn apply_network_permission_config(
     NetworkPermissionPolicy::from_config(value)
 }
 
+/// Validate and apply a [`ToolPermissionConfig`] onto `base`.
 pub fn apply_tool_permission_config(
     value: &ToolPermissionConfig,
     mut base: ToolPermissionPolicy,
@@ -315,6 +319,7 @@ impl ExecutionPrincipal {
         )
     }
 
+    /// Create an unblocked principal from base path and tool policies with an allow-all network policy.
     pub fn new(permission_policy: PermissionPolicy, tool_policy: ToolPermissionPolicy) -> Self {
         Self {
             blocked: false,
@@ -327,6 +332,7 @@ impl ExecutionPrincipal {
         }
     }
 
+    /// Overlay a [`PermissionConfig`] onto this principal's effective path, network, and tool policies.
     pub fn try_apply_permission_config(
         mut self,
         config: &PermissionConfig,
@@ -342,6 +348,7 @@ impl ExecutionPrincipal {
         Ok(self)
     }
 
+    /// Apply `config`, failing closed (`blocked = true`) if the configuration is invalid.
     pub fn apply_permission_config_or_self(self, config: &PermissionConfig) -> Self {
         match self.clone().try_apply_permission_config(config) {
             Ok(principal) => principal,
@@ -361,6 +368,7 @@ impl ExecutionPrincipal {
         }
     }
 
+    /// Append an independent permission ceiling layer intersected with the principal's base policies.
     pub fn try_apply_permission_ceiling(
         mut self,
         config: &PermissionConfig,
@@ -382,6 +390,7 @@ impl ExecutionPrincipal {
         Ok(self)
     }
 
+    /// Append a permission ceiling layer, failing closed (`blocked = true`) if invalid.
     pub fn apply_permission_ceiling_or_self(self, config: &PermissionConfig) -> Self {
         match self.clone().try_apply_permission_ceiling(config) {
             Ok(principal) => principal,
@@ -399,6 +408,7 @@ impl ExecutionPrincipal {
         }
     }
 
+    /// Evaluate tool authorization for a single tool name, optional shell command, and tags.
     pub fn authorize_tool(
         &self,
         tool_name: &str,
@@ -408,6 +418,7 @@ impl ExecutionPrincipal {
         self.authorize_tool_names(&[tool_name], command, tags)
     }
 
+    /// Evaluate tool authorization across all aliases for a tool, intersecting base and ceiling layers.
     pub fn authorize_tool_names(
         &self,
         tool_names: &[&str],
@@ -432,16 +443,19 @@ impl ExecutionPrincipal {
             })
     }
 
+    /// Evaluate tool authorization for a single tool name without command text or tags.
     pub fn authorize_tool_name(&self, tool_name: &str) -> PermissionDecision {
         self.authorize_tool(tool_name, None, &[])
     }
 
+    /// Return `true` when `plugin` is not disabled by the base policy or any ceiling layer.
     pub fn plugin_is_enabled(&self, plugin: &PluginKey) -> bool {
         std::iter::once(&self.tool_policy)
             .chain(&self.tool_ceiling_policy)
             .all(|policy| !policy.disabled_plugins.contains(plugin))
     }
 
+    /// Return `true` when the tool is not unconditionally denied and may be advertised to models.
     pub fn tool_is_discoverable(&self, names: &[&str], tags: &[ToolTag]) -> bool {
         !self.blocked
             && std::iter::once(&self.tool_policy)
@@ -449,6 +463,7 @@ impl ExecutionPrincipal {
                 .all(|policy| policy.tool_is_discoverable(names, tags))
     }
 
+    /// Evaluate outbound network connection authorization against base and ceiling network policies.
     pub fn authorize_network_connect(&self, target: &NetworkTarget) -> PermissionDecision {
         if self.blocked {
             return PermissionDecision::Deny {
@@ -463,6 +478,7 @@ impl ExecutionPrincipal {
             })
     }
 
+    /// Evaluate filesystem read or write authorization for `target_path` relative to `workspace_root`.
     pub fn authorize_path_access(
         &self,
         access: AccessKind,

@@ -28,6 +28,7 @@ pub struct ExternalAgentDetails {
 }
 
 impl ExternalAgentDetails {
+    /// Return `true` when all detail collections and cost metadata are empty.
     pub fn is_empty(&self) -> bool {
         self.cost.is_none()
             && self.notices.is_empty()
@@ -39,12 +40,14 @@ impl ExternalAgentDetails {
     }
 }
 
+/// Monetary cost reported by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentCost {
     pub amount: serde_json::Number,
     pub currency: String,
 }
 
+/// Diagnostic or status notice emitted by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentNotice {
     pub severity: String,
@@ -55,6 +58,7 @@ pub struct ExternalAgentNotice {
     pub session_id: Option<String>,
 }
 
+/// Context compaction record reported by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentCompaction {
     pub id: String,
@@ -65,6 +69,7 @@ pub struct ExternalAgentCompaction {
     pub error: Option<String>,
 }
 
+/// Delegated subagent state reported by an external ACP agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentSubagent {
@@ -87,6 +92,7 @@ pub struct ExternalAgentSubagent {
     pub messages: Vec<ExternalAgentMessage>,
 }
 
+/// Message entry exchanged with or inside an external ACP agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentMessage {
@@ -99,17 +105,21 @@ pub struct ExternalAgentMessage {
     pub recipient_id: Option<String>,
 }
 
+/// Follow-up prompt suggestion offered by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalAgentSuggestion {
     pub prompt: Vec<ExternalAgentSuggestionBlock>,
 }
 
+/// One block inside an [`ExternalAgentSuggestion`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExternalAgentSuggestionBlock {
+    /// Plain text segment.
     Text {
         text: String,
     },
+    /// Referenced URI resource attached to the suggested prompt.
     ResourceLink {
         uri: String,
         name: String,
@@ -121,6 +131,7 @@ pub enum ExternalAgentSuggestionBlock {
 }
 
 impl ExternalAgentSuggestion {
+    /// Render the suggestion blocks into a single human-readable preview string.
     pub fn display_text(&self) -> String {
         use std::fmt::Write as _;
 
@@ -139,6 +150,7 @@ impl ExternalAgentSuggestion {
         display
     }
 
+    /// Convert this suggestion into a structured [`ComposerDocument`].
     pub fn composer_document(&self) -> ComposerDocument {
         ComposerDocument(
             self.prompt
@@ -174,6 +186,7 @@ impl ExternalAgentSuggestion {
     }
 }
 
+/// Live or exited terminal snapshot reported by an external ACP agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentTerminal {
@@ -207,11 +220,16 @@ pub struct ExternalAgentWorkItem {
     pub title: Option<String>,
 }
 
+/// Category of cancellable work owned by an external ACP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentWorkKind {
+    /// An in-flight tool call.
     ToolCall,
+    /// A running terminal process.
     Terminal,
+    /// A delegated subagent run.
     Subagent,
+    /// A background asynchronous task.
     AsyncTask,
 }

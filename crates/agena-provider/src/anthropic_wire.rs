@@ -87,6 +87,7 @@ pub enum AnthropicModelListResponse {
 }
 
 impl AnthropicModelListResponse {
+    /// Unwraps either a wrapped or bare Anthropic models response into its list of models.
     pub fn into_items(self) -> Vec<AnthropicModel> {
         match self {
             Self::Wrapped { data } | Self::Bare(data) => data,
@@ -162,6 +163,7 @@ pub struct AnthropicCacheCreationUsage {
 }
 
 impl AnthropicCacheCreationUsage {
+    /// Returns the sum of ephemeral cache-creation input tokens across all TTL tiers.
     pub fn total_input_tokens(&self) -> u64 {
         [
             self.ephemeral_1h_input_tokens,
@@ -268,6 +270,7 @@ pub struct AnthropicToolCallState {
 }
 
 #[derive(Debug, Serialize)]
+/// Structured JSON schema output format configuration for Anthropic Messages requests.
 pub struct AnthropicOutputFormat {
     #[serde(rename = "type")]
     pub kind: &'static str,
@@ -275,6 +278,7 @@ pub struct AnthropicOutputFormat {
 }
 
 #[derive(Debug, Default, Deserialize)]
+/// Counts of Anthropic server-side tool invocations billed on a response.
 pub struct AnthropicServerToolUsage {
     #[serde(default)]
     pub web_search_requests: Option<u64>,
@@ -285,6 +289,7 @@ pub struct AnthropicServerToolUsage {
 }
 
 impl AnthropicServerToolUsage {
+    /// Returns the total number of server-side tool requests across all tool kinds.
     pub fn total_requests(&self) -> u64 {
         [
             self.web_search_requests,
@@ -308,6 +313,7 @@ impl AnthropicServerToolUsage {
 }
 
 #[derive(Debug, Deserialize)]
+/// Per-iteration token usage breakdown reported by Anthropic responses.
 pub struct AnthropicUsageIteration {
     #[serde(default, rename = "type")]
     pub kind: Option<String>,

@@ -15,12 +15,14 @@ pub use agena_provider::{
     ProviderConfigDraft, ProviderEndpointConfig, PublicAuthFlowStep,
 };
 
+/// Response listing available provider authentication methods.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthMethodsResponse {
     pub methods: Vec<AuthMethodDescriptor>,
 }
 
+/// Public metadata for one stored provider authentication credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthCredentialResource {
@@ -37,12 +39,14 @@ pub struct ProviderAuthCredentialResource {
     pub updated_at_ms: i64,
 }
 
+/// Response listing stored provider authentication credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthCredentialsResponse {
     pub credentials: Vec<ProviderAuthCredentialResource>,
 }
 
+/// Request payload to start an interactive provider authentication flow.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthFlowStartRequest {
@@ -71,6 +75,7 @@ impl fmt::Debug for ProviderAuthFlowStartRequest {
     }
 }
 
+/// Request payload to continue or poll an in-progress provider auth flow.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthFlowContinueRequest {
@@ -95,6 +100,7 @@ impl fmt::Debug for ProviderAuthFlowContinueRequest {
     }
 }
 
+/// Public response for one step of a provider authentication flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderAuthFlowResponse {
@@ -105,6 +111,7 @@ pub struct ProviderAuthFlowResponse {
     pub credential: Option<ProviderAuthCredentialResource>,
 }
 
+/// Form field identifier reported by Provider Studio validation errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderStudioValidationField {
@@ -120,6 +127,7 @@ pub enum ProviderStudioValidationField {
     General,
 }
 
+/// Field-level validation error returned by Provider Studio save operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioValidationProblem {
@@ -136,6 +144,7 @@ pub struct ProviderStudioSaveValidationResponse {
     pub validation: ProviderStudioValidationProblem,
 }
 
+/// Outcome of a Provider Studio save or delete operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderStudioSaveResult {
@@ -167,6 +176,7 @@ pub enum ProviderStudioSaveResult {
     },
 }
 
+/// Request to probe models for an unsaved Provider Studio draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioDraftModelsRequest {
@@ -175,6 +185,7 @@ pub struct ProviderStudioDraftModelsRequest {
     pub adapter_ids: Vec<String>,
 }
 
+/// Request to build an editable model draft for Provider Studio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioModelDraftRequest {
@@ -185,6 +196,7 @@ pub struct ProviderStudioModelDraftRequest {
     pub provider_model: Option<ProviderModelResource>,
 }
 
+/// Editable model draft value together with optional catalog defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioModelDraftResponse {
@@ -195,6 +207,7 @@ pub struct ProviderStudioModelDraftResponse {
     pub catalog_model_id: Option<String>,
 }
 
+/// Request to apply or clear a catalog template on a model draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioCatalogTemplateRequest {
@@ -208,6 +221,7 @@ pub struct ProviderStudioCatalogTemplateRequest {
     pub clear: bool,
 }
 
+/// Request to persist a full Provider Studio provider draft and selected routes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioSaveDraftRequest {
@@ -222,6 +236,7 @@ pub struct ProviderStudioSaveDraftRequest {
     pub model_config_values: BTreeMap<String, Value>,
 }
 
+/// Request to persist a single adapter configuration in Provider Studio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioSaveAdapterRequest {
@@ -229,6 +244,7 @@ pub struct ProviderStudioSaveAdapterRequest {
     pub adapter: ProviderAdapterModelsResource,
 }
 
+/// Request to persist a single model configuration in Provider Studio.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioSaveModelRequest {
@@ -238,6 +254,7 @@ pub struct ProviderStudioSaveModelRequest {
     pub value: Value,
 }
 
+/// Request to delete a provider and optionally its bound credential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioDeleteProviderRequest {
@@ -246,6 +263,7 @@ pub struct ProviderStudioDeleteProviderRequest {
     pub delete_credential: bool,
 }
 
+/// Request to delete one adapter from a provider draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioDeleteAdapterRequest {
@@ -253,6 +271,7 @@ pub struct ProviderStudioDeleteAdapterRequest {
     pub adapter_id: String,
 }
 
+/// Request to delete one model from a provider adapter draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderStudioDeleteModelRequest {
@@ -288,6 +307,7 @@ pub struct ProviderSummaryResource {
     pub availability: ProviderAvailabilityStatus,
 }
 
+/// Current runtime availability status of a configured provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ProviderAvailabilityStatus {
@@ -470,6 +490,7 @@ pub struct ProviderModelMetadataResource {
 }
 
 impl ProviderModelMetadataResource {
+    /// Returns `true` when every optional metadata field is unset or empty.
     pub fn is_empty(&self) -> bool {
         self.lifecycle.is_none()
             && self.context_window_tokens.is_none()

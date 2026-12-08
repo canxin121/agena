@@ -813,6 +813,7 @@ fn validate_stream_tool_api_event(
 }
 
 impl ProviderRegistry {
+    /// Executes a direct image request for `model` with route validation, circuit breaking, and retries.
     pub async fn execute_image(
         &self,
         model: &ModelRef,
@@ -866,6 +867,7 @@ impl ProviderRegistry {
         .await
     }
 
+    /// Executes a non-streaming completion for `model` with retry, Tool API validation/repair, and usage cost hydration.
     pub async fn complete(
         &self,
         model: &ModelRef,
@@ -951,6 +953,7 @@ impl ProviderRegistry {
         }
     }
 
+    /// Executes provider-native conversation compaction for `model`, returning `Ok(None)` when unsupported.
     pub async fn compact_conversation(
         &self,
         model: &ModelRef,
@@ -970,6 +973,7 @@ impl ProviderRegistry {
         .await
     }
 
+    /// Executes a streaming completion for `model` with retries, prefix replay, and buffered Tool API validation.
     pub async fn complete_stream(
         &self,
         model: &ModelRef,

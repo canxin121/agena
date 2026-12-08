@@ -19,6 +19,7 @@ pub struct PluginCallCompletion {
 }
 
 impl PluginCallCompletion {
+    /// Returns the unique correlation identifier for this originating plugin call.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -29,6 +30,8 @@ impl PluginCallCompletion {
         self.finished.child_token()
     }
 
+    /// Resolves once the originating Host→Plugin call has completed or been
+    /// cancelled.
     pub async fn wait(&self) {
         self.finished.cancelled().await;
     }

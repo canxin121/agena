@@ -3,11 +3,13 @@
 use super::*;
 use agena_domain::InlineSnapshot;
 
+/// Active SSE subscription yielding monotonically newer `InlineSnapshot` frames.
 pub struct InlineUiSubscription {
     rx: mpsc::Receiver<Result<InlineSnapshot, ClientError>>,
     task: JoinHandle<()>,
 }
 impl InlineUiSubscription {
+    /// Receives the next validated inline UI snapshot or terminal stream error.
     pub async fn recv(&mut self) -> Option<Result<InlineSnapshot, ClientError>> {
         self.rx.recv().await
     }
@@ -18,6 +20,7 @@ impl Drop for InlineUiSubscription {
     }
 }
 impl AgenaClient {
+    /// Fetches the latest live `InlineSnapshot` for an inline UI reference in `session`.
     pub async fn read_inline_ui(
         &self,
         session: i64,
@@ -37,6 +40,7 @@ impl AgenaClient {
         snapshot.validate().map_err(ClientError::Protocol)?;
         Ok(snapshot)
     }
+    /// Opens a streaming SSE subscription for live `InlineSnapshot` updates.
     pub async fn stream_inline_ui(
         &self,
         session: i64,

@@ -25,6 +25,7 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    /// Sets a configuration value in the target settings layer, optionally reloading runtime state.
     pub async fn set_config_setting(
         &self,
         path: &str,
@@ -40,6 +41,7 @@ impl Application {
         self.set_config_setting_direct(path, value).await
     }
 
+    /// Deletes a configuration key from the target settings layer.
     pub async fn delete_config_setting(
         &self,
         path: &str,
@@ -81,6 +83,7 @@ impl Application {
         Ok(response)
     }
 
+    /// Updates a plugin's configuration value in the target settings layer.
     pub async fn set_plugin_settings_setting(
         &self,
         plugin_id: &str,
@@ -172,6 +175,7 @@ impl Application {
         Ok(response)
     }
 
+    /// Deletes a plugin's configuration override from the target settings layer.
     pub async fn delete_plugin_settings_setting(
         &self,
         plugin_id: &str,

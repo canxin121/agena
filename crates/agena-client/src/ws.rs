@@ -40,10 +40,12 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Returns the server-assigned or client-chosen subscription identifier.
     pub fn id(&self) -> &SubscriptionId {
         &self.id
     }
 
+    /// Receives the next `SubscriptionEvent` pushed for this subscription, or `None` when closed.
     pub async fn recv(&mut self) -> Option<SubscriptionEvent> {
         match self.rx.recv().await {
             Ok(event) => Some(event),
@@ -252,11 +254,13 @@ impl WsClient {
         })
     }
 
+    /// Opens a multiplexed live subscription on the active WebSocket connection.
     pub async fn subscribe(&self, request: SubscribeRequest) -> Result<Subscription, ClientError> {
         self.open_subscription(|id| ClientMessage::Subscribe { id, request }, 256)
             .await
     }
 
+    /// Opens a WebSocket content-watch subscription for a cursor-paginated content resource.
     pub async fn watch_content(
         &self,
         request: agena_api::content::ReadContentParams,
@@ -314,6 +318,7 @@ impl WsClient {
         }
     }
 
+    /// Closes an active WebSocket subscription by `id`.
     pub async fn unsubscribe(&self, id: SubscriptionId) -> Result<(), ClientError> {
         {
             let mut guard = self.subscribers.lock().expect("subscription lock");
@@ -326,6 +331,7 @@ impl WsClient {
         Ok(())
     }
 
+    /// Sends a WebSocket protocol ping and awaits the server's pong acknowledgement.
     pub async fn ping(&self) -> Result<(), ClientError> {
         self.out_tx
             .send(ClientMessage::Ping { nonce: None })

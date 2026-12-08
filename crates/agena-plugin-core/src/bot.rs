@@ -6,6 +6,8 @@ use agena_plugin_host::sdk::{
 };
 use std::sync::{Arc, OnceLock};
 
+/// Built-in plugin exposing named Bot profile, conversation, and integration
+/// management tools (`agena.bot`).
 pub struct BotPlugin {
     host: OnceLock<Arc<dyn HostClient>>,
 }
@@ -32,6 +34,7 @@ pub struct BotPlugin {
     )
 )]
 impl BotPlugin {
+    /// Creates a new `BotPlugin` instance.
     pub fn new() -> Self {
         Self {
             host: OnceLock::new(),

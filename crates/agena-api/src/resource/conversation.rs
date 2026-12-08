@@ -1,7 +1,10 @@
+//! Request and response DTOs for lightweight side ("by-the-way") questions.
+
 use serde::{Deserialize, Serialize};
 
 use super::RunOptions;
 
+/// Request payload for asking a lightweight side question within a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BtwRequest {

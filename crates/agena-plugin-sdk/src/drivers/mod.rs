@@ -3,14 +3,18 @@
 //! A plugin author implements `Plugin` and then uses ONE of the `export_*!`
 //! macros to ship it as a particular transport.
 
+/// Generic JSON-RPC method-to-`Plugin` dispatch trampoline shared by all drivers.
 pub mod dispatch;
 
+/// Dynamic-library (`cdylib`) plugin driver using `abi_stable`.
 #[cfg(feature = "cdylib")]
 pub mod cdylib;
 
+/// Child-process `stdio` JSON-RPC plugin driver.
 #[cfg(feature = "stdio")]
 pub mod stdio;
 
+/// Axum-based HTTP JSON-RPC plugin driver with instance and callback-binding lifecycle management.
 #[cfg(feature = "http")]
 pub mod http;
 

@@ -28,6 +28,7 @@ pub enum TerminalFamily {
 }
 
 impl TerminalFamily {
+    /// Returns the human-readable name of this terminal family.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Iterm2 => "iTerm2",
@@ -52,6 +53,7 @@ impl TerminalFamily {
         }
     }
 
+    /// Parses a user-supplied terminal family override string.
     pub fn parse_override(value: &str) -> Option<Self> {
         let normalized = value
             .trim()
@@ -95,6 +97,7 @@ pub struct TerminalEnvironment {
 }
 
 impl TerminalEnvironment {
+    /// Captures terminal-relevant environment variables from the current process.
     pub fn from_process() -> Self {
         Self {
             values: env::vars_os()
@@ -107,14 +110,17 @@ impl TerminalEnvironment {
         }
     }
 
+    /// Returns the environment variable value for `key`, if present.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
     }
 
+    /// Returns `true` if `key` is set in the captured environment.
     pub fn has(&self, key: &str) -> bool {
         self.values.contains_key(key)
     }
 
+    /// Constructs a `TerminalEnvironment` from an explicit slice of `(key, value)` pairs.
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         Self {
             values: pairs
@@ -193,6 +199,7 @@ pub mod profile {
             _ => ProfileSupport::Unknown,
         }
     }
+    /// Returns the profiled OSC 52 clipboard write support level for `f`.
     pub const fn osc52_write(f: TerminalFamily) -> ProfileSupport {
         match f {
             TerminalFamily::Iterm2
@@ -212,6 +219,7 @@ pub mod profile {
             _ => ProfileSupport::Unknown,
         }
     }
+    /// Returns the profiled OSC 52 clipboard read support level for `f`.
     pub const fn osc52_read(f: TerminalFamily) -> ProfileSupport {
         match f {
             TerminalFamily::Kitty | TerminalFamily::Ghostty => ProfileSupport::Available,
@@ -221,6 +229,7 @@ pub mod profile {
             _ => ProfileSupport::Unknown,
         }
     }
+    /// Returns `true` if terminal family `f` supports inline image protocols.
     pub const fn inline_images(f: TerminalFamily) -> bool {
         matches!(
             f,
@@ -230,6 +239,7 @@ pub mod profile {
                 | TerminalFamily::Ghostty
         )
     }
+    /// Returns `true` if terminal family `f` supports synchronized output mode.
     pub const fn synchronized_output(f: TerminalFamily) -> bool {
         matches!(
             f,
@@ -239,6 +249,7 @@ pub mod profile {
                 | TerminalFamily::Foot
         )
     }
+    /// Returns the profiled OSC 8 hyperlink support level for `f`.
     pub const fn hyperlinks(f: TerminalFamily) -> ProfileSupport {
         match f {
             TerminalFamily::Dumb | TerminalFamily::LinuxConsole => ProfileSupport::Unsupported,
@@ -299,6 +310,7 @@ pub mod transport {
     }
 
     impl TransportHop {
+        /// Returns the human-readable name of this transport hop.
         pub const fn label(self) -> &'static str {
             match self {
                 Self::Ssh => "SSH",
@@ -309,9 +321,11 @@ pub mod transport {
                 Self::Wsl => "WSL",
             }
         }
+        /// Returns `true` if this transport hop represents a remote session (SSH or Mosh).
         pub const fn is_remote(self) -> bool {
             matches!(self, Self::Ssh | Self::Mosh)
         }
+        /// Returns `true` if this transport hop represents a terminal multiplexer.
         pub const fn is_multiplexer(self) -> bool {
             matches!(self, Self::Tmux | Self::Screen | Self::Zellij)
         }
@@ -324,6 +338,7 @@ pub mod transport {
         pub source_key: &'static str,
     }
 
+    /// Detects active remote and multiplexer transport hops from `environment`.
     pub fn detect(environment: &TerminalEnvironment) -> Vec<TransportEvidence> {
         let mut evidence = Vec::new();
         let mut push = |layer, source_key| evidence.push(TransportEvidence { layer, source_key });
@@ -370,6 +385,7 @@ pub mod identity {
         Unknown,
     }
     impl IdentitySource {
+        /// Returns the i18n message key describing how terminal identity was determined.
         pub const fn localization_key(self) -> &'static str {
             match self {
                 Self::UserOverride => "terminal-diagnostics-source-user",
@@ -388,6 +404,7 @@ pub mod identity {
         Unknown,
     }
     impl IdentityConfidence {
+        /// Returns a short English label for this identity confidence level.
         pub const fn label(self) -> &'static str {
             match self {
                 Self::Explicit => "explicit",
@@ -396,6 +413,7 @@ pub mod identity {
                 Self::Unknown => "unknown",
             }
         }
+        /// Returns the i18n message key for this identity confidence level.
         pub const fn localization_key(self) -> &'static str {
             match self {
                 Self::Explicit => "terminal-diagnostics-confidence-explicit",
@@ -428,6 +446,7 @@ pub mod identity {
     }
 
     impl TerminalIdentity {
+        /// Detects the active `TerminalIdentity` from environment variables and overrides.
         pub fn detect(e: &TerminalEnvironment) -> Self {
             let term = e.get("TERM").map(ToOwned::to_owned);
             let override_value = e.get("AGENA_TUI_TERMINAL");
@@ -589,6 +608,7 @@ pub mod identity {
                 override_error,
             }
         }
+        /// Formats the terminal family name together with its detected version, if any.
         pub fn display_name(&self) -> String {
             self.version
                 .as_deref()
@@ -596,6 +616,7 @@ pub mod identity {
                 .map(|v| format!("{} {v}", self.family))
                 .unwrap_or_else(|| self.family.to_string())
         }
+        /// Returns conflicting terminal families suggested by secondary environment evidence.
         pub fn conflicts(&self) -> Vec<TerminalFamily> {
             let mut values = self
                 .evidence
@@ -693,6 +714,7 @@ pub struct TerminalVersion {
 }
 
 impl TerminalVersion {
+    /// Parses a dotted numeric terminal version string into a `TerminalVersion`.
     pub fn parse(value: &str) -> Option<Self> {
         let components = value
             .trim()

@@ -11,6 +11,9 @@ static CATALOGS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> = LazyLock
         .expect("bundled settings translations must be valid JSON")
 });
 
+/// Populates `manifest.translations` with localized settings titles,
+/// descriptions, and choice labels from the bundled settings translation
+/// catalogs without modifying the canonical settings contract.
 pub fn localize_settings_docs(manifest: &mut PluginManifest) {
     let Some(contract) = &manifest.settings else {
         return;

@@ -20,18 +20,21 @@ use super::AgenaClient;
 use crate::error::ClientError;
 
 impl AgenaClient {
+    /// Lists authentication methods supported by configured model providers.
     pub async fn list_provider_auth_methods(
         &self,
     ) -> Result<ProviderAuthMethodsResponse, ClientError> {
         self.get_json("/api/v1/provider-auth/methods").await
     }
 
+    /// Lists stored authentication credentials across configured providers.
     pub async fn list_provider_auth_credentials(
         &self,
     ) -> Result<ProviderAuthCredentialsResponse, ClientError> {
         self.get_json("/api/v1/provider-auth/credentials").await
     }
 
+    /// Fetches redacted metadata for a single provider authentication credential.
     pub async fn get_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -44,6 +47,7 @@ impl AgenaClient {
         self.get_json_at(url).await
     }
 
+    /// Deletes a stored provider authentication credential.
     pub async fn delete_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -56,6 +60,7 @@ impl AgenaClient {
         self.delete_no_content(url).await
     }
 
+    /// Refreshes a stored OAuth/renewable provider authentication credential.
     pub async fn refresh_provider_auth_credential(
         &self,
         credential_id: &CredentialId,
@@ -71,6 +76,7 @@ impl AgenaClient {
         self.parse_json(response).await
     }
 
+    /// Starts an interactive authentication flow for a provider.
     pub async fn start_provider_auth_flow(
         &self,
         request: &ProviderAuthFlowStartRequest,
@@ -79,6 +85,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Advances an in-progress provider authentication flow with user input or callback data.
     pub async fn continue_provider_auth_flow(
         &self,
         flow_id: &str,
@@ -88,19 +95,23 @@ impl AgenaClient {
         self.post_json_at(url, request).await
     }
 
+    /// Cancels an active provider authentication flow by `flow_id`.
     pub async fn cancel_provider_auth_flow(&self, flow_id: &str) -> Result<(), ClientError> {
         let url = self.endpoint_with_id("/api/v1/provider-auth/flows", flow_id, "")?;
         self.delete_no_content(url).await
     }
 
+    /// Lists all configured model providers and their summary metadata.
     pub async fn list_providers(&self) -> Result<Vec<ProviderSummaryResource>, ClientError> {
         self.get_json("/api/v1/providers").await
     }
 
+    /// Lists locally discovered AWS profile names available for Bedrock providers.
     pub async fn list_aws_profile_names(&self) -> Result<AwsProfileNamesResponse, ClientError> {
         self.get_json("/api/v1/providers/aws-profiles").await
     }
 
+    /// Lists models available from a configured provider.
     pub async fn list_provider_models(
         &self,
         provider_id: &str,
@@ -109,6 +120,7 @@ impl AgenaClient {
         self.get_json_at(url).await
     }
 
+    /// Lists models saved under a specific provider adapter configuration.
     pub async fn list_saved_provider_adapter_models(
         &self,
         provider_id: &str,
@@ -127,6 +139,7 @@ impl AgenaClient {
         self.get_json_at(url).await
     }
 
+    /// Loads the editable Provider Studio draft for a provider.
     pub async fn get_provider_studio_draft(
         &self,
         provider_id: Option<&str>,
@@ -139,6 +152,7 @@ impl AgenaClient {
         self.get_json_at(url).await
     }
 
+    /// Lists models visible within a Provider Studio draft configuration.
     pub async fn list_provider_studio_draft_models(
         &self,
         request: &ProviderStudioDraftModelsRequest,
@@ -147,6 +161,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Loads the editable Provider Studio draft for a single model route.
     pub async fn get_provider_studio_model_draft(
         &self,
         request: &ProviderStudioModelDraftRequest,
@@ -155,6 +170,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Applies a catalog template entry to a Provider Studio model draft.
     pub async fn apply_provider_studio_catalog_template(
         &self,
         request: &ProviderStudioCatalogTemplateRequest,
@@ -166,6 +182,7 @@ impl AgenaClient {
         .await
     }
 
+    /// Validates and saves a Provider Studio provider draft.
     pub async fn save_provider_studio_draft(
         &self,
         request: &ProviderStudioSaveDraftRequest,
@@ -174,6 +191,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Validates and saves a Provider Studio adapter draft.
     pub async fn save_provider_studio_adapter(
         &self,
         request: &ProviderStudioSaveAdapterRequest,
@@ -182,6 +200,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Validates and saves a Provider Studio model draft.
     pub async fn save_provider_studio_model(
         &self,
         request: &ProviderStudioSaveModelRequest,
@@ -190,6 +209,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Deletes a configured provider via Provider Studio.
     pub async fn delete_provider_studio_provider(
         &self,
         request: &ProviderStudioDeleteProviderRequest,
@@ -198,6 +218,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Deletes a configured provider adapter via Provider Studio.
     pub async fn delete_provider_studio_adapter(
         &self,
         request: &ProviderStudioDeleteAdapterRequest,
@@ -206,6 +227,7 @@ impl AgenaClient {
             .await
     }
 
+    /// Deletes a configured model route via Provider Studio.
     pub async fn delete_provider_studio_model(
         &self,
         request: &ProviderStudioDeleteModelRequest,

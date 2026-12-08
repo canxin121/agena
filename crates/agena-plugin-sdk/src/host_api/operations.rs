@@ -42,6 +42,7 @@ fn decode<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
 /// Available on concrete clients, `Arc<dyn HostClient>`, and `&dyn HostClient`.
 #[async_trait]
 pub trait HostClientExt: HostClient {
+    /// Executes a shared application [`Query`] and decodes its `data` field as `T`.
     async fn query_as<T: DeserializeOwned + Send>(
         &self,
         query: impl Into<Query> + Send,
@@ -50,6 +51,7 @@ pub trait HostClientExt: HostClient {
         decode(response_value(response, false)?)
     }
 
+    /// Executes a shared application [`Command`] and decodes its `data` field as `T`.
     async fn command_as<T: DeserializeOwned + Send>(
         &self,
         command: impl Into<Command> + Send,

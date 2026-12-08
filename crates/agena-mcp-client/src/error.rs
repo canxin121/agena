@@ -97,18 +97,22 @@ impl McpError {
         }
     }
 
+    /// Wraps an underlying error chain as `McpError::Transport`.
     pub fn transport_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Transport(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Wraps an underlying error chain as `McpError::Http`.
     pub fn http_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Http(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Wraps an underlying error chain as `McpError::Auth`.
     pub fn auth_error(error: &(dyn std::error::Error + 'static)) -> Self {
         Self::Auth(agena_failure::diagnostic::format_error_chain(error))
     }
 
+    /// Wraps an underlying error chain with context as `McpError::Timeout`.
     pub fn timeout_error(
         context: impl AsRef<str>,
         error: &(dyn std::error::Error + 'static),

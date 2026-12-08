@@ -140,6 +140,7 @@ impl ToolExecutor {
         checks.remove(0)
     }
 
+    /// Builds a read permission check for an instance-level configuration path.
     pub fn instance_config_read_permission_check(&self, path: &Path) -> ToolPermissionCheck {
         self.path_access_check(AccessKind::Read, path, |workspace, target| {
             self.principal
@@ -147,10 +148,12 @@ impl ToolExecutor {
         })
     }
 
+    /// Builds a synchronous network permission check for `target` after resolving host targets.
     pub fn network_permission_check(&self, target: &str) -> Result<ToolPermissionCheck, ToolError> {
         self.network_permission_check_with(target, crate::shell_sandbox::resolved_network_targets)
     }
 
+    /// Builds an asynchronous network permission check for `target` after resolving host targets.
     pub async fn network_permission_check_async(
         &self,
         target: &str,
@@ -174,6 +177,7 @@ impl ToolExecutor {
         .await
     }
 
+    /// Resolves `raw_path` (including `agena://workspace` aliases) against the executor's workspace root.
     pub fn resolve_target_path(&self, raw_path: &str) -> PathBuf {
         self.resolve_target_path_with_context(raw_path, None)
     }

@@ -28,15 +28,19 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Creates a `system` chat message with plain text `content`.
     pub fn system(content: String) -> Self {
         Self::new("system", Some(Value::String(content)), None)
     }
+    /// Creates a `user` chat message with JSON `content`.
     pub fn user(content: Value) -> Self {
         Self::new("user", Some(content), None)
     }
+    /// Creates an `assistant` chat message with optional `content` and `tool_calls`.
     pub fn assistant(content: Option<Value>, tool_calls: Option<Vec<ChatToolCallRequest>>) -> Self {
         Self::new("assistant", content, tool_calls)
     }
+    /// Creates a `tool` result chat message referencing `tool_call_id`.
     pub fn tool_result(tool_call_id: String, content: Value) -> Self {
         let mut message = Self::new("tool", Some(content), None);
         message.tool_call_id = Some(tool_call_id);

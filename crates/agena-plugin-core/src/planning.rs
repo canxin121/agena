@@ -1,3 +1,5 @@
+//! Built-in plan orchestration plugin (`agena.plan`) backed by `crate::workflow`.
+
 use std::sync::Arc;
 
 use crate::workflow::{
@@ -10,8 +12,11 @@ use agena_plugin_host::sdk::{
     ToolBeforeInput, ToolBeforePatch, ToolInvokeOutput,
 };
 
+/// Canonical plugin ID for the bundled planning plugin (`agena.plan`).
 pub const PLAN_PLUGIN_ID: &str = "agena.plan";
 
+/// Built-in plugin exposing structured plan creation, editing, review, phase
+/// control, and plan-autorun lifecycle hooks.
 pub struct PlanPlugin {
     inner: WorkflowPlugin,
 }
@@ -42,6 +47,7 @@ pub struct PlanPlugin {
     settings_default = default,
 )]
 impl PlanPlugin {
+    /// Creates a new `PlanPlugin` instance.
     pub fn new() -> Self {
         Self {
             inner: WorkflowPlugin::new(),

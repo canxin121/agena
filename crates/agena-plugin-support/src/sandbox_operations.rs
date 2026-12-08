@@ -7,12 +7,16 @@ use agena_plugin_sdk::{
 };
 use agena_process::sandbox::{SandboxNetwork, SandboxPolicy};
 
+/// Returns `true` when OS sandboxing is globally enabled and not explicitly
+/// disabled by the current host callback context.
 pub fn enabled() -> bool {
     agena_process::sandbox::enabled()
         && current_host_callback_context().and_then(|context| context.sandbox_enabled)
             != Some(false)
 }
 
+/// Requests a `SandboxPolicy` from `host` for the declared `resources`, or
+/// returns a disabled policy when sandboxing is inactive.
 pub async fn policy(
     host: &dyn HostClient,
     resources: HostProcessResources,
@@ -28,6 +32,8 @@ pub async fn policy(
         .map_err(|error| PluginError::internal(format!("invalid host sandbox policy: {error}")))
 }
 
+/// Authorizes read access to `path` and reads up to `maximum` bytes inside a
+/// network-disabled sandbox worker, optionally verifying an `expected` digest.
 pub async fn read_file(
     host: &dyn HostClient,
     path: &Path,
@@ -50,6 +56,8 @@ pub async fn read_file(
         .map_err(|error| PluginError::invalid_params(format!("input file read failed: {error}")))
 }
 
+/// Authorizes read access to `path` and prepares media input inside a
+/// network-disabled sandbox worker, optionally verifying an `expected` digest.
 pub async fn read_media(
     host: &dyn HostClient,
     path: &Path,
@@ -71,6 +79,8 @@ pub async fn read_media(
         .map_err(|error| error.into_plugin_error())
 }
 
+/// Inspects in-memory `bytes` named `filename` inside a network-disabled
+/// sandbox worker to detect and prepare supported media payloads.
 pub async fn inspect_media(
     host: &dyn HostClient,
     filename: &str,
@@ -83,6 +93,8 @@ pub async fn inspect_media(
         .map_err(|error| error.into_plugin_error())
 }
 
+/// Attaches a host-prepared sandbox policy (scoped to the origin of `url`) and
+/// the current plugin call's cancellation token to `route`.
 pub async fn http_route(
     host: &dyn HostClient,
     url: &url::Url,

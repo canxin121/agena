@@ -173,11 +173,13 @@ pub enum SessionClearRequestMode {
 }
 
 impl SessionClearRequestBody {
+    /// Returns `true` when the request only asks for contextual metadata without full payloads.
     pub fn context_only(&self) -> bool {
         self.mode == Some(SessionClearRequestMode::ContextOnly)
     }
 }
 
+/// HTTP handler for `GET /api/v1/health`, returning server identity and liveness status.
 pub async fn health(State(state): State<AppState>) -> Result<impl IntoResponse, ServerError> {
     let status = state.runtime_snapshot_summary().await;
     Ok(Json(HealthResponse {
@@ -396,12 +398,14 @@ pub async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
+/// HTTP handler returning the current runtime status summary.
 pub async fn get_runtime_status(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
     Ok(Json(state.application().runtime_status_response().await?))
 }
 
+/// HTTP handler returning aggregated token, cost, and session usage statistics.
 pub async fn get_usage_stats(
     State(state): State<AppState>,
     AxumQuery(query): AxumQuery<UsageStatsHttpQuery>,
@@ -409,6 +413,7 @@ pub async fn get_usage_stats(
     json_http(state.application().query_usage_stats(query)).await
 }
 
+/// HTTP handler triggering an in-process configuration and runtime reload.
 pub async fn reload_runtime(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -425,6 +430,7 @@ pub async fn reload_runtime(
     Ok(Json(runtime_background_task_start_response(task)))
 }
 
+/// HTTP handler listing active and recent runtime background tasks.
 pub async fn list_runtime_background_tasks(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -438,6 +444,7 @@ pub async fn list_runtime_background_tasks(
     ))
 }
 
+/// HTTP handler cancelling a running runtime background task.
 pub async fn cancel_runtime_background_task(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
@@ -449,6 +456,7 @@ pub async fn cancel_runtime_background_task(
     Ok(Json(runtime_background_task_cancel_response(task)))
 }
 
+/// HTTP handler fetching details for a single runtime background task.
 pub async fn get_runtime_background_task(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
@@ -471,6 +479,7 @@ pub async fn get_runtime_background_task(
     .await
 }
 
+/// HTTP handler dispatching a plugin RPC invocation.
 pub async fn plugin_rpc(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,

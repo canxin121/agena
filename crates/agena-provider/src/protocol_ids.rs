@@ -83,6 +83,8 @@ impl fmt::Display for ProviderItemId {
     }
 }
 
+/// Normalizes `raw` into a valid OpenAI Responses call ID (at most 64 chars),
+/// hashing oversized IDs deterministically into `call_<32-hex>`.
 pub fn openai_responses_call_id(raw: &str) -> Option<ModelToolCallId> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -97,6 +99,8 @@ pub fn openai_responses_call_id(raw: &str) -> Option<ModelToolCallId> {
     format!("call_{}", &hex[..32]).parse().ok()
 }
 
+/// Returns `true` if `raw` is non-empty and within the 64-character OpenAI
+/// Responses call ID limit.
 pub fn valid_openai_responses_call_id(raw: &str) -> bool {
     let trimmed = raw.trim();
     !trimmed.is_empty() && trimmed.chars().count() <= OPENAI_RESPONSES_CALL_ID_MAX_CHARS

@@ -10,14 +10,17 @@ pub(super) fn canonicalize_path_for_execution(path: &Path) -> PathBuf {
     crate::canonicalize_mutation_path(path)
 }
 
+/// Returns `true` when `value` exceeds either the `max_lines` or `max_bytes` model-output boundary.
 pub fn model_output_exceeds_boundary(value: &str, max_lines: usize, max_bytes: usize) -> bool {
     value.len() > max_bytes || line_count(value) > max_lines
 }
 
+/// Counts the number of lines in `value` (treating a non-empty string without trailing newline as 1+ lines).
 pub fn line_count(value: &str) -> usize {
     value.bytes().filter(|byte| *byte == b'\n').count() + usize::from(!value.is_empty())
 }
 
+/// Produces a bounded head-and-tail preview of `value` separated by `marker` within `max_lines` and `max_bytes`.
 pub fn bounded_model_output_preview(
     value: &str,
     marker: &str,

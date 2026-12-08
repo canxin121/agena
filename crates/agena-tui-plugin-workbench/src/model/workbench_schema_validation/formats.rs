@@ -82,6 +82,7 @@ pub(crate) fn pattern_matches(pattern: &str, text: &str) -> Result<bool, regex::
     Regex::new(pattern).map(|regex| regex.is_match(text))
 }
 
+/// Merges newly selected enum values into `current` while preserving order and removing deselected entries.
 pub fn merge_multi_enum_selection(current: &[JsonValue], selected: &[JsonValue]) -> Vec<JsonValue> {
     let mut values = current
         .iter()

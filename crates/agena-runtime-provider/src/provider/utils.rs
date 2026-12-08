@@ -25,12 +25,14 @@ pub use agena_provider::{
     provider_metadata_value_is_meaningful, request_shape_fingerprint,
 };
 
+/// Tracing target used for sanitized adapter HTTP request/response diagnostics.
 pub const ADAPTER_LOG_TARGET: &str = "agena::adapter";
 const ADAPTER_LOG_STRING_LIMIT: usize = 2_048;
 static REQUEST_CODECS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 static RESPONSE_CODECS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 const INLINE_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_PROVIDER_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum error response body size (1 MiB) read when classifying HTTP failures.
 pub const MAX_PROVIDER_ERROR_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Credential-bearing redirects may only follow the original HTTP origin.
@@ -51,6 +53,7 @@ pub fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// Returns `true` if `left` and `right` share the same HTTP/HTTPS scheme, host, and effective port.
 pub fn same_provider_origin(left: &url::Url, right: &url::Url) -> bool {
     matches!(left.scheme(), "http" | "https")
         && left.scheme() == right.scheme()
@@ -66,6 +69,7 @@ pub fn append_provider_url_path(base: &str, path: &str) -> Result<String, Provid
     Ok(url.into())
 }
 
+/// Appends non-empty slash-separated segments from `path` onto `url` and clears any fragment.
 pub fn append_url_path_segments(url: &mut url::Url, path: &str) -> Result<(), ProviderError> {
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
         return Err(ProviderError::Config(
@@ -108,6 +112,7 @@ tokio::task_local! {
 /// generation; concurrent sessions and reloads cannot replace each other's
 /// header policy.
 pub trait ProviderRequestHeaderHook: Send + Sync {
+    /// Resolves effective non-credential headers for an outgoing request to `provider_id`.
     fn resolve(
         &self,
         provider_id: &str,
@@ -122,6 +127,7 @@ pub trait ProviderRequestHeaderHook: Send + Sync {
     >;
 }
 
+/// Runs `future` with `hook` installed as the task-local provider request header policy.
 pub async fn with_request_header_hook<F: std::future::Future>(
     hook: Arc<dyn ProviderRequestHeaderHook>,
     future: F,
@@ -158,6 +164,7 @@ pub fn configured_request_headers(
         .collect()
 }
 
+/// Resolves request headers through the active task-local header hook, protecting default credential headers.
 pub async fn resolved_request_headers_async(
     provider_id: &str,
     headers: BTreeMap<String, String>,
@@ -165,6 +172,7 @@ pub async fn resolved_request_headers_async(
     resolved_request_headers_with_protected_async(provider_id, headers, &[]).await
 }
 
+/// Resolves request headers through the active task-local header hook while preserving `protected` headers.
 pub async fn resolved_request_headers_with_protected_async(
     provider_id: &str,
     headers: BTreeMap<String, String>,
@@ -201,6 +209,7 @@ pub async fn resolved_request_headers_with_protected_async(
     Ok(resolved)
 }
 
+/// Applies the task-local header hook to `builder` and executes the HTTP request.
 pub async fn send_request_builder(
     provider_id: &str,
     builder: reqwest::RequestBuilder,
@@ -208,6 +217,7 @@ pub async fn send_request_builder(
     send_request_builder_with_protected(provider_id, builder, &[]).await
 }
 
+/// Applies the task-local header hook while preserving `protected` headers, then executes the request.
 pub async fn send_request_builder_with_protected(
     provider_id: &str,
     builder: reqwest::RequestBuilder,
@@ -285,6 +295,7 @@ fn set_request_header(
     Ok(())
 }
 
+/// Attaches every `(key, value)` entry in `headers` to `req`.
 pub fn apply_resolved_request_headers(
     mut req: reqwest::RequestBuilder,
     headers: &BTreeMap<String, String>,
@@ -295,6 +306,7 @@ pub fn apply_resolved_request_headers(
     req
 }
 
+/// Serializes `body` to JSON and merges `patch`, ignoring protocol-owned top-level fields.
 pub fn serialize_request_body_with_patch(
     body: &impl serde::Serialize,
     patch: &BTreeMap<String, serde_json::Value>,
@@ -344,6 +356,7 @@ impl std::ops::Deref for PreparedJsonBody {
 }
 
 impl PreparedJsonBody {
+    /// Returns a cheap cloned `Bytes` handle to the pre-encoded JSON payload.
     pub fn bytes(&self) -> bytes::Bytes {
         self.bytes.clone()
     }
@@ -368,6 +381,7 @@ impl PreparedJsonBody {
     }
 }
 
+/// Encodes `body` with `patch` on the blocking request-codec worker pool.
 pub async fn prepare_request_body<T: serde::Serialize + Send + 'static>(
     body: T,
     patch: BTreeMap<String, serde_json::Value>,
@@ -459,6 +473,7 @@ async fn response_bytes_bounded(
     Ok(body)
 }
 
+/// Reads an HTTP response body as UTF-8 text up to `max_bytes`.
 pub async fn response_text_bounded(
     response: reqwest::Response,
     max_bytes: usize,
@@ -485,6 +500,7 @@ pub async fn response_text_bounded(
     })?
 }
 
+/// Validates HTTP status and JSON content type, logs diagnostics, and deserializes the response into `T`.
 pub async fn parse_json_response_logged<T: DeserializeOwned + Send + 'static>(
     provider_id: &str,
     adapter_kind: &str,
@@ -556,6 +572,7 @@ fn malformed_json(provider_id: &str, context: &str, error: &serde_json::Error) -
     )
 }
 
+/// Verifies that `response` has a `Content-Type` header matching `expected_prefix`.
 pub fn ensure_response_content_type(
     provider_id: &str,
     response: &reqwest::Response,
@@ -583,6 +600,7 @@ pub fn ensure_response_content_type(
     ))
 }
 
+/// Deserializes a `serde_json::Value` into `T`, mapping errors to `ProviderErrorKind::MalformedResponse`.
 pub fn parse_json_value<T: DeserializeOwned>(
     provider_id: &str,
     context: &str,
@@ -651,6 +669,7 @@ pub fn json_stream_error(
     }
 }
 
+/// Reads and logs an error HTTP response body and classifies it into a `ProviderError`.
 pub async fn http_status_error_from_response_logged(
     provider_id: &str,
     adapter_kind: &str,
@@ -696,6 +715,7 @@ fn response_header_value(headers: &reqwest::header::HeaderMap, name: &str) -> Op
         .map(ToOwned::to_owned)
 }
 
+/// Logs a sanitized debug/trace summary of an outgoing HTTP request with a `PreparedJsonBody`.
 pub fn adapter_log_http_request_prepared<I, K, V>(
     provider_id: &str,
     adapter_kind: &str,
@@ -721,6 +741,7 @@ pub fn adapter_log_http_request_prepared<I, K, V>(
     );
 }
 
+/// Logs a sanitized debug/trace summary of an outgoing HTTP request, redacting `protected` headers.
 #[allow(clippy::too_many_arguments)]
 pub fn adapter_log_http_request_prepared_with_protected<I, K, V>(
     provider_id: &str,
@@ -761,6 +782,7 @@ pub fn adapter_log_http_request_prepared_with_protected<I, K, V>(
     }
 }
 
+/// Logs a sanitized debug/trace summary of an outgoing HTTP request with a JSON `Value` body.
 pub fn adapter_log_http_request_json<I, K, V>(
     provider_id: &str,
     adapter_kind: &str,
@@ -786,6 +808,7 @@ pub fn adapter_log_http_request_json<I, K, V>(
     );
 }
 
+/// Logs a sanitized debug/trace summary of an outgoing JSON HTTP request, redacting `protected` headers.
 #[allow(clippy::too_many_arguments)]
 pub fn adapter_log_http_request_json_with_protected<I, K, V>(
     provider_id: &str,
@@ -846,6 +869,7 @@ pub fn adapter_log_http_request_json_with_protected<I, K, V>(
     }
 }
 
+/// Logs a sanitized debug/trace summary when a streaming HTTP response opens.
 pub fn adapter_log_http_response_open(
     provider_id: &str,
     adapter_kind: &str,
@@ -890,6 +914,7 @@ pub fn adapter_log_http_response_open(
     }
 }
 
+/// Logs a sanitized trace entry for a decoded JSON stream event.
 pub fn adapter_log_stream_event(
     provider_id: &str,
     adapter_kind: &str,
@@ -1114,6 +1139,7 @@ fn is_sensitive_key(key: &str) -> bool {
         || key.contains("api_key")
 }
 
+/// Returns `true` if `name` is a credential header or listed in `protected` / task-local protected names.
 pub fn is_protected_credential_header(name: &str, protected: &[&str]) -> bool {
     is_sensitive_key(name)
         || protected.iter().any(|key| name.eq_ignore_ascii_case(key))
@@ -1122,6 +1148,7 @@ pub fn is_protected_credential_header(name: &str, protected: &[&str]) -> bool {
             .unwrap_or(false)
 }
 
+/// Sends an authenticated request with automatic `401` credential refresh and single replay.
 pub async fn send_with_credential_refresh<F>(
     provider_id: &str,
     credential: &ManagedCredential,
@@ -1133,6 +1160,7 @@ where
     send_with_auth_replay(provider_id, credential, &[], build).await
 }
 
+/// Sends an authenticated request with `protected` headers and automatic `401` credential refresh replay.
 pub async fn send_with_credential_refresh_protected<F>(
     provider_id: &str,
     credential: &ManagedCredential,
@@ -1314,6 +1342,7 @@ fn apply_auth_query_params(url: &mut url::Url, params: &BTreeMap<String, String>
 
 // ─── Stream aggregation ───────────────────────────────────────────────────────
 
+/// Aggregates a `CompletionStreamEvent` stream into a single `CompletionResponse`.
 pub async fn aggregate_stream<S>(
     provider_id: &str,
     _fallback_model: ModelId,
@@ -1446,10 +1475,12 @@ pub(crate) fn charge_tool_stream_event(
         .map_err(|error| json_stream_error(provider_id, error))
 }
 
+/// Wraps a non-empty `response_id` into a JSON metadata object (`{"response_id": ...}`).
 pub fn response_id_metadata(response_id: Option<String>) -> Option<serde_json::Value> {
     normalize_optional_text(response_id).map(|id| serde_json::json!({ "response_id": id }))
 }
 
+/// Attaches chat reasoning replay fields to an optional provider metadata JSON object.
 pub fn provider_metadata_with_chat_reasoning_state(
     provider_metadata: Option<serde_json::Value>,
     assistant_reasoning_field: Option<&str>,
@@ -1482,6 +1513,7 @@ pub fn provider_metadata_with_chat_reasoning_state(
     (!metadata.is_empty()).then_some(serde_json::Value::Object(metadata))
 }
 
+/// Returns an error if a stream ended before emitting its terminal completion event.
 pub fn require_terminal_stream_event(
     provider_id: &str,
     protocol: &str,
@@ -1506,10 +1538,12 @@ pub fn require_terminal_stream_event(
 
 // ─── OpenAI Responses API event helpers ──────────────────────────────────────
 
+/// Extracts a classified `ProviderError` from a Chat Completions stream error event, if present.
 pub fn chat_stream_error(provider_id: &str, event: &serde_json::Value) -> Option<ProviderError> {
     stream_error_from_event(provider_id, event)
 }
 
+/// Returns `true` if an OpenAI Responses SSE event is a terminal response event.
 pub fn responses_is_completed(event: &serde_json::Value) -> bool {
     matches!(
         responses_event_type(event),
@@ -1517,6 +1551,7 @@ pub fn responses_is_completed(event: &serde_json::Value) -> bool {
     )
 }
 
+/// Extracts an incremental output text delta from an OpenAI Responses SSE event.
 pub fn responses_text_delta(event: &serde_json::Value) -> Option<String> {
     let event_type = responses_event_type(event);
     if matches!(event_type, Some("response.function_call_arguments.delta")) {
@@ -1545,6 +1580,7 @@ pub fn responses_text_delta(event: &serde_json::Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Parses a function-call delta, completion, or output-item event from an OpenAI Responses SSE event.
 pub fn responses_tool_event(
     provider_id: &str,
     event: &serde_json::Value,
@@ -1629,6 +1665,7 @@ pub fn responses_end_turn(event: &serde_json::Value) -> Option<bool> {
         .and_then(|v| v.as_bool())
 }
 
+/// Extracts the terminal finish or incomplete reason from an OpenAI Responses SSE event.
 pub fn responses_finish_reason(event: &serde_json::Value) -> Option<String> {
     normalize_optional_text(
         event
@@ -1686,6 +1723,7 @@ pub fn responses_finish_reason(event: &serde_json::Value) -> Option<String> {
     })
 }
 
+/// Extracts the raw JSON `usage` object from an OpenAI Responses SSE event.
 pub fn responses_usage_value(event: &serde_json::Value) -> Option<serde_json::Value> {
     event
         .get("response")
@@ -1695,6 +1733,7 @@ pub fn responses_usage_value(event: &serde_json::Value) -> Option<serde_json::Va
         .or_else(|| event.get("usage").filter(|v| !v.is_null()).cloned())
 }
 
+/// Extracts the response identifier from an OpenAI Responses SSE event.
 pub fn responses_response_id(event: &serde_json::Value) -> Option<String> {
     normalize_optional_text(
         event
@@ -1713,6 +1752,7 @@ pub fn responses_response_id(event: &serde_json::Value) -> Option<String> {
     })
 }
 
+/// Extracts a classified `ProviderError` from an OpenAI Responses SSE error event, if present.
 pub fn responses_stream_error(
     provider_id: &str,
     event: &serde_json::Value,

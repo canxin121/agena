@@ -17,6 +17,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
+    /// Returns the structured `UserProblem` when this error came from the server API.
     pub fn problem(&self) -> Option<&agena_failure::UserProblem> {
         match self {
             Self::Api(error) => Some(&error.problem),
@@ -25,6 +26,7 @@ impl ClientError {
         }
     }
 
+    /// Returns the structured Provider Studio validation payload, if present.
     pub fn provider_studio_validation(&self) -> Option<&ProviderStudioValidationProblem> {
         match self {
             Self::ProviderStudioValidation(error) => Some(&error.validation),
@@ -32,6 +34,7 @@ impl ClientError {
         }
     }
 
+    /// Returns the raw local transport, decode, or protocol diagnostic string, if any.
     pub fn diagnostic_message(&self) -> Option<String> {
         match self {
             Self::Transport(diagnostic) => Some(diagnostic.clone()),

@@ -69,6 +69,7 @@ pub struct OllamaRequestToolCall {
 }
 
 #[derive(Debug, Serialize)]
+/// Function name and JSON arguments inside an Ollama tool call request.
 pub struct OllamaRequestFunctionCall {
     pub name: String,
     pub arguments: Value,
@@ -92,6 +93,7 @@ pub struct OllamaOptions {
 }
 
 impl OllamaOptions {
+    /// Returns `true` when no sampling or generation option overrides are set.
     pub fn is_empty(&self) -> bool {
         self.temperature.is_none()
             && self.num_predict.is_none()
@@ -173,6 +175,7 @@ pub struct OllamaChatResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
+/// Wire representation of Ollama's `think` parameter as either a boolean or a level string.
 pub enum OllamaThinking {
     Enabled(bool),
     Level(String),

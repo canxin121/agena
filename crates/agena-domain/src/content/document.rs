@@ -5,15 +5,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ViewBlock, WebSearchResult};
 
+/// Maximum serialized byte size of a single `ContentDocument`.
 pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+/// Maximum number of `ViewBlock`s permitted in a single `ContentDocument`.
 pub const MAX_DOCUMENT_BLOCKS: usize = 128;
 
+/// Bounded semantic document composed of uniquely identified `ViewBlock`s.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentDocument {
     pub blocks: Vec<ViewBlock>,
 }
 
+/// Typed incremental mutation applied to a `ContentDocument`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DocumentMutation {
@@ -85,6 +89,7 @@ fn validate_block(block: &ViewBlock) -> Result<(), &'static str> {
 }
 
 impl DocumentMutation {
+    /// Validates block IDs, table column consistency, and progress bounds for this mutation.
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Insert { after, block } => {
@@ -123,6 +128,7 @@ impl ContentDocument {
             .collect()
     }
 
+    /// Validates block count, unique block IDs, block structure, and total byte budget.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.blocks.len() > MAX_DOCUMENT_BLOCKS {
             return Err("document block budget exhausted");
@@ -142,6 +148,7 @@ impl ContentDocument {
         Ok(())
     }
 
+    /// Returns the serialized JSON byte length of this document.
     pub fn byte_len(&self) -> usize {
         serde_json::to_vec(self)
             .expect("semantic document serializes")

@@ -12,6 +12,7 @@ pub struct ModelSpeedModeRequestOverride {
 }
 
 impl ModelSpeedModeRequestOverride {
+    /// Return `true` when both `headers` and `body_patch` are empty.
     pub fn is_empty(&self) -> bool {
         self.headers.is_empty() && self.body_patch.is_empty()
     }
@@ -25,6 +26,7 @@ impl ModelSpeedModeRequestOverride {
         }
     }
 
+    /// Merge `other` on top of `self` (deep-merging JSON objects in `body_patch`) and strip reserved keys.
     pub fn merged_with(&self, other: &Self) -> Self {
         let mut merged = self.clone();
         for (key, value) in &other.headers {

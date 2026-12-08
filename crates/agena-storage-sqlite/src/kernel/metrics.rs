@@ -16,6 +16,8 @@ macro_rules! counters {
             $(pub $name: AtomicU64,)+
             read_transaction_duration_us_log2: [AtomicU64; 32],
         }
+        /// Point-in-time snapshot of SQLite session-kernel counters and read
+        /// transaction latency buckets.
         #[derive(Debug,Clone,Default,Serialize)]
         pub struct KernelMetricsSnapshot {
             $(pub $name: u64,)+
@@ -24,6 +26,7 @@ macro_rules! counters {
             pub read_transaction_duration_us_log2: [u64; 32],
         }
         impl KernelDiagnostics {
+            /// Returns a relaxed point-in-time snapshot of all kernel counters.
             pub fn snapshot(&self) -> KernelMetricsSnapshot {
                 KernelMetricsSnapshot {
                     $($name: self.0.$name.load(Ordering::Relaxed),)+
@@ -79,6 +82,8 @@ counters!(
     read_transaction_max_completed_ns,
 );
 
+/// Read-only diagnostics handle exposing kernel counters, read-cache stats,
+/// and read-budget utilization.
 #[derive(Clone, Default)]
 pub struct KernelDiagnostics(
     pub(super) Arc<Counters>,
@@ -113,9 +118,11 @@ impl KernelDiagnostics {
         }
     }
 
+    /// Returns a snapshot of the kernel's byte-bounded read cache statistics.
     pub fn read_cache(&self) -> super::read_cache::ReadCacheSnapshot {
         self.1.snapshot()
     }
+    /// Returns a snapshot of the kernel's active read-memory budget usage.
     pub fn read_budget(&self) -> agena_storage::kernel::ReadBudgetSnapshot {
         self.2.snapshot()
     }

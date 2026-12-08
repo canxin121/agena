@@ -1,21 +1,81 @@
 //! # agena-storage
 //!
-//! Storage contracts shared by application services and concrete backends.
+//! Backend-neutral storage contracts, session-kernel ports, and portable
+//! workspace memory persistence shared across Agena application services and
+//! storage adapters.
 //!
-//! This crate keeps database and runtime implementations behind contracts.
-//! Workspace memory documents have a portable filesystem backend. SQLite adapters
-//! (`agena_storage_sqlite`) implement these contracts in their infrastructure
-//! layer.
+//! This crate deliberately owns contracts and backend-agnostic primitives only;
+//! concrete SQLite/SeaORM adapters live in `agena-storage-sqlite` so domain and
+//! application crates never depend on database drivers.
+//!
+//! ## Architecture
+//!
+//! - [`kernel`] — capability-scoped session-kernel ports (`SessionCommands`,
+//!   `ExecutorCommands`, `KernelReader`, `SessionStorage`), immutable history
+//!   views, prompt manifests, streaming content handles, and change watches.
+//! - [`backend`] — infrastructure-only `KernelBackend` SPI, `KernelPorts`
+//!   composition, and checksummed immutable text/event block codecs.
+//! - [`instance_state`] — instance-scoped JSON state persistence port.
 //!
 //! ## Repositories
 //!
-//! - [`MemoryRepository`] — durable memory records.
-//! - [`WorkspaceRepository`] — workspace metadata.
-//! - [`ModelCatalogRepository`] — model catalog cache records.
-//! - [`PermissionRuleRepository`] — permission rules and transactions.
+//! - [`MemoryRepository`] — durable workspace memory records, implemented on
+//!   the local filesystem by [`MemoryStore`].
+//! - [`BotRepository`] — stable instance Bot identities and idempotence receipts.
+//! - [`WorkspaceRepository`] — workspace identity and path catalog.
+//! - [`ModelCatalogRepository`] — atomic model-catalog cache snapshots.
+//! - [`PermissionRuleRepository`] and [`PermissionRuleTransactionWriter`] —
+//!   persisted permission rules and transactional upserts.
 //!
-//! [`MemoryStore`] persists workspace memory as private Markdown documents;
-//! [`StorageConfig`] carries database configuration.
+//! ## Primitives
+//!
+//! - [`StorageConfig`] — resolves database URLs and parent directories from
+//!   explicit configuration or the default storage layout.
+//! - [`TransactionEffects`] — defers post-commit side effects until the
+//!   surrounding database transaction commits.
+//!
+//! ## Architecture Position
+//!
+//! See the workspace overview in [agena_docs](../agena_docs/index.html).
+//!
+//! - **Upstream callers**: Implemented by
+//!   [agena_storage_sqlite](../agena_storage_sqlite/index.html) and consumed by
+//!   session/tool/runtime/application crates
+//!   ([agena_runtime_session](../agena_runtime_session/index.html),
+//!   [agena_runtime_tools](../agena_runtime_tools/index.html),
+//!   [agena_runtime](../agena_runtime/index.html),
+//!   [agena_application](../agena_application/index.html),
+//!   [agena_api_server](../agena_api_server/index.html),
+//!   [agena_cli](../agena_cli/index.html),
+//!   [agena_plugin_core](../agena_plugin_core/index.html),
+//!   [agena_plugin_workspace](../agena_plugin_workspace/index.html)).
+//! - **Downstream dependencies**: Built on
+//!   [agena_domain](../agena_domain/index.html),
+//!   [agena_storage_layout](../agena_storage_layout/index.html),
+//!   [agena_prompt_layers](../agena_prompt_layers/index.html), and
+//!   [agena_failure](../agena_failure/index.html).
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use std::path::PathBuf;
+//! use agena_storage::{StorageConfig, TransactionEffects};
+//!
+//! async fn bootstrap_storage() -> Result<(), Box<dyn std::error::Error>> {
+//!     let config = StorageConfig {
+//!         database_url: None,
+//!         database_path: Some(PathBuf::from("/tmp/agena-instance.sqlite")),
+//!     };
+//!     let url = config.resolve_url()?;
+//!     StorageConfig::ensure_parent(&url)?;
+//!     let _location = StorageConfig::display_location(&url);
+//!
+//!     let mut effects = TransactionEffects::new();
+//!     effects.push(async {});
+//!     effects.run().await;
+//!     Ok(())
+//! }
+//! ```
 
 use std::future::Future;
 use std::io;
@@ -46,20 +106,26 @@ pub mod kernel;
 /// process bootstrapper can use it without importing runtime composition layers.
 #[derive(Debug, Clone, Default)]
 pub struct StorageConfig {
+    /// Explicit SQLite connection URL; takes precedence over `database_path`.
     pub database_url: Option<String>,
+    /// Explicit filesystem path to the SQLite database file.
     pub database_path: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
 /// Error preparing storage configuration (for example creating the database directory).
 pub enum StorageConfigError {
+    /// Filesystem I/O failure while creating or inspecting the database directory.
     #[error("failed to prepare database directory: {0}")]
     Io(#[from] io::Error),
+    /// Configured database path is not valid UTF-8.
     #[error("database path must be valid Unicode")]
     InvalidPath,
 }
 
 impl StorageConfig {
+    /// Resolves the effective SQLite connection URL from explicit URL,
+    /// configured path, or [`Self::default_path`].
     pub fn resolve_url(&self) -> Result<String, StorageConfigError> {
         if let Some(url) = self.database_url.as_deref() {
             return Ok(url.to_owned());
@@ -75,6 +141,8 @@ impl StorageConfig {
         Ok(format!("sqlite://{encoded}?mode=rwc"))
     }
 
+    /// Ensures the parent directory of a file-backed SQLite URL exists.
+    /// In-memory URLs are a no-op.
     pub fn ensure_parent(url: &str) -> Result<(), StorageConfigError> {
         let Some(path) = sqlite_file_path(url) else {
             return Ok(());
@@ -87,10 +155,14 @@ impl StorageConfig {
         Ok(())
     }
 
+    /// Returns the conventional user-local database file path from the active
+    /// storage layout.
     pub fn default_path() -> PathBuf {
         agena_storage_layout::StorageLayout::current().database_path()
     }
 
+    /// Formats a SQLite URL for diagnostics, redacting non-SQLite URLs to avoid
+    /// leaking credentials.
     pub fn display_location(url: &str) -> String {
         sqlite_file_path(url)
             .map(|path| path.display().to_string())
@@ -129,12 +201,14 @@ pub struct TransactionEffects {
 }
 
 impl TransactionEffects {
+    /// Creates an empty post-commit effect queue.
     pub fn new() -> Self {
         Self {
             effects: Vec::new(),
         }
     }
 
+    /// Appends an asynchronous effect to execute after transaction commit.
     pub fn push<F>(&mut self, effect: F)
     where
         F: Future<Output = ()> + Send + 'static,
@@ -142,6 +216,7 @@ impl TransactionEffects {
         self.effects.push(Box::pin(effect));
     }
 
+    /// Runs all queued effects sequentially in FIFO registration order.
     pub async fn run(self) {
         for effect in self.effects {
             effect.await;
@@ -200,12 +275,16 @@ pub struct MemoryRecord {
 #[derive(Debug, thiserror::Error)]
 /// Error reading or writing memory records.
 pub enum MemoryError {
+    /// Underlying filesystem I/O failure.
     #[error("io error: {0}")]
     Io(#[from] io::Error),
+    /// Stored memory document violates schema, naming, or frontmatter invariants.
     #[error("malformed memory file `{path}`: {message}")]
     Malformed { path: PathBuf, message: String },
+    /// YAML frontmatter parsing or serialization failure.
     #[error("yaml frontmatter error: {0}")]
     Yaml(#[from] serde_yaml::Error),
+    /// Requested memory record does not exist.
     #[error("memory `{0}` not found")]
     NotFound(String),
 }
@@ -215,15 +294,25 @@ pub type MemoryResult<T> = Result<T, MemoryError>;
 
 /// Provider-independent memory persistence port.
 pub trait MemoryRepository: Send + Sync {
+    /// Returns the root directory storing memory Markdown documents.
     fn directory(&self) -> PathBuf;
+    /// Ensures the `MEMORY.md` navigation index exists and returns its path.
     fn ensure_index(&self) -> MemoryResult<PathBuf>;
+    /// Lists paths referenced by an interrupted transaction journal awaiting recovery.
     fn pending_recovery_paths(&self) -> MemoryResult<Vec<PathBuf>>;
+    /// Recovers an interrupted transaction if `allowed` authorizes every target path.
     fn recover_pending(&self, allowed: &dyn Fn(&std::path::Path) -> bool) -> MemoryResult<bool>;
+    /// Lists all readable memory records, including inactive history.
     fn list(&self) -> MemoryResult<Vec<MemoryRecord>>;
+    /// Loads a single memory record by canonical or raw name.
     fn get(&self, name: &str) -> MemoryResult<MemoryRecord>;
+    /// Returns the lines of the `MEMORY.md` navigation index.
     fn index_lines(&self) -> MemoryResult<Vec<String>>;
+    /// Deletes a single memory record after verifying its `expected` SHA-256 digest.
     fn forget_checked(&self, name: &str, expected: &str) -> MemoryResult<()>;
+    /// Atomically deletes multiple memory records after verifying every revision digest.
     fn forget_many_checked(&self, records: &[MemoryRevision]) -> MemoryResult<()>;
+    /// Creates or updates a memory record with optional revision check and write options.
     fn save_with_options(
         &self,
         entry: NewMemory,
@@ -235,8 +324,10 @@ pub trait MemoryRepository: Send + Sync {
 #[derive(Debug, thiserror::Error)]
 /// Backend error from the workspace repository.
 pub enum WorkspaceRepositoryError {
+    /// Supplied workspace path failed validation.
     #[error("invalid workspace path: {0}")]
     InvalidPath(String),
+    /// Underlying database or persistence error.
     #[error("workspace repository backend error: {0}")]
     Backend(String),
 }
@@ -263,6 +354,7 @@ pub struct BotRecord {
     pub updated_at_ms: i64,
 }
 
+/// A Bot identity paired with its pinned local conversation session ID, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotWithLocalSession {
     pub record: BotRecord,
@@ -319,8 +411,10 @@ pub trait BotRepository: Send + Sync {
         now_ms: i64,
     ) -> Result<BotRecord, BotRepositoryError>;
 
+    /// Fetches one Bot record by its stable UUID.
     async fn get(&self, id: uuid::Uuid) -> Result<BotRecord, BotRepositoryError>;
 
+    /// Returns the Bot's configured agent profile name, or `Ok(None)` if not found.
     async fn agent_profile(&self, id: uuid::Uuid) -> Result<Option<String>, BotRepositoryError> {
         match self.get(id).await {
             Ok(record) => Ok(record.agent_profile),
@@ -335,12 +429,15 @@ pub trait BotRepository: Send + Sync {
         include_archived: bool,
     ) -> Result<Vec<BotWithLocalSession>, BotRepositoryError>;
 
+    /// Returns the earliest active Bot and its local session, if one exists.
     async fn first_active(&self) -> Result<Option<BotWithLocalSession>, BotRepositoryError>;
 
+    /// Returns the total number of persisted Bot records.
     async fn count(&self) -> Result<u64, BotRepositoryError>;
 
     /// Idempotence receipts for Bot operations, keyed by `request_key`.
     async fn receipt(&self, key: &str, input: &str) -> Result<Option<String>, BotRepositoryError>;
+    /// Persists an idempotence receipt for a completed Bot operation.
     async fn save_receipt(
         &self,
         key: &str,
@@ -352,19 +449,23 @@ pub trait BotRepository: Send + Sync {
 /// Provider-independent persistence port for workspace identity resolution.
 #[async_trait]
 pub trait WorkspaceRepository: Send + Sync {
+    /// Registers a new workspace directory path and returns its stored record.
     async fn create(&self, path: String) -> Result<WorkspaceRecord, WorkspaceRepositoryError>;
 
+    /// Updates the canonical path of an existing workspace.
     async fn update_path(
         &self,
         workspace_id: i64,
         path: String,
     ) -> Result<Option<WorkspaceRecord>, WorkspaceRepositoryError>;
 
+    /// Deletes a workspace record by ID, returning the removed record if present.
     async fn delete(
         &self,
         workspace_id: i64,
     ) -> Result<Option<WorkspaceRecord>, WorkspaceRepositoryError>;
 
+    /// Fetches a workspace record by ID.
     async fn get(
         &self,
         workspace_id: i64,
@@ -377,16 +478,19 @@ pub trait WorkspaceRepository: Send + Sync {
         query: WorkspaceListQuery,
     ) -> Result<Vec<WorkspaceRecord>, WorkspaceRepositoryError>;
 
+    /// Resolves the stored filesystem path for a workspace ID.
     async fn path_by_id(
         &self,
         workspace_id: i64,
     ) -> Result<Option<String>, WorkspaceRepositoryError>;
 
+    /// Looks up a workspace ID by its canonical filesystem path.
     async fn lookup_id(
         &self,
         workspace_path: &str,
     ) -> Result<Option<i64>, WorkspaceRepositoryError>;
 
+    /// Returns the existing workspace ID for `workspace_path`, creating one if absent.
     async fn ensure_id(&self, workspace_path: &str) -> Result<i64, WorkspaceRepositoryError>;
 }
 
@@ -437,10 +541,12 @@ pub enum ModelCatalogRepositoryError {
 /// that this transaction guarantee does not leak SeaORM or core model types.
 #[async_trait]
 pub trait ModelCatalogRepository: Send + Sync {
+    /// Reads the latest cached model-catalog snapshot, if one has been stored.
     async fn read_cache(
         &self,
     ) -> Result<Option<ModelCatalogCacheRecord>, ModelCatalogRepositoryError>;
 
+    /// Atomically replaces the cached model-catalog snapshot.
     async fn write_cache(
         &self,
         record: &ModelCatalogCacheRecord,
@@ -498,6 +604,8 @@ pub enum PermissionRuleRepositoryError {
 /// transaction type generic so it does not expose a database implementation.
 #[async_trait]
 pub trait PermissionRuleTransactionWriter<Transaction>: Send + Sync {
+    /// Inserts or updates a permission rule inside `transaction`, returning
+    /// `(record, created)`.
     async fn upsert_in_transaction(
         &self,
         transaction: &Transaction,
@@ -505,30 +613,35 @@ pub trait PermissionRuleTransactionWriter<Transaction>: Send + Sync {
     ) -> Result<(PermissionRuleRecord, bool), PermissionRuleRepositoryError>;
 }
 
-/// Read-only permission-rule persistence port for application queries.
+/// Persistence port for querying, mutating, and resolving permission rules.
 #[async_trait]
 pub trait PermissionRuleRepository: Send + Sync {
+    /// Lists permission rules matching pagination and filter criteria.
     async fn list(
         &self,
         query: PermissionRuleListQuery,
     ) -> Result<Vec<PermissionRuleRecord>, PermissionRuleRepositoryError>;
 
+    /// Fetches a single permission rule by ID.
     async fn get(
         &self,
         rule_id: i64,
     ) -> Result<Option<PermissionRuleRecord>, PermissionRuleRepositoryError>;
 
+    /// Inserts or updates a permission rule, returning `(record, created)`.
     async fn upsert(
         &self,
         rule: &PersistedPermissionRule,
     ) -> Result<(PermissionRuleRecord, bool), PermissionRuleRepositoryError>;
 
+    /// Replaces an existing permission rule by ID.
     async fn replace(
         &self,
         rule_id: i64,
         rule: &PersistedPermissionRule,
     ) -> Result<Option<PermissionRuleRecord>, PermissionRuleRepositoryError>;
 
+    /// Soft-revokes a permission rule while preserving audit metadata.
     async fn revoke(
         &self,
         rule_id: i64,
@@ -536,6 +649,7 @@ pub trait PermissionRuleRepository: Send + Sync {
         revoked_by: Option<String>,
     ) -> Result<Option<PermissionRuleRecord>, PermissionRuleRepositoryError>;
 
+    /// Permanently deletes a permission rule by ID.
     async fn delete(
         &self,
         rule_id: i64,
@@ -556,6 +670,7 @@ pub trait PermissionRuleRepository: Send + Sync {
         scope: PermissionRuleBatchScope,
     ) -> Result<Vec<PermissionRuleRecord>, PermissionRuleRepositoryError>;
 
+    /// Resolves active permission rules applicable to `action_key` in the given context.
     async fn resolve(
         &self,
         action_key: &str,
@@ -579,6 +694,7 @@ pub struct MemoryDir {
 }
 
 impl MemoryDir {
+    /// Derives the workspace-scoped memory and index directories for `workspace_root`.
     pub fn from_workspace(workspace_root: &std::path::Path) -> Self {
         let layout = agena_storage_layout::StorageLayout::current();
         Self {
@@ -587,18 +703,22 @@ impl MemoryDir {
         }
     }
 
+    /// Returns the memory documents directory path.
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
 
+    /// Returns the path to the `MEMORY.md` navigation entrypoint.
     pub fn entrypoint(&self) -> PathBuf {
         self.path.join("MEMORY.md")
     }
 
+    /// Returns the auxiliary search-index directory path.
     pub fn index_dir(&self) -> PathBuf {
         self.index_path.clone()
     }
 
+    /// Ensures the memory directory exists with private permissions.
     pub fn ensure_exists(&self) -> io::Result<()> {
         agena_storage_layout::secure_directory(&self.path)
     }

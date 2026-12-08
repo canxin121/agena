@@ -11,6 +11,7 @@ use crate::tool::result::ToolPayloadExecution;
 use agena_plugin_host::PluginError;
 use agena_plugin_host::sdk::{Result as SdkResult, ToolInvokeOutput};
 
+/// Dispatches a built-in tool invocation by `tool_name` and converts its result into `ToolInvokeOutput`.
 pub fn invoke_tool(
     tool_name: &str,
     input: JsonValue,
@@ -23,6 +24,7 @@ pub fn invoke_tool(
     )))
 }
 
+/// Converts a `ToolPayloadExecution` into the plugin-SDK `ToolInvokeOutput` wire format.
 pub fn tool_execution_to_invoke_output(execution: ToolPayloadExecution) -> ToolInvokeOutput {
     let summary = execution.summary();
     let mut metadata = summary.metadata;

@@ -15,6 +15,7 @@ members = [
     "crates/agena-tui-settings",
     "crates/agena-cli",
     "crates/agena-application",
+    "crates/agena-docs",
     "crates/agena-domain",
     "crates/agena-session-api",
     "crates/agena-failure",

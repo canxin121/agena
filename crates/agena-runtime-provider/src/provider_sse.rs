@@ -11,20 +11,26 @@ use serde_json::Value;
 #[derive(Debug, thiserror::Error)]
 /// Error reading a provider JSON stream.
 pub enum ProviderJsonStreamError {
+    /// Underlying HTTP body stream failed.
     #[error("HTTP stream error: {0}")]
     Http(#[source] reqwest::Error),
+    /// A framed SSE or NDJSON payload could not be parsed as valid JSON.
     #[error("invalid {format} payload")]
     InvalidJson {
         format: &'static str,
         #[source]
         source: serde_json::Error,
     },
+    /// A payload failed strict UTF-8 validation.
     #[error("invalid UTF-8 in {format} payload")]
     InvalidUtf8 { format: &'static str },
+    /// A single line or SSE frame exceeded the maximum byte limit.
     #[error("provider stream frame exceeds the {limit}-byte limit")]
     FrameLimit { limit: usize },
+    /// Retained stream state exceeded the configured byte or item budget.
     #[error("provider stream accumulator exceeds its {max_bytes}-byte or {max_items}-item limit")]
     AccumulatorLimit { max_bytes: usize, max_items: usize },
+    /// Background blocking decoder worker panicked or was cancelled.
     #[error("provider stream decoder worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
 }
@@ -45,6 +51,7 @@ pub struct StreamAccumulatorBudget {
 }
 
 impl StreamAccumulatorBudget {
+    /// Creates a new accumulator budget with the given byte and item ceilings.
     pub const fn new(max_bytes: usize, max_items: usize) -> Self {
         Self {
             bytes: 0,
@@ -54,6 +61,7 @@ impl StreamAccumulatorBudget {
         }
     }
 
+    /// Charges `bytes` and `items` against the budget, failing with `AccumulatorLimit` on overflow.
     pub fn charge(&mut self, bytes: usize, items: usize) -> Result<(), ProviderJsonStreamError> {
         let next_bytes = self
             .bytes
@@ -77,9 +85,12 @@ impl StreamAccumulatorBudget {
     }
 }
 
+/// Decoded payload of a JSON SSE frame.
 #[derive(Debug, PartialEq)]
 pub enum JsonEventPayload<T = Value> {
+    /// A parsed JSON event object.
     Event(T),
+    /// The terminal `[DONE]` sentinel frame.
     Done,
 }
 
@@ -87,9 +98,13 @@ pub enum JsonEventPayload<T = Value> {
 /// control fields on the message are preserved through typed decoding.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SseEnvelope<T> {
+    /// Optional `event:` field name.
     pub event: Option<String>,
+    /// Optional `id:` field value.
     pub id: Option<String>,
+    /// Optional `retry:` reconnection delay.
     pub retry: Option<Duration>,
+    /// Joined or decoded `data:` payload.
     pub data: T,
 }
 
@@ -100,8 +115,10 @@ const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const INLINE_DECODE_BYTES: usize = 64 * 1024;
 static STREAM_DECODERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
+/// Framing strategy for Server-Sent Events streams.
 #[derive(Clone, Copy)]
 pub enum SseFraming {
+    /// Standard SSE framing delimited by blank lines.
     Standard,
     /// Accept adjacent complete JSON events without a blank line between them.
     ImplicitJsonBoundaries,
@@ -354,15 +371,21 @@ pub fn sse_frames(response: reqwest::Response) -> ProviderStream<SseEnvelope<Vec
 /// Optional context for TRACE logs produced by typed stream decoders.
 #[derive(Clone, Debug)]
 pub struct StreamTrace {
+    /// Provider identifier for log attribution.
     pub provider_id: String,
+    /// Adapter protocol kind for log attribution.
     pub adapter_kind: String,
+    /// Operation name (for example, `complete_stream`).
     pub operation: String,
 }
 
+/// UTF-8 validation mode applied when decoding NDJSON lines.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum NdjsonUtf8 {
+    /// Replace invalid UTF-8 sequences with the Unicode replacement character.
     #[default]
     Lossy,
+    /// Reject any line containing invalid UTF-8 bytes.
     Strict,
 }
 
@@ -447,6 +470,7 @@ pub fn typed_json_events_with<T: Send + 'static>(
     })
 }
 
+/// Streams untyped JSON SSE events along with the terminal `JsonEventPayload::Done` marker.
 pub fn json_events_with_done(response: reqwest::Response) -> ProviderStream<JsonEventPayload> {
     framed_stream(
         response,
@@ -460,6 +484,7 @@ pub fn json_events_with_done(response: reqwest::Response) -> ProviderStream<Json
     )
 }
 
+/// Streams untyped JSON SSE events, stopping when a `[DONE]` sentinel is encountered.
 pub fn json_events(response: reqwest::Response) -> ProviderStream<Value> {
     let mut events = json_events_with_done(response);
     Box::pin(try_stream! {
@@ -472,6 +497,7 @@ pub fn json_events(response: reqwest::Response) -> ProviderStream<Value> {
     })
 }
 
+/// Streams newline-delimited JSON (NDJSON) values deserialized into `T`.
 pub fn typed_json_lines<T: DeserializeOwned + Send + 'static>(
     response: reqwest::Response,
     utf8: NdjsonUtf8,
@@ -489,6 +515,7 @@ pub fn typed_json_lines<T: DeserializeOwned + Send + 'static>(
     })
 }
 
+/// Streams newline-delimited JSON (NDJSON) values as untyped `serde_json::Value` items.
 pub fn json_lines(response: reqwest::Response) -> ProviderStream<Value> {
     typed_json_lines(response, NdjsonUtf8::Lossy, None)
 }

@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 const GENERATED_IMAGE_ARTIFACTS_DIR: &str = "generated_images";
+/// Maximum permitted byte size (50 MiB) for a persisted generated image artifact.
 pub const MAX_GENERATED_IMAGE_BYTES: usize = 50 * 1024 * 1024;
 static GENERATED_IMAGE_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);
 
@@ -185,6 +186,7 @@ pub async fn persist_generated_image_artifact(
     .await
 }
 
+/// Persists a generated image artifact into the session-scoped attachment directory.
 pub async fn persist_generated_image_artifact_scoped(
     workspace_root: Option<&Path>,
     session_id: i64,
@@ -314,6 +316,7 @@ fn validate_generated_image(
         .map_err(ManagedGeneratedImageError::InvalidImage)
 }
 
+/// Parses a `data:image/...;base64,...` URL into its `(mime_type, base64_payload)` components.
 pub fn parse_base64_image_data_url(url: &str) -> Option<(String, String)> {
     borrowed_image_data_url(url).map(|(mime, encoded)| (mime.to_owned(), encoded.to_owned()))
 }
@@ -329,6 +332,7 @@ fn borrowed_image_data_url(url: &str) -> Option<(&str, &str)> {
     Some((mime, encoded))
 }
 
+/// Determines a safe file extension from an optional filename hint or MIME type.
 pub fn generated_media_extension(filename_hint: Option<&str>, mime_type: &str) -> String {
     if let Some(extension) = filename_hint
         .and_then(|value| Path::new(value).extension())

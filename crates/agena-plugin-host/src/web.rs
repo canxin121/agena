@@ -14,9 +14,12 @@ const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ASSET_ENTRIES: usize = 4096;
 const MAX_ASSET_DEPTH: usize = 32;
 
+/// Immutable in-memory snapshot of a single static web asset served for a plugin page.
 #[derive(Debug, Clone)]
 pub struct PluginWebAsset {
+    /// Raw asset bytes captured at plugin activation time.
     pub bytes: Bytes,
+    /// HTTP `Content-Type` header value inferred from the asset file extension.
     pub content_type: &'static str,
 }
 
@@ -26,16 +29,22 @@ pub(crate) struct PluginWebBundle {
     pub assets: BTreeMap<String, PluginWebAsset>,
 }
 
+/// Errors returned when serving or invoking operations for a plugin web page.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum PluginWebError {
+    /// Requested plugin, page, or asset does not exist.
     #[error("The plugin page is no longer available.")]
     NotFound,
+    /// The plugin was reloaded and the caller's asset revision is stale.
     #[error("The plugin changed. Reload this page before continuing.")]
     StaleGeneration,
+    /// The requested web operation is not declared by the plugin page.
     #[error("This operation is not declared by the plugin page.")]
     Forbidden,
+    /// Caller supplied invalid input for the web page or operation.
     #[error("{0}")]
     InvalidInput(String),
+    /// Underlying plugin error returned while handling a web operation.
     #[error("{0}")]
     Plugin(#[source] Box<crate::sdk::PluginError>),
 }

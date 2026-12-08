@@ -1,3 +1,5 @@
+//! Chat message, parameter, header, and system-prompt transformation hook types.
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -8,9 +10,13 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 /// Direction of a chat message relative to the provider.
 pub enum ChatDirection {
+    /// Message submitted by the user into the session.
     FromUser,
+    /// Message being sent outbound to the model provider.
     ToProvider,
+    /// Message received inbound from the model provider.
     FromProvider,
+    /// Message being delivered to the user surface.
     ToUser,
 }
 
@@ -26,6 +32,7 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Construct a plain-text `"user"` role message.
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: "user".into(),
@@ -34,6 +41,7 @@ impl ChatMessage {
         }
     }
 
+    /// Construct a plain-text `"assistant"` role message.
     pub fn assistant(content: impl Into<String>) -> Self {
         Self {
             role: "assistant".into(),
@@ -42,6 +50,7 @@ impl ChatMessage {
         }
     }
 
+    /// Construct a plain-text `"system"` role message.
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: "system".into(),
@@ -50,6 +59,7 @@ impl ChatMessage {
         }
     }
 
+    /// Return the string content if `content` is a JSON string, otherwise `None`.
     pub fn text(&self) -> Option<&str> {
         self.content.as_str()
     }
@@ -120,6 +130,11 @@ pub struct ChatHeadersPatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Input of a chat system transform hook.
+///
+/// In ACP sessions, this hook transforms the appended system instructions sent
+/// to external agents that advertise system-prompt support (such as
+/// Antigravity via `_meta.antigravity.systemPrompt.append` and ACP v2 agents
+/// with `systemPrompt` capability).
 pub struct ChatSystemTransformInput {
     pub session_id: i64,
     pub current_system: String,

@@ -24,6 +24,7 @@ pub enum RuntimeOAuthCallbackError {
     Io(#[from] std::io::Error),
 }
 
+/// Parses an OAuth redirect callback URL and validates its `code`, `error`, and optional `expected_state`.
 pub fn parse_oauth_callback_url(
     url: &str,
     expected_state: Option<&str>,
@@ -85,6 +86,7 @@ pub fn parse_oauth_callback_url(
     })
 }
 
+/// Synchronously listens on a local loopback redirect URL until an OAuth callback arrives or times out.
 pub fn wait_for_oauth_callback(
     port: u16,
     expected_state: &str,

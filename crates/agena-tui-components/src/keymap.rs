@@ -17,6 +17,7 @@ pub enum NavigationAction {
     End,
 }
 
+/// Maps an unmodified navigation `KeyEvent` to a `NavigationAction`, if applicable.
 pub fn navigation_action(key: KeyEvent) -> Option<NavigationAction> {
     if !key.modifiers.is_empty() {
         return None;
@@ -65,6 +66,7 @@ pub enum InputDialogAction {
     Submit,
 }
 
+/// Maps a `KeyEvent` to a submit/cancel/newline `InputDialogAction`.
 pub fn input_dialog_action(key: KeyEvent, multiline: bool) -> Option<InputDialogAction> {
     if matches!(key.code, KeyCode::Esc) && key.modifiers.is_empty() {
         return Some(InputDialogAction::Close);

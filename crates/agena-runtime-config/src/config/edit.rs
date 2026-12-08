@@ -22,14 +22,17 @@ struct LayeredValidation {
     edited_layer: ConfigSettingsLayer,
 }
 
+/// Parses a dotted or bracketed settings path into individual key segments.
 pub fn parse_settings_path(path: &str) -> Result<Vec<String>, ConfigError> {
     agena_domain::parse_json_path(path).map_err(|error| ConfigError::validation_error(&error))
 }
 
+/// Reads the JSON value at `path` (or the root document when `path` is `None`).
 pub fn get_json_path(value: &JsonValue, path: Option<&str>) -> Result<JsonValue, ConfigError> {
     agena_domain::get_json_path(value, path).map_err(|error| ConfigError::validation_error(&error))
 }
 
+/// Lists immediate or recursive child entries under `path` within a JSON document.
 pub fn list_json_path(
     value: &JsonValue,
     path: Option<&str>,
@@ -39,10 +42,12 @@ pub fn list_json_path(
         .map_err(crate::config_error::settings_error_to_config_error)
 }
 
+/// Formats a sequence of path segments back into canonical settings-path notation.
 pub fn format_settings_path(segments: &[String]) -> String {
     agena_domain::format_json_path(segments)
 }
 
+/// Reads a single setting (and override metadata) from a configuration file on disk.
 pub fn read_file_setting(
     config_path: impl Into<PathBuf>,
     input: ConfigSettingsGetInput,
@@ -80,6 +85,7 @@ pub fn read_file_setting(
     })
 }
 
+/// Lists settings entries under an optional path in a configuration file on disk.
 pub fn list_file_settings(
     config_path: impl Into<PathBuf>,
     input: ConfigSettingsListInput,
@@ -99,6 +105,7 @@ pub fn list_file_settings(
     })
 }
 
+/// Sets a single configuration path in the selected layer using the process environment for validation.
 pub fn set_layered_file_setting(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -114,6 +121,7 @@ pub fn set_layered_file_setting(
     )
 }
 
+/// Sets a single configuration path in the selected layer, validating the merged result with `env`.
 pub fn set_layered_file_setting_with_env(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -176,6 +184,7 @@ fn set_file_setting_impl(
     })
 }
 
+/// Deletes a single configuration path from the selected layer using the process environment for validation.
 pub fn delete_layered_file_setting(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -191,6 +200,7 @@ pub fn delete_layered_file_setting(
     )
 }
 
+/// Deletes a single configuration path from the selected layer, validating the merged result with `env`.
 pub fn delete_layered_file_setting_with_env(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -251,6 +261,7 @@ fn delete_file_setting_impl(
     })
 }
 
+/// Applies a JSON merge patch to the selected configuration layer using the process environment for validation.
 pub fn patch_layered_file_settings(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -266,6 +277,7 @@ pub fn patch_layered_file_settings(
     )
 }
 
+/// Applies a JSON merge patch to the selected configuration layer, validating the merged result with `env`.
 pub fn patch_layered_file_settings_with_env(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -333,6 +345,7 @@ fn patch_file_settings_impl(
     })
 }
 
+/// Validates the on-disk configuration file for `layer` against the merged global/workspace schema.
 pub fn validate_layered_file_settings(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,
@@ -341,6 +354,7 @@ pub fn validate_layered_file_settings(
     validate_layered_file_settings_with_env(global_path, workspace_path, layer, &ProcessEnvironment)
 }
 
+/// Validates the on-disk configuration file for `layer` against the merged schema using `env`.
 pub fn validate_layered_file_settings_with_env(
     global_path: impl Into<PathBuf>,
     workspace_path: impl Into<PathBuf>,

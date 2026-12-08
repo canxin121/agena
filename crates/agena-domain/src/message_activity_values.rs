@@ -21,14 +21,17 @@ pub struct ReasoningPart {
 }
 
 impl ReasoningPart {
+    /// Concatenates all summary segments into a single string.
     pub fn summary_text(&self) -> String {
         self.summary.concat()
     }
 
+    /// Concatenates all raw reasoning segments into a single string.
     pub fn raw_text(&self) -> String {
         self.raw_content.concat()
     }
 
+    /// Returns `summary_text` when non-blank, falling back to `raw_text`.
     pub fn preferred_text(&self) -> String {
         let summary = self.summary_text();
         if summary.trim().is_empty() {

@@ -6,6 +6,7 @@ use agena_domain::{ActivityId, ContentKind};
 use super::*;
 use crate::backend::kernel::{ActivityScope, OutputScope};
 
+/// Classification of a detached background activity launched by a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundActivityKind {
@@ -15,6 +16,7 @@ pub enum BackgroundActivityKind {
     Monitor,
 }
 
+/// Launch metadata recorded before starting a background activity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundActivityStart {
     pub kind: BackgroundActivityKind,
@@ -33,6 +35,7 @@ pub enum BackgroundActivityOutcome {
 }
 
 impl BackgroundActivityOutcome {
+    /// Maps this activity outcome to the corresponding content-stream `CaptureEnd`.
     pub fn capture_end(&self) -> CaptureEnd {
         match self {
             Self::Interrupted { diagnostic } => CaptureEnd::Interrupted {
@@ -43,6 +46,7 @@ impl BackgroundActivityOutcome {
     }
 }
 
+/// Projected state and lifecycle timestamps of a background activity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackgroundActivityView {
     pub id: ActivityId,
@@ -57,12 +61,14 @@ pub struct BackgroundActivityView {
     pub finished_at_ms: Option<i64>,
 }
 
+/// Keyset cursor for paginating active background activities in a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveActivityCursor {
     pub session: SessionId,
     pub after: ActivityId,
 }
 
+/// Bounded page of active background activities owned by a session.
 #[derive(Debug, Clone, Serialize)]
 pub struct ActiveActivityPage {
     pub activities: Vec<BackgroundActivityView>,
@@ -115,12 +121,15 @@ impl ToolHandle {
 }
 
 impl ActivityHandle {
+    /// Returns the `ActivityId` bound to this handle.
     pub fn id(&self) -> ActivityId {
         self.scope.id
     }
+    /// Returns the owning `SessionId`.
     pub fn session_id(&self) -> SessionId {
         self.scope.session
     }
+    /// Commits the terminal outcome of this background activity and seals its outputs.
     pub async fn end(
         &self,
         request: RequestId,

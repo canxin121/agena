@@ -13,22 +13,26 @@ use std::net::IpAddr;
 // validator; they must not acquire a smaller application-only rule limit.
 const MAX_INTERSECTION_RULES: usize = 65_536;
 
+/// Compiled native MXC network permission policy for preflight and sandbox checks.
 #[derive(Debug, Clone)]
 pub struct NetworkPermissionPolicy {
     pub(crate) config: NetworkPermissionConfig,
 }
 
 impl NetworkPermissionPolicy {
+    /// Create an offline-by-default network policy with the specified egress `default` action.
     pub fn new(default: NetworkAction) -> Self {
         let mut config = NetworkPermissionConfig::offline();
         config.egress.as_mut().expect("resolved egress").default = Some(default);
         Self { config }
     }
 
+    /// Create a network policy whose default egress action is `Allow`.
     pub fn allow_all() -> Self {
         Self::new(NetworkAction::Allow)
     }
 
+    /// Simplify and compile a [`NetworkPermissionConfig`] for sandbox evaluation.
     pub fn from_config(config: &NetworkPermissionConfig) -> Result<Self, PermissionConfigError> {
         let config = config.simplified_for_sandbox().map_err(|reason| {
             PermissionConfigError::InvalidNetworkRule {
@@ -112,6 +116,7 @@ impl NetworkPermissionPolicy {
         }
     }
 
+    /// Evaluate whether connecting to a concrete IP address, protocol, and optional port is allowed.
     pub fn check_endpoint(
         &self,
         address: IpAddr,

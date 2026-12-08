@@ -11,6 +11,7 @@ use super::ToolExecutor;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+/// Origin metadata identifying the LSP server and workspace root that produced a result.
 pub struct LspSource {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub server: String,
@@ -23,6 +24,7 @@ pub struct LspSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Resolved target file location returned by an LSP navigation query.
 pub struct LspTarget {
     pub uri: String,
     pub path: String,
@@ -88,6 +90,7 @@ impl LspTarget {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+/// Aggregated locations result returned by definition, reference, or implementation queries.
 pub struct LspLocationsResult {
     pub locations: Vec<String>,
     pub targets: Vec<LspTarget>,
@@ -99,6 +102,7 @@ pub struct LspLocationsResult {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+/// Hover documentation result returned by an LSP `textDocument/hover` query.
 pub struct LspHoverResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contents: Option<String>,
@@ -110,6 +114,7 @@ pub struct LspHoverResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Single language-server diagnostic entry with source range, severity, and message.
 pub struct LspDiagnostic {
     pub range: Range,
     pub severity: String,
@@ -122,6 +127,7 @@ pub struct LspDiagnostic {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+/// Diagnostic collection returned for a file by an LSP diagnostics query.
 pub struct LspDiagnosticResult {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
@@ -199,6 +205,7 @@ impl From<Diagnostic> for LspDiagnostic {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Document or workspace symbol entry returned by an LSP symbol query.
 pub struct LspSymbol {
     pub name: String,
     pub kind: SymbolKind,

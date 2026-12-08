@@ -8,22 +8,82 @@
 //! ## What lives here
 //!
 //! - **Models & execution** — [`Model`], [`ModelRef`], [`ModelCapabilities`],
-//!   execution status/lifecycle/selection, and finish reasons.
+//!   thinking/reasoning settings, execution status/lifecycle/selection,
+//!   provider retries, and finish reasons.
 //! - **Permissions** — [`PermissionConfig`], [`PermissionRequest`],
-//!   [`PermissionReplyKind`], path/network access rules, and resolution
-//!   outcomes.
+//!   [`PermissionReplyKind`], access-control profiles, path/network/tool
+//!   rules, and resolution outcomes.
 //! - **Sessions & messages** — session lifecycle, message activities and
-//!   parts, and pending interactive requests.
+//!   parts, attachments, content resources, auto/prompt compaction, working
+//!   directories, and pending interactive requests.
+//! - **External agents (ACP)** — [`ExternalAgent`], [`AcpConfig`],
+//!   [`ExternalAgentConfig`], auth flows, options, session/workspace
+//!   lifecycle, and live detail projections.
 //! - **Providers & catalog** — provider ids, model metadata, and catalog
-//!   values.
+//!   values, plus usage and cost statistics.
 //! - **Utilities** — [`ActivityId`], [`ToolInvocation`], [`get_json_path`] JSON
 //!   path evaluation, and shared [`text`] budgets and [`completeness`] metadata.
 //!
+//! ## Public submodules
+//!
+//! - [`activity_view`] — rendered activity view blocks and delta projections.
+//! - [`agent_teams`] — multi-agent team definitions and assignment metadata.
+//! - [`completeness`] — truncation and completeness envelopes.
+//! - [`mcp_app_tools`], [`mcp_connections`], [`mcp_elicitation`],
+//!   [`mcp_sampling`] — Model Context Protocol domain models.
+//! - [`session_checkpoints`] — checkpoint summary and diff payloads.
+//! - [`session_kernel`] — strongly typed kernel IDs, version counters, and
+//!   execution state transitions.
+//! - [`text`] — shared UTF-8 text truncation and byte-budget helpers.
+//!
 //! Domain values serialize with `serde`. The shared helpers operate on plain
 //! data without I/O.
+//!
+//! ## Architecture Position
+//!
+//! See the workspace overview in [agena_docs](../agena_docs/index.html).
+//!
+//! - **Upstream callers**: Consumed across virtually every layer of Agena —
+//!   contract crates ([agena_storage](../agena_storage/index.html),
+//!   [agena_provider](../agena_provider/index.html),
+//!   [agena_permission](../agena_permission/index.html),
+//!   [agena_tool](../agena_tool/index.html),
+//!   [agena_api](../agena_api/index.html)), runtime crates
+//!   ([agena_runtime_session](../agena_runtime_session/index.html),
+//!   [agena_runtime_provider](../agena_runtime_provider/index.html),
+//!   [agena_runtime_config](../agena_runtime_config/index.html),
+//!   [agena_runtime](../agena_runtime/index.html)), and application/UI crates
+//!   ([agena_application](../agena_application/index.html),
+//!   [agena_cli](../agena_cli/index.html),
+//!   [agena_tui](../agena_tui/index.html)).
+//! - **Downstream dependencies**: Depends only on
+//!   [agena_failure](../agena_failure/index.html) within the workspace, keeping
+//!   domain types free of database, runtime, transport, and provider SDK
+//!   coupling.
+//!
+//! ## Quick Example
+//!
+//! ```rust,no_run
+//! use std::str::FromStr;
+//! use agena_domain::{AGENA_USER_AGENT, ModelRef};
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let model = ModelRef::from_str("openai/gpt-5")?;
+//!     assert_eq!(model.provider_id.as_ref(), "openai");
+//!     assert_eq!(model.model_id.as_ref(), "gpt-5");
+//!
+//!     let routed = ModelRef::try_new_with_adapter("anthropic", "bedrock", "claude-sonnet-4")?;
+//!     assert!(routed.adapter_id.is_some());
+//!     let _user_agent = AGENA_USER_AGENT;
+//!     Ok(())
+//! }
+//! ```
 
+/// Canonical client product name reported in HTTP headers and protocol handshakes.
 pub const AGENA_CLIENT_NAME: &str = "agena";
+/// Compile-time crate version matching the workspace release version.
 pub const AGENA_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Default HTTP `User-Agent` header value (`agena/<version>`).
 pub const AGENA_USER_AGENT: &str = concat!("agena/", env!("CARGO_PKG_VERSION"));
 
 mod access;

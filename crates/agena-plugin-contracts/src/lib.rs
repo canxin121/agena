@@ -1,8 +1,38 @@
+//! # agena-plugin-contracts
+//!
 //! Dependency-safe wire contracts shared by plugin SDKs, hosts, and surfaces.
 //!
-//! This crate deliberately does not depend on the SDK, host, runtime, or any
-//! renderer.  Settings are represented by a small closed AST rather than by
-//! JSON Schema so every host can render and validate the same contract.
+//! This crate deliberately avoids depending on `agena-plugin-sdk`, the host
+//! runtime, or any UI renderer so every boundary validates and serializes the
+//! exact same contract types.
+//!
+//! ## Architectural responsibilities
+//!
+//! - **Plugin identity**: canonical `namespace.plugin` grammar via
+//!   [`normalize_plugin_identity`], [`normalize_plugin_identity_parts`],
+//!   [`validate_plugin_identity`], and [`PluginIdentityError`].
+//! - **Settings & form AST**: a bounded, closed AST ([`SettingsContract`],
+//!   [`SettingsNode`], [`SettingsNodeKind`], [`SettingsConstraints`]) used
+//!   instead of arbitrary JSON Schema so Web, TUI, and server hosts render,
+//!   default-materialize, shorthand-parse, and validate identically.
+//! - **Cross-plugin services**: typed provider export and consumer import
+//!   declarations ([`PluginServiceDeclarations`], [`PluginServiceExport`],
+//!   [`PluginServiceMethod`], [`PluginServiceImport`]) and host-routed
+//!   invocation envelopes ([`PluginServiceInvokeInput`],
+//!   [`PluginServiceInvokeOutput`]).
+//! - **Commands**: server-owned command definitions ([`CommandDefinition`],
+//!   [`CommandDocs`], [`CommandTarget`]) and execution envelopes
+//!   ([`CommandInvokeInput`], [`CommandResult`], [`CommandStatus`],
+//!   [`CommandDiagnostic`], [`CommandHostEffect`]).
+//! - **Presentation normalization**: bounded single-line display width helpers
+//!   ([`normalize_tool_title`], [`normalize_tool_summary`]).
+//!
+//! ## Contract limits
+//!
+//! All recursive AST and list structures enforce explicit hard bounds (such as
+//! [`MAX_SETTINGS_DEPTH`], [`MAX_SETTINGS_NODES`], [`MAX_COMMAND_ALIASES`],
+//! and [`MAX_PLUGIN_SERVICES`]) checked by `validate()` before crossing a
+//! plugin boundary.
 
 use std::fmt;
 
@@ -11,23 +41,41 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Current wire schema version for [`SettingsContract`].
 pub const SETTINGS_CONTRACT_VERSION: u32 = 1;
+/// Maximum nesting depth permitted in a [`SettingsContract`] tree.
 pub const MAX_SETTINGS_DEPTH: usize = 16;
+/// Maximum total number of [`SettingsNode`] entries in a [`SettingsContract`].
 pub const MAX_SETTINGS_NODES: usize = 256;
+/// Maximum number of fields inside one object or tagged-variant node.
 pub const MAX_SETTINGS_CHILDREN: usize = 128;
+/// Maximum number of selectable options in a choice or multi-choice node.
 pub const MAX_SETTINGS_OPTIONS: usize = 128;
+/// Maximum number of variants in a tagged-variant node.
 pub const MAX_SETTINGS_VARIANTS: usize = 64;
+/// Maximum character length for stable settings, option, variant, and service identifiers.
 pub const MAX_SETTINGS_ID_CHARS: usize = 128;
+/// Maximum character length for settings titles, descriptions, and regex patterns.
 pub const MAX_SETTINGS_TEXT_CHARS: usize = 8_192;
+/// Maximum serialized UTF-8 byte length for a node's default JSON value.
 pub const MAX_SETTINGS_DEFAULT_BYTES: usize = 1_048_576;
+/// Maximum byte budget allowed for a [`SettingsNodeKind::Json`] escape hatch.
 pub const MAX_JSON_ESCAPE_BYTES: u32 = 1_048_576;
+/// Maximum nesting depth allowed for a [`SettingsNodeKind::Json`] escape hatch.
 pub const MAX_JSON_ESCAPE_DEPTH: u8 = 12;
+/// Maximum character length for command identifiers.
 pub const MAX_COMMAND_ID_CHARS: usize = 128;
+/// Maximum character length for command titles, groups, docs, and result text.
 pub const MAX_COMMAND_TEXT_CHARS: usize = 8_192;
+/// Maximum number of aliases a single [`CommandDefinition`] may declare.
 pub const MAX_COMMAND_ALIASES: usize = 16;
+/// Maximum number of example invocations in [`CommandDocs`].
 pub const MAX_COMMAND_EXAMPLES: usize = 16;
+/// Maximum number of diagnostics returned in a [`CommandResult`].
 pub const MAX_COMMAND_DIAGNOSTICS: usize = 32;
+/// Maximum number of host effects requested by a [`CommandResult`].
 pub const MAX_COMMAND_EFFECTS: usize = 8;
+/// Maximum number of service exports, imports, or methods per export.
 pub const MAX_PLUGIN_SERVICES: usize = 128;
 
 /// Tool presentation titles are compact scan labels, not result dumps.
@@ -77,10 +125,15 @@ fn normalize_tool_presentation_line(value: impl AsRef<str>, max_width: usize) ->
 /// this contract so independent tooling never grows a second slug grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginIdentityError {
+    /// The input string did not contain a `.` separating namespace and plugin name.
     MissingSeparator(String),
+    /// Either the namespace or plugin name segment failed validation.
     InvalidComponent {
+        /// Human-readable component name (e.g. `"plugin namespace"` or `"plugin name"`).
         label: &'static str,
+        /// Offending raw segment value.
         value: String,
+        /// Validation failure explanation.
         reason: String,
     },
 }
@@ -102,6 +155,8 @@ impl fmt::Display for PluginIdentityError {
 
 impl std::error::Error for PluginIdentityError {}
 
+/// Trim and validate separate `namespace` and `name` segments of a plugin identity,
+/// rejecting empty values or embedded `.` characters.
 pub fn normalize_plugin_identity_parts(
     namespace: &str,
     name: &str,
@@ -131,6 +186,8 @@ pub fn normalize_plugin_identity_parts(
     ))
 }
 
+/// Parse, trim, and validate a combined `namespace.plugin` identity string into
+/// its `(namespace, name)` tuple.
 pub fn normalize_plugin_identity(value: &str) -> Result<(String, String), PluginIdentityError> {
     let trimmed = value.trim();
     let Some((namespace, name)) = trimmed.split_once('.') else {
@@ -146,6 +203,7 @@ pub fn normalize_plugin_identity(value: &str) -> Result<(String, String), Plugin
     normalize_plugin_identity_parts(namespace, name)
 }
 
+/// Validate that `value` conforms to Agena's `namespace.plugin` identity syntax.
 pub fn validate_plugin_identity(value: &str) -> Result<(), PluginIdentityError> {
     normalize_plugin_identity(value).map(|_| ())
 }
@@ -155,7 +213,9 @@ pub fn validate_plugin_identity(value: &str) -> Result<(), PluginIdentityError> 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsContract {
+    /// Wire contract version; must equal [`SETTINGS_CONTRACT_VERSION`].
     pub version: u32,
+    /// Root node of the bounded settings AST.
     pub root: SettingsNode,
 }
 
@@ -228,6 +288,7 @@ impl SettingsContract {
         visit(&mut self.root, &mut translate);
     }
 
+    /// Wrap `root` in a contract tagged with [`SETTINGS_CONTRACT_VERSION`].
     pub fn new(root: SettingsNode) -> Self {
         Self {
             version: SETTINGS_CONTRACT_VERSION,
@@ -393,13 +454,18 @@ pub struct SettingsNode {
     /// Stable JSON-pointer-like path from the settings root. The root path is
     /// the empty string; object fields append `/<field-id>`.
     pub path: String,
+    /// Human-facing display title rendered as the field label.
     pub title: String,
+    /// Optional explanatory help copy rendered alongside the field.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Whether omitting this field (or passing `null`) is rejected during validation.
     #[serde(default)]
     pub required: bool,
+    /// Optional explicit default value used when materializing initial config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
+    /// Kind-appropriate value bounds and format constraints.
     #[serde(default)]
     pub constraints: SettingsConstraints,
     /// The field may contain credentials or other values that must not be
@@ -411,6 +477,7 @@ pub struct SettingsNode {
     /// non-secret value such as private initialization data.
     #[serde(default)]
     pub secret: bool,
+    /// Closed node kind and kind-specific structural payload.
     #[serde(flatten)]
     pub kind: SettingsNodeKind,
 }
@@ -518,6 +585,7 @@ impl<'de> Deserialize<'de> for SettingsNode {
 }
 
 impl SettingsNode {
+    /// Create an empty required root object node with an empty object default.
     pub fn root_object(title: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             id: "root".to_string(),
@@ -695,71 +763,110 @@ impl SettingsNode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsNodeKind {
+    /// Boolean toggle (`true` / `false`).
     Boolean,
+    /// Plain UTF-8 text string.
     Text,
+    /// Reference identifier pointing to a host-managed secret.
     SecretReference,
+    /// Signed 64-bit integer value.
     Integer,
+    /// Finite floating-point numeric value.
     Number,
+    /// Single-select choice from a closed list of [`SettingsOption`] values.
     Choice {
+        /// Allowed selectable options (1..=[`MAX_SETTINGS_OPTIONS`]).
         options: Vec<SettingsOption>,
     },
+    /// Multi-select array of values drawn from a closed [`SettingsOption`] list.
     MultiChoice {
+        /// Allowed selectable options (1..=[`MAX_SETTINGS_OPTIONS`]).
         options: Vec<SettingsOption>,
     },
+    /// Filesystem path string with an optional file/directory hint.
     Path {
+        /// Expected filesystem entry kind for UI pickers and hints.
         #[serde(default)]
         path_kind: PathInputKind,
     },
+    /// URL string value.
     Url,
+    /// Duration string value.
     Duration,
+    /// Closed record with a fixed list of named child fields.
     Object {
+        /// Declared child fields (0..=[`MAX_SETTINGS_CHILDREN`]).
         fields: Vec<SettingsNode>,
     },
+    /// Homogeneous array of items matching `item`.
     List {
+        /// Schema node applied to each element of the array.
         item: Box<SettingsNode>,
     },
+    /// Arbitrary string-keyed map whose values all match `value`.
     Record {
+        /// Schema node applied to each entry's value.
         value: Box<SettingsNode>,
     },
+    /// Internally tagged union discriminated by `discriminator`.
     TaggedVariant {
+        /// Property name carrying the variant tag in serialized objects.
         discriminator: String,
+        /// Allowed union variants (1..=[`MAX_SETTINGS_VARIANTS`]).
         variants: Vec<SettingsVariant>,
     },
     /// Explicit escape hatch for bounded JSON data. The field must be marked
     /// by the plugin author in the internal schema and carries hard limits.
     Json {
+        /// Maximum UTF-8 serialized byte size allowed for the JSON value.
         max_bytes: u32,
+        /// Maximum container nesting depth allowed for the JSON value.
         max_depth: u8,
     },
 }
 
+/// Filesystem entry kind hint for [`SettingsNodeKind::Path`] fields.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PathInputKind {
+    /// Either a file or a directory path is accepted.
     #[default]
     Any,
+    /// Expects a regular file path.
     File,
+    /// Expects a directory path.
     Directory,
 }
 
+/// One selectable option inside [`SettingsNodeKind::Choice`] or [`SettingsNodeKind::MultiChoice`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsOption {
+    /// Stable machine identifier unique within the choice list.
     pub id: String,
+    /// Human-readable option label.
     pub title: String,
+    /// Optional explanatory copy for the option.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Serialized JSON value persisted when this option is selected.
     pub value: Value,
 }
 
+/// One branch of a [`SettingsNodeKind::TaggedVariant`] union.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsVariant {
+    /// Stable machine identifier unique within the variant list.
     pub id: String,
+    /// Human-readable variant label.
     pub title: String,
+    /// Optional explanatory copy for the variant.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Exact JSON value matched against the parent's `discriminator` property.
     pub tag: Value,
+    /// Child fields belonging to this variant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SettingsNode>,
 }
@@ -770,28 +877,38 @@ pub struct SettingsVariant {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsConstraints {
+    /// Inclusive lower bound for numeric nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
+    /// Inclusive upper bound for numeric nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum: Option<f64>,
+    /// Strict lower bound (`value > exclusive_minimum`) for numeric nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_minimum: Option<f64>,
+    /// Strict upper bound (`value < exclusive_maximum`) for numeric nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_maximum: Option<f64>,
+    /// Required step divisor for numeric nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiple_of: Option<f64>,
+    /// Minimum Unicode scalar count for string-like nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_length: Option<u32>,
+    /// Maximum Unicode scalar count for string-like nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_length: Option<u32>,
     /// Anchored or unanchored Rust-regex expression applied to text-like
     /// values. The contract validates it once when the manifest is loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// Minimum element count for [`SettingsNodeKind::List`] nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_items: Option<u32>,
+    /// Maximum element count for [`SettingsNodeKind::List`] nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_items: Option<u32>,
+    /// Maximum key count for [`SettingsNodeKind::Object`] or [`SettingsNodeKind::Record`] nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_entries: Option<u32>,
 }
@@ -969,17 +1086,21 @@ impl SettingsConstraints {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginServiceDeclarations {
+    /// Typed services provided by this plugin for host-routed consumers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exports: Vec<PluginServiceExport>,
+    /// Typed services this plugin depends on from other plugins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<PluginServiceImport>,
 }
 
 impl PluginServiceDeclarations {
+    /// Returns `true` when the plugin neither exports nor imports any services.
     pub fn is_empty(&self) -> bool {
         self.exports.is_empty() && self.imports.is_empty()
     }
 
+    /// Validate all export/import entries, uniqueness, and method contracts.
     pub fn validate(&self) -> Result<(), ServiceDefinitionError> {
         if self.exports.len() > MAX_PLUGIN_SERVICES || self.imports.len() > MAX_PLUGIN_SERVICES {
             return Err(ServiceDefinitionError::new(format!(
@@ -1010,10 +1131,13 @@ impl PluginServiceDeclarations {
     }
 }
 
+/// Declaration of one versioned service interface exported by a plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServiceExport {
+    /// Stable service identifier (e.g. `"provider.auth"`).
     pub id: String,
+    /// Positive integer API version for this service contract.
     pub api_version: u32,
     /// Closed method catalog. Cross-plugin service calls are never an ambient
     /// stringly-typed RPC surface: the host validates method input and output
@@ -1022,6 +1146,7 @@ pub struct PluginServiceExport {
 }
 
 impl PluginServiceExport {
+    /// Create a new service export with an empty method list.
     pub fn new(id: impl Into<String>, api_version: u32) -> Self {
         Self {
             id: id.into(),
@@ -1030,6 +1155,7 @@ impl PluginServiceExport {
         }
     }
 
+    /// Append a method contract to this service export.
     pub fn with_method(mut self, method: PluginServiceMethod) -> Self {
         self.methods.push(method);
         self
@@ -1070,15 +1196,20 @@ impl PluginServiceExport {
     }
 }
 
+/// One method within a [`PluginServiceExport`], paired with its input and output contracts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServiceMethod {
+    /// Stable method identifier unique within the service export.
     pub id: String,
+    /// Contract enforced on incoming request payloads before reaching the provider.
     pub input: SettingsContract,
+    /// Contract enforced on provider return payloads before reaching the consumer.
     pub output: SettingsContract,
 }
 
 impl PluginServiceMethod {
+    /// Create a service method with explicit input and output [`SettingsContract`]s.
     pub fn new(id: impl Into<String>, input: SettingsContract, output: SettingsContract) -> Self {
         Self {
             id: id.into(),
@@ -1087,6 +1218,7 @@ impl PluginServiceMethod {
         }
     }
 
+    /// Create a service method whose input and output both use a bounded JSON escape hatch.
     pub fn bounded_json(id: impl Into<String>, max_bytes: u32, max_depth: u8) -> Self {
         let id = id.into();
         Self::new(
@@ -1115,11 +1247,15 @@ impl PluginServiceMethod {
     }
 }
 
+/// Declaration of a versioned service dependency imported by a consumer plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServiceImport {
+    /// Stable service identifier requested from the host.
     pub id: String,
+    /// Required positive integer API version.
     pub api_version: u32,
+    /// When `true`, the consumer may still initialize if no provider is bound.
     #[serde(default)]
     pub optional: bool,
     /// Optional configured plugin id used to disambiguate multiple providers.
@@ -1128,6 +1264,7 @@ pub struct PluginServiceImport {
 }
 
 impl PluginServiceImport {
+    /// Declare a required dependency on `id` at `api_version`.
     pub fn required(id: impl Into<String>, api_version: u32) -> Self {
         Self {
             id: id.into(),
@@ -1137,6 +1274,7 @@ impl PluginServiceImport {
         }
     }
 
+    /// Declare an optional dependency on `id` at `api_version`.
     pub fn optional(id: impl Into<String>, api_version: u32) -> Self {
         Self {
             id: id.into(),
@@ -1146,6 +1284,7 @@ impl PluginServiceImport {
         }
     }
 
+    /// Pin this import to a specific provider plugin identifier.
     pub fn from_provider(mut self, provider: impl Into<String>) -> Self {
         self.provider = Some(provider.into());
         self
@@ -1173,14 +1312,19 @@ impl PluginServiceImport {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServiceInvokeInput {
+    /// Target service identifier.
     pub service: String,
+    /// Target positive integer API version.
     pub api_version: u32,
+    /// Method identifier within the target service.
     pub method: String,
+    /// JSON payload validated against the method's input contract.
     #[serde(default)]
     pub input: Value,
 }
 
 impl PluginServiceInvokeInput {
+    /// Validate service identifier, method identifier, and positive API version.
     pub fn validate(&self) -> Result<(), ServiceDefinitionError> {
         validate_identifier(&self.service, "service id")
             .map_err(ServiceDefinitionError::from_contract)?;
@@ -1195,10 +1339,13 @@ impl PluginServiceInvokeInput {
     }
 }
 
+/// Host-routed response returned to a consumer after a provider handles a service call.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginServiceInvokeOutput {
+    /// Canonical plugin identifier of the resolved provider that handled the call.
     pub provider: String,
+    /// JSON payload validated against the method's output contract.
     pub output: Value,
 }
 
@@ -1229,12 +1376,16 @@ pub enum CommandTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandDocs {
+    /// Short one-line summary literal for palette listings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Optional message-catalog localization key for the summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_key: Option<String>,
+    /// Detailed help text literal displayed when inspecting the command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
+    /// Optional message-catalog localization key for the help text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help_key: Option<String>,
     /// Argument usage line. When absent the macro derives it from the input
@@ -1252,14 +1403,19 @@ pub struct CommandDocs {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandDefinition {
+    /// Stable command identifier unique within the owning plugin.
     pub id: String,
+    /// Human-readable command title shown in the palette.
     pub title: String,
+    /// Logical grouping label (e.g. `"Built-in"` or plugin group name).
     pub group: String,
+    /// Optional secondary category label for palette filtering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     /// The `/<name>` spelling a composer recognizes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash: Option<String>,
+    /// Additional bare single-word spellings that invoke this command.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     /// Which conversation kinds this command is offered to.
@@ -1274,9 +1430,12 @@ pub struct CommandDefinition {
         skip_serializing_if = "agena_domain::ApplicableSessions::is_all"
     )]
     pub applies_to: agena_domain::ApplicableSessions,
+    /// Human-facing summary, help, usage, and example strings.
     #[serde(default)]
     pub docs: CommandDocs,
+    /// Input contract used to parse shorthand and validate structured arguments.
     pub input: SettingsContract,
+    /// Execution target (client-local action, plugin method, or plugin tool).
     pub target: CommandTarget,
 }
 
@@ -1420,41 +1579,60 @@ impl CommandDefinition {
     }
 }
 
+/// Payload delivered to a plugin when invoking a declared command.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandInvokeInput {
+    /// Stable identifier of the command being invoked.
     pub command_id: String,
+    /// Validated JSON arguments parsed against the command's input contract.
     #[serde(default)]
     pub input: Value,
+    /// Active session identifier, if invoked within a conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<i64>,
+    /// Associated tool or command call identifier, if tracked by the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<i64>,
+    /// Workspace root path for the active session, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
+    /// Slash spelling used to trigger the command, if invoked via slash syntax.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slash: Option<String>,
+    /// Raw unparsed argument text typed by the user.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub raw: String,
 }
 
+/// Terminal outcome status of a command execution.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandStatus {
+    /// The command completed normally.
     Succeeded,
+    /// The command encountered an error during execution.
     Failed,
+    /// Execution was cancelled before completion.
     Cancelled,
+    /// The command cannot run in the current context or state.
     Unavailable,
+    /// Additional user or host permission is required to proceed.
     PermissionRequired,
 }
 
+/// Structured diagnostic item attached to a [`CommandResult`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandDiagnostic {
+    /// Machine-readable diagnostic code.
     pub code: String,
+    /// Human-readable diagnostic message.
     pub message: String,
+    /// Optional settings-style path pinpointing the offending input field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// When `true`, renderers and logs must treat this diagnostic as sensitive.
     #[serde(default)]
     pub sensitive: bool,
 }
@@ -1464,33 +1642,45 @@ pub struct CommandDiagnostic {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommandHostEffect {
+    /// Ask the host UI to navigate to an application route.
     Navigate { path: String },
+    /// Ask the host UI to open an external URL.
     OpenUrl { url: String },
+    /// Insert text into the user's prompt composer without submitting it.
     InsertPrompt { prompt: String },
+    /// Request a UI refresh of the named plugin's surface contribution.
     RefreshPluginSurface { plugin_id: String },
 }
 
 /// Result of running a command.
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResult {
+    /// Terminal execution status.
     pub status: CommandStatus,
+    /// Optional short heading for the result card.
     pub title: String,
+    /// Concise one-line summary of what happened.
     pub summary: String,
+    /// Optional extended prose or formatted detail body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Optional structured JSON payload returned by the command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// Structured diagnostics (up to [`MAX_COMMAND_DIAGNOSTICS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<CommandDiagnostic>,
+    /// Hint indicating whether retrying the command may succeed.
     #[serde(default)]
     pub retryable: bool,
+    /// Bounded host UI effects requested by the command (up to [`MAX_COMMAND_EFFECTS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<CommandHostEffect>,
 }
 
 impl CommandResult {
+    /// Construct a [`CommandStatus::Succeeded`] result with the given summary.
     pub fn succeeded(summary: impl Into<String>) -> Self {
         Self {
             status: CommandStatus::Succeeded,
@@ -1504,44 +1694,52 @@ impl CommandResult {
         }
     }
 
+    /// Construct a [`CommandStatus::Failed`] result with the given summary.
     pub fn failed(summary: impl Into<String>) -> Self {
         let mut result = Self::succeeded(summary);
         result.status = CommandStatus::Failed;
         result
     }
 
+    /// Construct a [`CommandStatus::Unavailable`] result with the given summary.
     pub fn unavailable(summary: impl Into<String>) -> Self {
         let mut result = Self::succeeded(summary);
         result.status = CommandStatus::Unavailable;
         result
     }
 
+    /// Construct a [`CommandStatus::PermissionRequired`] result with the given summary.
     pub fn permission_required(summary: impl Into<String>) -> Self {
         let mut result = Self::succeeded(summary);
         result.status = CommandStatus::PermissionRequired;
         result
     }
 
+    /// Set the display title for this command result.
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
         self
     }
 
+    /// Attach extended detail text to this command result.
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
     }
 
+    /// Attach a structured JSON payload to this command result.
     pub fn with_output(mut self, output: Value) -> Self {
         self.output = Some(output);
         self
     }
 
+    /// Append a [`CommandHostEffect`] to this command result.
     pub fn with_effect(mut self, effect: CommandHostEffect) -> Self {
         self.effects.push(effect);
         self
     }
 
+    /// Validate text lengths, diagnostic count/fields, and effect count against contract limits.
     pub fn validate(&self) -> Result<(), CommandResultError> {
         if self.title.chars().count() > MAX_COMMAND_TEXT_CHARS
             || self.summary.chars().count() > MAX_COMMAND_TEXT_CHARS
@@ -2100,9 +2298,12 @@ fn json_depth(value: &Value) -> usize {
     }
 }
 
+/// Validation error produced when a [`SettingsContract`] definition violates schema bounds or rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsContractError {
+    /// Optional node path where the contract violation occurred.
     pub path: Option<String>,
+    /// Human-readable description of the contract violation.
     pub message: String,
 }
 
@@ -2134,9 +2335,12 @@ impl fmt::Display for SettingsContractError {
 
 impl std::error::Error for SettingsContractError {}
 
+/// Validation or shorthand-parsing error for a JSON value checked against a [`SettingsContract`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsValueError {
+    /// Optional JSON-pointer-like path to the invalid value.
     pub path: Option<String>,
+    /// Human-readable description of the value violation.
     pub message: String,
 }
 
@@ -2162,18 +2366,24 @@ impl fmt::Display for SettingsValueError {
 
 impl std::error::Error for SettingsValueError {}
 
+/// Validation error produced by [`CommandResult::validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandResultError {
+    /// Human-readable description of the result contract violation.
     pub message: String,
 }
 
+/// Validation error produced by [`CommandDefinition::validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandDefinitionError {
+    /// Human-readable description of the command definition violation.
     pub message: String,
 }
 
+/// Validation error produced by service export, import, or invocation contract checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDefinitionError {
+    /// Human-readable description of the service contract violation.
     pub message: String,
 }
 

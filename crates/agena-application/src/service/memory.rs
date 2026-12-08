@@ -3,10 +3,12 @@ use std::collections::HashSet;
 use agena_storage::{MemoryRepository, MemoryRevision, MemoryWriteOptions, normalize_memory_name};
 
 impl ApplicationService {
+    /// Returns the filesystem directory storing durable memory entries.
     pub fn memory_directory(&self) -> std::path::PathBuf {
         self.memory_repository.directory()
     }
 
+    /// Resolves the path to the durable memory index file.
     pub fn memory_index_path(&self) -> ApplicationResult<std::path::PathBuf> {
         recover_operator_memory(self.memory_repository.as_ref())?;
         self.memory_repository
@@ -14,6 +16,7 @@ impl ApplicationService {
             .map_err(memory_api_error)
     }
 
+    /// Resolves and validates the filesystem path for a named memory entry.
     pub fn memory_entry_path(&self, name: &str) -> ApplicationResult<std::path::PathBuf> {
         let name = normalize_memory_name(name).map_err(memory_api_error)?;
         recover_operator_memory(self.memory_repository.as_ref())?;
@@ -23,12 +26,14 @@ impl ApplicationService {
             .map_err(memory_api_error)
     }
 
+    /// Lists all persisted durable memory records.
     pub fn list_memories(&self) -> ApplicationResult<Vec<MemoryResource>> {
         recover_operator_memory(self.memory_repository.as_ref())?;
         let entries = self.memory_repository.list().map_err(memory_api_error)?;
         Ok(entries.into_iter().map(memory_resource).collect())
     }
 
+    /// Reads a single durable memory record by `name`.
     pub fn get_memory(&self, name: &str) -> ApplicationResult<MemoryResource> {
         let name = normalize_memory_name(name).map_err(memory_api_error)?;
         recover_operator_memory(self.memory_repository.as_ref())?;
@@ -38,6 +43,7 @@ impl ApplicationService {
             .map_err(memory_api_error)
     }
 
+    /// Creates or updates a durable memory record with optimistic revision checking.
     pub fn save_memory(
         &self,
         name: &str,
@@ -46,6 +52,7 @@ impl ApplicationService {
         save_memory_record(self.memory_repository.as_ref(), name, request)
     }
 
+    /// Deletes a single durable memory record with optimistic revision checking.
     pub fn delete_memory(
         &self,
         name: &str,
@@ -54,6 +61,7 @@ impl ApplicationService {
         delete_memory_record(self.memory_repository.as_ref(), name, expected_sha256)
     }
 
+    /// Deletes multiple durable memory records and returns the removed names.
     pub fn delete_memories(&self, records: &[MemoryRevision]) -> ApplicationResult<Vec<String>> {
         delete_memory_records(self.memory_repository.as_ref(), records)
     }

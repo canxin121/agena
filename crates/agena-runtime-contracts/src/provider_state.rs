@@ -30,6 +30,7 @@ pub struct PartProviderState {
 }
 
 impl PartProviderState {
+    /// Return `true` when no provider-specific state fields are populated.
     pub fn is_empty(&self) -> bool {
         self.assistant_reasoning_field.is_none()
             && self.response_id.is_none()
@@ -71,13 +72,18 @@ impl From<agena_provider::CompletionInputProviderState> for PartProviderState {
 
 const PART_TEXT_REFERENCE: &str = "agena.part_content";
 
+/// Extracted reasoning text fields from a persisted `think` part, used to
+/// deduplicate and restore provider-state reasoning references.
 #[derive(Debug, Clone)]
 pub struct ReasoningTextSource {
+    /// Identifier of the source `think` part.
     pub part_id: i64,
+    /// Map of reasoning field names (`summary`, `raw`, `encrypted_content`) to text.
     pub fields: BTreeMap<String, String>,
 }
 
 impl ReasoningTextSource {
+    /// Extract non-empty reasoning fields from a `think` part's JSON content.
     pub fn from_content(part_id: i64, content: &serde_json::Value) -> Self {
         let mut fields = BTreeMap::new();
         for field in ["summary", "raw"] {
@@ -155,6 +161,8 @@ pub fn reference_reasoning_text(
     }
 }
 
+/// Resolve internal `agena.part_content` references back into inline strings
+/// before serializing provider protocol payloads.
 pub fn restore_reasoning_text(
     value: &serde_json::Value,
     sources: &[ReasoningTextSource],

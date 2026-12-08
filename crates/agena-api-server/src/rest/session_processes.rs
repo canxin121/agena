@@ -9,6 +9,7 @@ fn process_response(process: Option<ProcessSummary>) -> Result<Json<ProcessSumma
         .ok_or_else(|| ServerError::not_found("The process was not found."))
 }
 
+/// HTTP handler listing active and recent shell processes owned by a session.
 pub async fn list_shell_processes(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
@@ -16,6 +17,7 @@ pub async fn list_shell_processes(
     Json(state.runtime_control().session_processes(session_id))
 }
 
+/// HTTP handler fetching details for a single session shell process.
 pub async fn get_shell_process(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, String)>,
@@ -23,6 +25,7 @@ pub async fn get_shell_process(
     process_response(state.runtime_control().session_process(session_id, &id))
 }
 
+/// HTTP handler stopping a running session shell process.
 pub async fn stop_shell_process(
     crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, id)): Path<(i64, String)>,

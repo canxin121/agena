@@ -5,8 +5,11 @@ use agena_plugin_host::sdk::{Result as SdkResult, ToolInvokeOutput};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Canonical plugin ID for the bundled structured-findings plugin (`agena.report`).
 pub const REPORT_PLUGIN_ID: &str = "agena.report";
 
+/// Built-in plugin for publishing structured review, security, and
+/// verification findings.
 pub struct ReportPlugin;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -100,6 +103,7 @@ struct ReportFindingsInput {
     ),
 )]
 impl ReportPlugin {
+    /// Creates a new `ReportPlugin` instance.
     pub fn new() -> Self {
         Self
     }

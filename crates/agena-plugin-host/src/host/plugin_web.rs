@@ -74,6 +74,9 @@ impl PluginHost {
         Ok((plugin, page))
     }
 
+    /// Returns the sorted catalog of web pages exposed by all currently running
+    /// plugins that have initialized web bundles, stamped with their active
+    /// revision and backend generation tokens.
     pub fn web_page_catalog(&self) -> Vec<PluginWebPageCatalogItem> {
         let mut pages = Vec::new();
         for candidate in &self.plugins {

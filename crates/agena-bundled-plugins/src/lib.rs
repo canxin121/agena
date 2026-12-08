@@ -3,6 +3,24 @@
 //! Browse [`tools_docs`] for the bundled plugin and tool reference. The index
 //! links to the settings, commands, service declarations, and tool pages.
 //! Search Rustdoc by a complete tool ID such as `agena.shell.exec`.
+//!
+//! ## Architecture and Responsibilities
+//!
+//! This crate serves as the composition root that gathers Agena's split
+//! built-in plugin crates (`agena-plugin-core`, `agena-plugin-workspace`,
+//! `agena-plugin-providers`, `agena-plugin-channels`, `agena-plugin-mcp`,
+//! `agena-plugin-web`, and `agena-plugin-browser`) and exposes uniform
+//! registration, capability-inventory, documentation, and worker entrypoints:
+//!
+//! - `plugins::sources` — builds default `ConfiguredPlugin` entries
+//!   (`bundled_plugin_entries`) and localized `StaticPluginRegistration` lists
+//!   (`static_plugin_registrations`) for the plugin host.
+//! - `tool` — factory functions and canonical plugin IDs for each built-in plugin.
+//! - `capability_manifest` — deterministic machine-readable inventory and CI
+//!   identity snapshot of all compiled bundled plugins, tools, and commands.
+//! - `docs_reference` — generates the Markdown reference for bundled tools.
+//! - `worker` — native subprocess worker entrypoint (`try_run_worker`) for
+//!   isolated bundled operations.
 
 pub mod capability_manifest;
 pub mod docs_reference;

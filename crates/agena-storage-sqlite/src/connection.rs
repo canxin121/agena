@@ -221,7 +221,9 @@ async fn prepare(
     options = options
         .foreign_keys(true)
         .synchronous(SqliteSynchronous::Full)
-        .busy_timeout(Duration::from_secs(1))
+        // Allow concurrent session, scheduler, and memory-index writes under WAL + FULL sync
+        // enough headroom to clear transient checkpoint or writer-lock bursts without SQLITE_BUSY.
+        .busy_timeout(Duration::from_secs(5))
         .pragma("cache_size", "-8192")
         .pragma("mmap_size", "0")
         .pragma("wal_autocheckpoint", "1000")

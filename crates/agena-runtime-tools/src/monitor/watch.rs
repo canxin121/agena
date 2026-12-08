@@ -197,7 +197,7 @@ impl OutputMatcher {
 
     pub fn push(&mut self, state: &MonitorState, event: &ProcessEvent) {
         let (revision, enabled, since_seq) = {
-            let watch = state.watch.lock().unwrap();
+            let watch = state.watch.lock();
             (watch.revision, watch.policy.is_some(), watch.since_seq)
         };
         let enabled = enabled && event.seq > since_seq;
@@ -216,7 +216,7 @@ impl OutputMatcher {
             if enabled {
                 self.pending.push_str(part);
                 if split && !was_split {
-                    let mut watch = state.watch.lock().unwrap();
+                    let mut watch = state.watch.lock();
                     if watch.revision == self.revision {
                         watch.split_records = watch.split_records.saturating_add(1);
                     }
@@ -250,7 +250,7 @@ impl OutputMatcher {
         split: bool,
     ) {
         let (notification, changed) = {
-            let mut watch = state.watch.lock().unwrap();
+            let mut watch = state.watch.lock();
             if watch.revision != self.revision {
                 return;
             }
@@ -295,9 +295,9 @@ fn notification_preview(line: &str, split: bool) -> String {
 fn emit_notification(state: &MonitorState, mut event: ProcessEvent, kind: &str, revision: u64) {
     // Assign and publish together. A delayed stdout observer cannot arrive
     // after a newer stderr notification has already advanced durable delivery.
-    let _delivery = state.notification_delivery.lock().unwrap();
+    let _delivery = state.notification_delivery.lock();
     {
-        let watch = state.watch.lock().unwrap();
+        let watch = state.watch.lock();
         // A terminal match in the other stream may have won after observe()
         // selected this notification but before it acquired delivery.
         if watch.revision != revision || watch.outcome != 0 {
@@ -307,7 +307,7 @@ fn emit_notification(state: &MonitorState, mut event: ProcessEvent, kind: &str, 
     // A fast process may be draining its final READY record after it already
     // exited. Report final completion instead of waking the AI to use a
     // service whose termination has already been committed.
-    if kind == "ready" && state.inner.lock().unwrap().ending {
+    if kind == "ready" && state.inner.lock().ending {
         return;
     }
     if let Some(listener) = &state.listener {
@@ -319,7 +319,7 @@ fn emit_notification(state: &MonitorState, mut event: ProcessEvent, kind: &str, 
 
 pub(super) fn flush_pending(state: &MonitorState) {
     let next = {
-        let mut watch = state.watch.lock().unwrap();
+        let mut watch = state.watch.lock();
         if watch.outcome != 0 {
             watch.pending = None;
             return;
@@ -341,7 +341,7 @@ pub(super) async fn deliver_notifications(state: Arc<MonitorState>) {
         tokio::pin!(changed);
         changed.as_mut().enable();
         let remaining = {
-            let watch = state.watch.lock().unwrap();
+            let watch = state.watch.lock();
             if watch.pending.is_some() && watch.outcome == 0 {
                 Some(
                     Duration::from_millis(
@@ -378,7 +378,7 @@ pub(super) async fn wait_for_condition(state: &MonitorState) -> (PatternOutcome,
         tokio::pin!(changed);
         changed.as_mut().enable();
         let outcome = {
-            let watch = state.watch.lock().unwrap();
+            let watch = state.watch.lock();
             (watch.outcome, watch.revision)
         };
         match outcome {
@@ -396,7 +396,7 @@ pub(super) async fn wait_for_quiet(state: &MonitorState) -> u64 {
         tokio::pin!(changed);
         changed.as_mut().enable();
         let quiet = {
-            let watch = state.watch.lock().unwrap();
+            let watch = state.watch.lock();
             watch
                 .policy
                 .as_ref()
@@ -413,7 +413,7 @@ pub(super) async fn wait_for_quiet(state: &MonitorState) -> u64 {
             changed.await;
             continue;
         };
-        let last = (*state.last_activity.lock().unwrap()).max(configured);
+        let last = (*state.last_activity.lock()).max(configured);
         let remaining = period.saturating_sub(last.elapsed());
         if remaining.is_zero() {
             return revision;

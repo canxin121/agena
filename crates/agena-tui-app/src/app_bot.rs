@@ -595,32 +595,30 @@ impl App {
     pub(crate) fn handle_bot_entry_key(&mut self, key: KeyEvent) -> bool {
         if self.bot.accepts_text() {
             if key.code == KeyCode::Esc {
-                self.bot.form.as_mut().unwrap().edit = None;
+                if let Some(form) = self.bot.form.as_mut() {
+                    form.edit = None;
+                }
             } else if key.code == KeyCode::Enter
                 && key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             {
-                let form = self.bot.form.as_ref().unwrap();
-                if form.index == BOT_PROFILE_FIELD {
-                    let definition = form.edit.as_ref().unwrap().text().to_owned();
+                let create_profile_def = self.bot.form.as_ref().and_then(|form| {
+                    (form.index == BOT_PROFILE_FIELD)
+                        .then(|| form.edit.as_ref().map(|edit| edit.text().to_owned()))
+                        .flatten()
+                });
+                if let Some(definition) = create_profile_def {
                     self.request_bot(BotOperation::CreateAgentProfile(definition));
                     return false;
                 }
-                let path = self.bot.form.as_mut().unwrap().commit_field();
+                let path = self.bot.form.as_mut().and_then(|form| form.commit_field());
                 self.bot.error = None;
                 if let Some(path) = path {
                     self.request_bot(BotOperation::LoadAvatar(path));
                 }
-            } else {
-                self.bot
-                    .form
-                    .as_mut()
-                    .unwrap()
-                    .edit
-                    .as_mut()
-                    .unwrap()
-                    .handle_multiline_input_key(key);
+            } else if let Some(edit) = self.bot.form.as_mut().and_then(|form| form.edit.as_mut()) {
+                edit.handle_multiline_input_key(key);
             }
             return false;
         }

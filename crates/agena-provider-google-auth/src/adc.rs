@@ -2,9 +2,13 @@ use std::{
     error::Error as StdError,
     future::{Future, poll_fn},
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Poll, Waker},
 };
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 use agena_failure::diagnostic::format_error_chain_with_context;
 use gcp_auth::{Error as SdkError, TokenProvider};
@@ -178,7 +182,7 @@ impl ProviderCache {
     }
 
     fn invalidate(&self) {
-        self.0.lock().unwrap().invalidate();
+        lock_unpoisoned(&self.0).invalidate();
     }
 
     async fn resolve<F>(
@@ -206,7 +210,7 @@ impl ProviderCache {
     }
 
     fn begin(&self, force_refresh: bool) -> Turn<'_> {
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = lock_unpoisoned(&self.0);
         if force_refresh && cache.provider.is_some() {
             cache.invalidate();
         }
@@ -231,7 +235,7 @@ struct Leader<'a>(Option<&'a ProviderCache>);
 
 impl Leader<'_> {
     fn finish(&mut self, completed: Option<(Option<Provider>, Resolution)>) -> Option<Resolution> {
-        let mut cache = self.0.take()?.0.lock().unwrap();
+        let mut cache = lock_unpoisoned(&self.0.take()?.0);
         let active = cache
             .active
             .take()
@@ -266,7 +270,7 @@ enum FlightState {
 
 impl Flight {
     async fn wait(&self) -> Option<Resolution> {
-        poll_fn(|cx| match &mut *self.0.lock().unwrap() {
+        poll_fn(|cx| match &mut *lock_unpoisoned(&self.0) {
             FlightState::Pending(waiters) => {
                 if !waiters.iter().any(|waiter| waiter.will_wake(cx.waker())) {
                     waiters.push(cx.waker().clone());
@@ -279,7 +283,7 @@ impl Flight {
     }
 
     fn finish(&self, result: Option<Resolution>) -> Vec<Waker> {
-        let mut flight = self.0.lock().unwrap();
+        let mut flight = lock_unpoisoned(&self.0);
         match std::mem::replace(&mut *flight, FlightState::Finished(result)) {
             FlightState::Pending(waiters) => waiters,
             FlightState::Finished(_) => unreachable!("only the leader finishes the flight"),

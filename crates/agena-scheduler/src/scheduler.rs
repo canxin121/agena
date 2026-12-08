@@ -292,12 +292,3 @@ pub fn build_persistent(
     };
     Scheduler::new(store, sink, tick)
 }
-
-// Returning an SchedulerResult helper for callers that want to bubble
-// scheduler errors up consistently.
-pub fn must<T>(r: SchedulerResult<T>) -> T {
-    match r {
-        Ok(v) => v,
-        Err(e) => panic!("scheduler invariant violated: {e}"),
-    }
-}

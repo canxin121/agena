@@ -20,10 +20,11 @@
 //! synchronous readers for non-async consumers; those reads sleep on a condition
 //! variable and async callers isolate them with `spawn_blocking`.
 
+use parking_lot::{Condvar, Mutex};
 use portable_atomic::AtomicU64;
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::{Arc, Condvar, Mutex, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -202,11 +203,7 @@ impl MonitorWaitHandle {
         max_output_bytes: Option<u32>,
         waited_ms: u64,
     ) -> MonitorWaitSnapshot {
-        let mut inner = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.state.inner.lock();
         let global_last = self.state.last_seq.load(Ordering::Acquire);
         let slice = select_tail_events(
             inner.buffer.iter(),
@@ -231,24 +228,14 @@ impl MonitorWaitHandle {
             .unwrap_or(now_ms)
             .saturating_sub(self.state.started_at_ms)
             .max(0) as u64;
-        let idle_ms = self
-            .state
-            .last_activity
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .elapsed()
-            .as_millis() as u64;
+        let idle_ms = self.state.last_activity.lock().elapsed().as_millis() as u64;
         let wake_reason = if status != ProcessStatus::Running {
             ShellWakeReason::Exited
         } else {
             requested_wake
         };
         let (ready, watch_split_records) = {
-            let watch = self
-                .state
-                .watch
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let watch = self.state.watch.lock();
             (watch.ready, watch.split_records)
         };
         MonitorWaitSnapshot {
@@ -286,11 +273,7 @@ impl MonitorWaitHandle {
 impl Drop for MonitorWaitHandle {
     fn drop(&mut self) {
         let replay_summary = {
-            let mut inner = self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut inner = self.state.inner.lock();
             inner.active_waiters = inner.active_waiters.saturating_sub(1);
             if inner.active_waiters == 0
                 && inner.status != ProcessStatus::Running
@@ -474,7 +457,7 @@ struct MonitorState {
     started_at_ms: i64,
     watch: Mutex<WatchState>,
     watch_changed: tokio::sync::Notify,
-    interaction: Mutex<()>,
+    interaction: std::sync::Mutex<()>,
     last_activity: Mutex<Instant>,
     capacity: usize,
     /// Latest assigned seq (0 means no events yet).
@@ -510,9 +493,9 @@ struct MonitorInner {
 
 impl MonitorState {
     fn snapshot(&self) -> ProcessSummary {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock();
         let (monitored, ready) = {
-            let watch = self.watch.lock().unwrap();
+            let watch = self.watch.lock();
             (watch.policy.is_some(), watch.ready)
         };
         ProcessSummary {
@@ -589,7 +572,7 @@ impl MonitorRegistry {
     }
 
     fn lookup(&self, monitor_id: &str) -> Option<Arc<MonitorState>> {
-        self.monitors.lock().unwrap().get(monitor_id).cloned()
+        self.monitors.lock().get(monitor_id).cloned()
     }
 }
 
@@ -614,7 +597,6 @@ impl MonitorService for MonitorRegistry {
         let mut rows: Vec<_> = self
             .monitors
             .lock()
-            .unwrap()
             .values()
             .filter(|state| {
                 state.owner.as_ref().and_then(|owner| owner.session_id) == Some(session_id)
@@ -645,7 +627,6 @@ impl MonitorService for MonitorRegistry {
         let states: Vec<_> = self
             .monitors
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .filter(|state| {
                 state
@@ -662,10 +643,7 @@ impl MonitorService for MonitorRegistry {
     fn shutdown(&self) {
         self.terminals.shutdown();
         let states = {
-            let monitors = self
-                .monitors
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let monitors = self.monitors.lock();
             self.closed.store(true, Ordering::Release);
             monitors.values().cloned().collect::<Vec<_>>()
         };
@@ -722,7 +700,7 @@ impl MonitorService for MonitorRegistry {
             started_at_ms,
             watch: Mutex::new(watch),
             watch_changed: tokio::sync::Notify::new(),
-            interaction: Mutex::new(()),
+            interaction: std::sync::Mutex::new(()),
             last_activity: Mutex::new(Instant::now()),
             capacity,
             last_seq: AtomicU64::new(0),
@@ -756,7 +734,7 @@ impl MonitorService for MonitorRegistry {
         // could resolve their owner. A replay with the same durable id is a
         // no-op rather than a second process.
         {
-            let mut monitors = self.monitors.lock().unwrap();
+            let mut monitors = self.monitors.lock();
             if self.closed.load(Ordering::Acquire) {
                 return Err(MonitorError::Invalid(
                     "process registry is shut down".into(),
@@ -828,7 +806,7 @@ impl MonitorService for MonitorRegistry {
             .await;
         });
         {
-            let mut inner = state.inner.lock().unwrap();
+            let mut inner = state.inner.lock();
             if inner.status == ProcessStatus::Running {
                 inner.worker = Some(worker.abort_handle());
             }
@@ -841,7 +819,7 @@ impl MonitorService for MonitorRegistry {
     }
 
     fn list(&self) -> Vec<ProcessSummary> {
-        let guard = self.monitors.lock().unwrap();
+        let guard = self.monitors.lock();
         let mut out: Vec<ProcessSummary> = guard.values().map(|s| s.snapshot()).collect();
         out.extend(self.terminals.list());
         out.sort_by_key(|summary| summary.started_at_ms);
@@ -860,9 +838,9 @@ impl MonitorService for MonitorRegistry {
         // Compile before touching live state: invalid updates leave the old
         // policy intact. No global registry lock spans compilation or replay.
         let mut next = WatchState::compile(policy, 0)?;
-        let delivery = state.notification_delivery.lock().unwrap();
+        let delivery = state.notification_delivery.lock();
         let retained = {
-            let inner = state.inner.lock().unwrap();
+            let inner = state.inner.lock();
             if inner.status != ProcessStatus::Running || inner.ending {
                 return Err(MonitorError::Invalid(
                     "process has ended or begun termination; read its output instead of configuring a watch".into(),
@@ -874,7 +852,7 @@ impl MonitorService for MonitorRegistry {
                     "watch replay cursor is ahead of this process".into(),
                 ));
             }
-            let mut watch = state.watch.lock().unwrap();
+            let mut watch = state.watch.lock();
             // Repeated attachment with the same configuration is a no-op;
             // it cannot reset once-only notifications or readiness.
             if watch.policy == next.policy {
@@ -918,10 +896,7 @@ impl MonitorService for MonitorRegistry {
             .lookup(id)
             .ok_or_else(|| MonitorError::NotFound(id.into()))?;
         let finished_rx = {
-            let mut inner = state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut inner = state.inner.lock();
             inner.active_waiters = inner.active_waiters.saturating_add(1);
             state.finished_tx.subscribe()
         };
@@ -934,10 +909,7 @@ impl MonitorService for MonitorRegistry {
 
     fn recent_output_tail(&self, id: &str, max_bytes: usize) -> Option<String> {
         let state = self.lookup(id)?;
-        let inner = state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = state.inner.lock();
         render_notification_tail(inner.buffer.iter(), max_bytes)
     }
 
@@ -954,7 +926,7 @@ impl MonitorService for MonitorRegistry {
         // Only one consuming read per process; explicit replay uses the same
         // lock so cursor validation and consumption are a single operation.
         let _interaction = crate::terminal::call::interaction(&state.interaction, cancel)?;
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = state.inner.lock();
         let cursor = options
             .since_seq
             .map(|seq| OutputCursor {
@@ -981,11 +953,7 @@ impl MonitorService for MonitorRegistry {
             let remaining = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(50));
-            inner = state
-                .changed
-                .wait_timeout(inner, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            let _ = state.changed.wait_for(&mut inner, remaining);
         }
         let slice = select_events(
             inner.buffer.iter(),
@@ -1011,7 +979,7 @@ impl MonitorService for MonitorRegistry {
                 .as_ref()
                 .map(crate::tool::ToolOutputStreams::reference),
             status: inner.status,
-            ready: state.watch.lock().unwrap().ready,
+            ready: state.watch.lock().ready,
             events: slice.events,
             last_seq: slice.cursor.seq,
             next_event_offset: slice.cursor.offset,
@@ -1035,10 +1003,7 @@ impl MonitorService for MonitorRegistry {
             .lookup(&started.summary.process_id)
             .ok_or_else(|| MonitorError::NotFound(started.summary.process_id.clone()))?;
         let deadline = Instant::now() + Duration::from_secs(30);
-        let mut inner = state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = state.inner.lock();
         loop {
             if cancel.is_cancelled() || Instant::now() >= deadline {
                 drop(inner);
@@ -1064,11 +1029,9 @@ impl MonitorService for MonitorRegistry {
                         .unwrap_or_else(|| "background process failed to start".into()),
                 ));
             }
-            inner = state
+            let _ = state
                 .changed
-                .wait_timeout(inner, Duration::from_millis(50))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+                .wait_for(&mut inner, Duration::from_millis(50));
         }
     }
 
@@ -1109,7 +1072,7 @@ impl MonitorService for MonitorRegistry {
             .unwrap_or(DEFAULT_READ_LIMIT);
         let wait_ms = params.wait_ms.min(MAX_WAIT_MS);
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = state.inner.lock();
         loop {
             let read = collect_events_locked(&state, &inner, params.since_seq, limit);
             if !read.events.is_empty() || wait_ms == 0 || read.status != ProcessStatus::Running {
@@ -1119,11 +1082,7 @@ impl MonitorService for MonitorRegistry {
             if remaining.is_zero() {
                 return Ok(read);
             }
-            let (next_inner, timeout) = state
-                .changed
-                .wait_timeout(inner, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner = next_inner;
+            let timeout = state.changed.wait_for(&mut inner, remaining);
             if timeout.timed_out() {
                 return Ok(collect_events_locked(
                     &state,
@@ -1146,10 +1105,7 @@ impl MonitorService for MonitorRegistry {
             .lookup(monitor_id)
             .ok_or_else(|| MonitorError::NotFound(monitor_id.into()))?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut inner = state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = state.inner.lock();
         if inner.status == ProcessStatus::Running
             && let Some(sender) = inner.abort.take()
         {
@@ -1160,11 +1116,7 @@ impl MonitorService for MonitorRegistry {
             if remaining.is_zero() {
                 return Err(MonitorError::Invalid("stop requested but termination is not confirmed; inspect shell.read or shell.list before retrying".into()));
             }
-            let (updated, _) = state
-                .changed
-                .wait_timeout(inner, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner = updated;
+            let _ = state.changed.wait_for(&mut inner, remaining);
         }
         drop(inner);
         Ok(MonitorStopOutcome {
@@ -1175,15 +1127,9 @@ impl MonitorService for MonitorRegistry {
 
 impl Drop for MonitorRegistry {
     fn drop(&mut self) {
-        let monitors = self
-            .monitors
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let monitors = self.monitors.get_mut();
         for state in monitors.values() {
-            let mut inner = state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut inner = state.inner.lock();
             if let Some(abort) = inner.abort.take()
                 && abort.send(()).is_err()
             {
@@ -1202,10 +1148,7 @@ impl Drop for MonitorRegistry {
 }
 
 fn request_abort(state: &MonitorState) {
-    let mut inner = state
-        .inner
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut inner = state.inner.lock();
     if let Some(sender) = inner.abort.take() {
         let _ = sender.send(());
     }
@@ -1243,7 +1186,7 @@ fn collect_events_locked(
             .as_ref()
             .map(crate::tool::ToolOutputStreams::reference),
         status,
-        ready: state.watch.lock().unwrap().ready,
+        ready: state.watch.lock().ready,
         events,
         last_seq: last_seq_in_batch,
         next_event_offset: 0,
@@ -1300,13 +1243,10 @@ async fn run_monitor(
         }
     };
     {
-        let mut inner = state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = state.inner.lock();
         inner.spawned = true;
     }
-    *state.last_activity.lock().unwrap() = Instant::now();
+    *state.last_activity.lock() = Instant::now();
     state.changed.notify_all();
     let stdout = child.stdout().take();
     let stderr = if capture_stderr {
@@ -1385,8 +1325,8 @@ async fn run_monitor(
         // Commit termination under the same state/configuration lock order
         // used by watch replacement. A removed/changed policy cannot kill the
         // process through an already-ready old quiet/condition future.
-        let mut inner = state.inner.lock().unwrap();
-        let watch = state.watch.lock().unwrap();
+        let mut inner = state.inner.lock();
+        let watch = state.watch.lock();
         match &outcome {
             TerminationCause::Condition(_, revision)
                 if *revision != watch.revision || watch.outcome == 0 =>
@@ -1398,7 +1338,7 @@ async fn run_monitor(
                     .policy
                     .as_ref()
                     .and_then(|policy| policy.quiet_period_ms);
-                let last = (*state.last_activity.lock().unwrap()).max(watch.configured_at);
+                let last = (*state.last_activity.lock()).max(watch.configured_at);
                 if *revision != watch.revision
                     || quiet.is_none_or(|ms| last.elapsed() < Duration::from_millis(ms))
                 {
@@ -1474,7 +1414,7 @@ async fn run_monitor(
         completion_reason.as_str(),
         "process_exit" | "success_pattern" | "quiet_period"
     ) {
-        match state.watch.lock().unwrap().outcome {
+        match state.watch.lock().outcome {
             2 => {
                 final_status = ProcessStatus::Failed;
                 completion_reason = "failure_pattern".to_owned();
@@ -1486,7 +1426,7 @@ async fn run_monitor(
         }
     }
     let suppress_notification = {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = state.inner.lock();
         inner.status = final_status;
         inner.exit_code = final_exit_code;
         inner.completion_reason = Some(completion_reason);
@@ -1612,7 +1552,7 @@ async fn supervise_runner(
 fn mark_failed(state: &MonitorState, reason: String) {
     push_event(state, ProcessStream::Stderr, reason);
     let suppress_notification = {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = state.inner.lock();
         inner.status = ProcessStatus::Failed;
         inner.completion_reason = Some("runtime_failure".to_string());
         inner.ended_at_ms = Some(Utc::now().timestamp_millis());
@@ -1656,7 +1596,7 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ProcessActivityRe
         let before = buffer.filled().len();
         let result = std::pin::Pin::new(&mut this.reader).poll_read(cx, buffer);
         if buffer.filled().len() > before {
-            *this.state.last_activity.lock().unwrap() = Instant::now();
+            *this.state.last_activity.lock() = Instant::now();
         }
         result
     }
@@ -1679,7 +1619,7 @@ where
         match reader.read(&mut bytes).await {
             Ok(count) => {
                 if count != 0 {
-                    *state.last_activity.lock().unwrap() = Instant::now();
+                    *state.last_activity.lock() = Instant::now();
                 }
                 let text = if count == 0 {
                     utf8.finish()
@@ -1738,7 +1678,7 @@ fn push_output_event(
     line: String,
     chunk: bool,
 ) -> ProcessEvent {
-    let mut inner = state.inner.lock().unwrap();
+    let mut inner = state.inner.lock();
     // Assign and append under one lock: concurrent stdout/stderr must not
     // insert an older sequence after a newer cursor has already been read.
     let seq = state.last_seq.fetch_add(1, Ordering::AcqRel) + 1;

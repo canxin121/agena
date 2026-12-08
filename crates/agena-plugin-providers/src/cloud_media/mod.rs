@@ -377,11 +377,19 @@ impl<'a> Service<'a> {
                 }
                 ("chatgpt", agena_domain::AttachmentKind::Image, bytes, remote) => {
                     let mut block = json!({"type":"input_image","detail":match input.detail{ImageDetail::Auto=>"auto",ImageDetail::Low=>"low",ImageDetail::High=>"high"}});
-                    if let Some(bytes) = bytes {
-                        block["image_url"] =
-                            json!(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
-                    } else {
-                        block["file_id"] = json!(remote.unwrap());
+                    match (bytes, remote) {
+                        (Some(bytes), _) => {
+                            block["image_url"] =
+                                json!(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                        }
+                        (None, Some(file_id)) => {
+                            block["file_id"] = json!(file_id);
+                        }
+                        (None, None) => {
+                            return Err(PluginError::invalid_params(
+                                "media input requires inline bytes or a provider file_id",
+                            ));
+                        }
                     }
                     block
                 }
@@ -390,12 +398,20 @@ impl<'a> Service<'a> {
                 }
                 ("chatgpt", _, bytes, remote) => {
                     let mut block = json!({"type":"input_file"});
-                    if let Some(bytes) = bytes {
-                        block["file_data"] =
-                            json!(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
-                        block["filename"] = json!(filename);
-                    } else {
-                        block["file_id"] = json!(remote.unwrap());
+                    match (bytes, remote) {
+                        (Some(bytes), _) => {
+                            block["file_data"] =
+                                json!(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                            block["filename"] = json!(filename);
+                        }
+                        (None, Some(file_id)) => {
+                            block["file_id"] = json!(file_id);
+                        }
+                        (None, None) => {
+                            return Err(PluginError::invalid_params(
+                                "media input requires inline bytes or a provider file_id",
+                            ));
+                        }
                     }
                     block
                 }
@@ -403,7 +419,23 @@ impl<'a> Service<'a> {
                     json!({"type":"text","text":std::str::from_utf8(bytes).map_err(|_|PluginError::invalid_params("text input is not UTF-8"))?})
                 }
                 ("claude", kind, bytes, remote) => {
-                    json!({"type":if kind==agena_domain::AttachmentKind::Image{"image"}else{"document"},"source":if let Some(bytes)=bytes{json!({"type":"base64","media_type":mime,"data":STANDARD.encode(bytes)})}else{json!({"type":"file","file_id":remote.unwrap()})}})
+                    let source = match (bytes, remote) {
+                        (Some(bytes), _) => {
+                            json!({"type":"base64","media_type":mime,"data":STANDARD.encode(bytes)})
+                        }
+                        (None, Some(file_id)) => {
+                            json!({"type":"file","file_id":file_id})
+                        }
+                        (None, None) => {
+                            return Err(PluginError::invalid_params(
+                                "media input requires inline bytes or a provider file_id",
+                            ));
+                        }
+                    };
+                    json!({
+                        "type": if kind == agena_domain::AttachmentKind::Image { "image" } else { "document" },
+                        "source": source
+                    })
                 }
                 ("gemini", agena_domain::AttachmentKind::File, Some(bytes), _) => {
                     json!({"text":std::str::from_utf8(bytes).map_err(|_|PluginError::invalid_params("text input is not UTF-8"))?})

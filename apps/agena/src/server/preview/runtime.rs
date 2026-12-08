@@ -19,6 +19,12 @@ use crate::{ApiResult, AppError};
 
 static PREVIEW_FILE_WORKERS: agena_async::BlockingPool = agena_async::BlockingPool::new(8);
 
+fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct ResolvedLogsPaths {
     stdout: PathBuf,
 }
@@ -416,7 +422,7 @@ impl WorkspacePreviewRuntime {
         if trimmed.is_empty() {
             return Err(AppError::bad_request("id is required"));
         }
-        if *self.closed.lock().unwrap() {
+        if *lock_unpoisoned(&self.closed) {
             return Err(AppError::conflict("preview runtime is shutting down"));
         }
         let operation = self.operation(trimmed);
@@ -477,7 +483,7 @@ impl WorkspacePreviewRuntime {
             }
         }
         let (pid, pending) = {
-            let closed = self.closed.lock().unwrap();
+            let closed = lock_unpoisoned(&self.closed);
             if *closed {
                 return Err(AppError::conflict("preview runtime is shutting down"));
             }
@@ -699,7 +705,7 @@ impl WorkspacePreviewRuntime {
     /// unrelated process is signalled when stale records remain on disk.
     pub(crate) async fn shutdown(&self) -> ApiResult<()> {
         let ids: Vec<_> = {
-            let mut closed = self.closed.lock().unwrap();
+            let mut closed = lock_unpoisoned(&self.closed);
             *closed = true;
             self.running_by_id
                 .iter()

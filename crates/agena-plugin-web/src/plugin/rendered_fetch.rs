@@ -10,13 +10,19 @@ use agena_plugin_host::sdk::permission_wait::{self, Deadline};
 use moka::future::Cache;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex as SyncMutex;
+use std::sync::{Mutex as SyncMutex, MutexGuard};
 use tokio::{
     sync::{Semaphore, SemaphorePermit},
     time::Instant,
 };
 
 static RENDERS: Semaphore = Semaphore::const_new(2);
+
+fn lock_unpoisoned<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub(super) fn runtime_available() -> bool {
     !agena_process::sandbox::enabled()
@@ -259,7 +265,7 @@ async fn render(
             let (final_url, status, body) = {
                 let meter = async {
                     while let Some(event) = stream.recv().await {
-                        traffic.lock().unwrap().record(event)?;
+                        lock_unpoisoned(&traffic).record(event)?;
                     }
                     Err(PluginError::internal(
                         "Render event stream closed before capture",
@@ -272,7 +278,7 @@ async fn render(
                 }
             };
             while let Ok(event) = stream.try_recv() {
-                traffic.lock().unwrap().record(event)?;
+                lock_unpoisoned(&traffic).record(event)?;
             }
             Ok(fetch_transport::Source {
                 final_url,
@@ -365,10 +371,7 @@ async fn capture_document(
         .run(async {
             loop {
                 let frame = page.main_frame().await?;
-                if traffic
-                    .lock()
-                    .unwrap()
-                    .ready(&frame, options.browser.wait_for_network_idle)
+                if lock_unpoisoned(traffic).ready(&frame, options.browser.wait_for_network_idle)
                     && page.evaluate(&ready).await?.as_bool() == Some(true)
                 {
                     return Ok::<_, PluginError>(());
@@ -407,7 +410,7 @@ async fn capture_document(
             "Rendered document changed during capture",
         ));
     }
-    let status = traffic.lock().unwrap().status(&after).ok_or_else(|| {
+    let status = lock_unpoisoned(traffic).status(&after).ok_or_else(|| {
         PluginError::internal("No HTTP response matched the captured rendered document")
     })?;
     Ok((final_url, status, document))

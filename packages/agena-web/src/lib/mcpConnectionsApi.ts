@@ -20,6 +20,7 @@ export type McpConnectionDetail = McpConnection & {
   protocol_version: string | null
   server_info: Record<string, unknown> | null
   capabilities: Record<string, unknown> | null
+  instructions?: string | null
   oauth_health: Record<string, unknown> | null
 }
 export type McpCatalog = {
@@ -42,6 +43,7 @@ export type McpTestResult = {
   protocol_version: string | null
   server_info: Record<string, unknown> | null
   capabilities: Record<string, unknown> | null
+  instructions?: string | null
   error: string | null
 }
 export type McpCapabilityKind = 'tools' | 'resources' | 'resource_templates' | 'prompts'

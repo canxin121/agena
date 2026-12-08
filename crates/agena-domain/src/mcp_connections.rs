@@ -39,6 +39,8 @@ pub struct McpConnectionDetail {
     pub protocol_version: Option<String>,
     pub server_info: Option<Value>,
     pub capabilities: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     pub oauth_health: Option<Value>,
 }
 
@@ -67,6 +69,8 @@ pub struct McpTestResult {
     pub protocol_version: Option<String>,
     pub server_info: Option<Value>,
     pub capabilities: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
     pub error: Option<String>,
 }
 

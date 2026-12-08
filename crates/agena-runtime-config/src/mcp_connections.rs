@@ -229,6 +229,7 @@ impl McpConnectionStore {
                 protocol_version: None,
                 server_info: None,
                 capabilities: None,
+                instructions: None,
                 oauth_health: None,
             },
             raw,

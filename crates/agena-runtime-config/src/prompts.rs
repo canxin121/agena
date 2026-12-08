@@ -9,10 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agena_prompt_layers::{
-    BOT_INSTRUCTIONS_ID, FragmentId, LayerMode, MAX_FRAGMENT_BYTES, PromptFragment, PromptLayer,
-    PromptScope, validate_compositions,
+    BOT_INSTRUCTIONS_ID, FragmentId, LayerMode, LayerSource, MAX_FRAGMENT_BYTES, PromptContext,
+    PromptError, PromptFragment, PromptLayer, PromptResolution, PromptScope,
+    resolve_with_builtin_aliases, validate_compositions,
 };
-use agena_runtime_contracts::identity::{is_builtin_prompt, reusable_prompt_fragments};
+use agena_runtime_contracts::identity::{
+    canonical_builtin_prompt_id, is_builtin_prompt, mcp_builtin_prompt_sections,
+    reusable_prompt_fragments,
+};
 
 use crate::ConfigError;
 
@@ -237,6 +241,48 @@ impl PromptLayersConfig {
 /// Fragment bodies keyed by id.
 pub type FragmentLibrary = BTreeMap<FragmentId, PromptFragment>;
 
+/// Resolve MCP server `instructions` using the same built-in prompt source and
+/// global -> workspace -> layer inheritance model as the `main` profile.
+pub fn resolve_mcp_instructions(
+    prompts: &PromptLayersConfig,
+    mcp_layer: &PromptLayer,
+    workspace: &str,
+) -> Result<PromptResolution, PromptError> {
+    let builtins = mcp_builtin_prompt_sections();
+    let mut global_library = prompts.library(PromptScope::Global).unwrap_or_else(|_| {
+        reusable_prompt_fragments()
+            .map(|fragment| (fragment.id.clone(), fragment))
+            .collect()
+    });
+    let mut workspace_library = prompts
+        .library(PromptScope::Workspace)
+        .unwrap_or_else(|_| BTreeMap::new());
+    for fragment in &prompts.global.inline {
+        global_library.insert(fragment.id.clone(), fragment.clone());
+    }
+    for fragment in &prompts.workspace.inline {
+        workspace_library.insert(fragment.id.clone(), fragment.clone());
+    }
+    let mut shared_library = global_library.clone();
+    shared_library.extend(workspace_library);
+
+    let global_layer = prompts.global.layer();
+    let workspace_layer = prompts.workspace.layer();
+    let sources = [
+        LayerSource::new(PromptScope::Global, &global_layer, &global_library),
+        LayerSource::new(PromptScope::Workspace, &workspace_layer, &shared_library),
+        LayerSource::new(PromptScope::Profile, mcp_layer, &shared_library),
+    ];
+    let context = PromptContext {
+        route: None,
+        workspace: workspace.to_owned(),
+        platform: std::env::consts::OS.to_owned(),
+        session_id: 0,
+        tools_enabled: true,
+    };
+    resolve_with_builtin_aliases(&sources, &context, &builtins, canonical_builtin_prompt_id)
+}
+
 /// Issues found while reading a fragment directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FragmentIssue {
@@ -435,6 +481,65 @@ mod tests {
         let fragment = parse_fragment(id("plain"), "Just text.\n", Path::new("plain.md")).unwrap();
         assert!(fragment.title.is_empty());
         assert_eq!(fragment.body, "Just text.\n");
+    }
+
+    #[test]
+    fn resolve_mcp_instructions_matches_main_layering_semantics() {
+        let mut prompts = PromptLayersConfig::default();
+        prompts.global.library.push(PromptFragment::new(
+            id("shared-rule"),
+            "Global library rule.",
+        ));
+        prompts.global.order.push(id("shared-rule"));
+        // Even if global order references host-only `agena.system.communication`,
+        // MCP resolution keeps it inactive without failing.
+        prompts
+            .global
+            .order
+            .push(id("agena.system.communication"));
+        prompts.workspace.inline.push(PromptFragment::new(
+            id("ws-rule"),
+            "Workspace rule for {{workspace}}.",
+        ));
+        prompts.workspace.order.push(id("ws-rule"));
+
+        // Default append layer inherits global + workspace on top of MCP built-ins.
+        let append_layer = PromptLayer {
+            mode: LayerMode::Append,
+            order: vec![id("agena.profile.read-only"), id("mcp-local")],
+            disabled: Vec::new(),
+            inline: vec![PromptFragment::new(id("mcp-local"), "MCP extra guidance.")],
+        };
+        let resolved = resolve_mcp_instructions(&prompts, &append_layer, "/tmp/demo").unwrap();
+        let ids: Vec<_> = resolved.fragments.iter().map(|f| f.id.as_str()).collect();
+        assert!(ids.contains(&"agena.system.identity"));
+        assert!(ids.contains(&"agena.system.tools"));
+        assert!(!ids.contains(&"agena.system.communication"));
+        assert!(ids.contains(&"shared-rule"));
+        assert!(ids.contains(&"ws-rule"));
+        assert!(ids.contains(&"agena.profile.read-only"));
+        assert!(ids.contains(&"mcp-local"));
+        assert!(resolved.text.contains("Global library rule."));
+        assert!(resolved.text.contains("Workspace rule for /tmp/demo."));
+        assert!(resolved.text.contains("MCP extra guidance."));
+
+        // Replace mode drops inherited global/workspace optional fragments while
+        // preserving MCP built-ins and appending the MCP layer's own fragments.
+        let replace_layer = PromptLayer {
+            mode: LayerMode::Replace,
+            order: vec![id("mcp-only")],
+            disabled: Vec::new(),
+            inline: vec![PromptFragment::new(id("mcp-only"), "Only MCP instructions.")],
+        };
+        let replaced = resolve_mcp_instructions(&prompts, &replace_layer, "/tmp/demo").unwrap();
+        let replaced_ids: Vec<_> = replaced.fragments.iter().map(|f| f.id.as_str()).collect();
+        assert!(replaced_ids.contains(&"agena.system.identity"));
+        assert!(replaced_ids.contains(&"agena.system.tools"));
+        assert!(!replaced_ids.contains(&"shared-rule"));
+        assert!(!replaced_ids.contains(&"ws-rule"));
+        assert!(replaced_ids.contains(&"mcp-only"));
+        assert!(!replaced.text.contains("Global library rule."));
+        assert!(replaced.text.contains("Only MCP instructions."));
     }
 
     #[test]

@@ -55,7 +55,8 @@ pub use lsp_config::*;
 pub use mcp_config::*;
 pub use prompts::{
     FragmentIssue, FragmentLibrary, ModelPromptConfig, PromptLayersConfig, PromptScopeConfig,
-    delete_fragment, load_library, parse_fragment, render_fragment, write_fragment,
+    delete_fragment, load_library, parse_fragment, render_fragment, resolve_mcp_instructions,
+    write_fragment,
 };
 pub use runtime_config_settings_service::*;
 pub use runtime_configuration_service::*;

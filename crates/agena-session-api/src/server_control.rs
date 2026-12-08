@@ -1,6 +1,7 @@
 //! Listener-owned server controls exposed through the shared operations API.
 use std::collections::BTreeMap;
 
+pub use agena_prompt_layers::PromptLayer;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +88,15 @@ pub struct McpServerControlResponse {
     pub plugins: Vec<McpServerPluginControl>,
     #[serde(default)]
     pub permissions: McpServerPermissionConfig,
+    /// Dedicated MCP server prompt layer (mode, fragment order, disabled IDs,
+    /// inline fragments). Inherits global and workspace layers when `mode` is
+    /// `append`, matching the `main` profile layering semantics.
+    #[serde(default)]
+    pub prompts: agena_prompt_layers::PromptLayer,
+    /// Resolved MCP server `instructions` text currently advertised during MCP
+    /// initialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_instructions: Option<String>,
     pub oauth: McpOAuthControlStatus,
 }
 
@@ -147,6 +157,9 @@ pub struct UpdateMcpServerControlRequest {
     /// existing policy. `ask` rules are rejected by validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<McpServerPermissionConfig>,
+    /// Dedicated MCP server prompt layer. Omitted preserves the existing layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<agena_prompt_layers::PromptLayer>,
 }
 
 fn deserialize_nullable_update<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -168,6 +181,14 @@ mod tests {
             json!({"enabled": false}),
             json!({"serverUrl": null}),
             json!({"publicUrl": "https://example.test/mcp", "oauthIssuerUrl": null}),
+            json!({
+                "prompts": {
+                    "mode": "replace",
+                    "order": ["agena.profile.investigation"],
+                    "disabled": [],
+                    "inline": []
+                }
+            }),
         ] {
             let request: UpdateMcpServerControlRequest =
                 serde_json::from_value(value.clone()).unwrap();

@@ -1680,5 +1680,11 @@
   "Access URL": "访问地址",
   "Bypass permission rules and sandbox": "跳过权限规则与沙箱隔离",
   "OS sandbox": "系统沙箱",
-  "Apply file and network isolation": "启用文件与网络隔离"
+  "Apply file and network isolation": "启用文件与网络隔离",
+  "Prompt layer JSON must be a valid JSON object.": "提示词层 JSON 必须是有效的 JSON 对象。",
+  "Prompt layer configuration is invalid.": "提示词层配置无效。",
+  "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.": "配置初始化时发送给 MCP 客户端的指令。追加模式会在 Agena 内置 MCP 指导之上继承全局与工作区提示词层。",
+  "Optional instructions appended for MCP clients...": "为 MCP 客户端追加的可选指令…",
+  "Resolved MCP instructions": "已解析的 MCP 指令",
+  "Server instructions": "服务器指令"
 }

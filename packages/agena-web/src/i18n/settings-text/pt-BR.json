@@ -1680,5 +1680,11 @@
   "Access URL": "URL de acesso",
   "Bypass permission rules and sandbox": "Ignorar regras de permissão e sandbox",
   "OS sandbox": "Sandbox do sistema",
-  "Apply file and network isolation": "Aplicar isolamento de arquivos e rede"
+  "Apply file and network isolation": "Aplicar isolamento de arquivos e rede",
+  "Prompt layer JSON must be a valid JSON object.": "O JSON da camada de prompts deve ser um objeto JSON válido.",
+  "Prompt layer configuration is invalid.": "A configuração da camada de prompts é inválida.",
+  "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.": "Configure as instruções enviadas aos clientes MCP durante a inicialização. O modo anexar herda as camadas de prompts globais e do espaço de trabalho sobre as orientações MCP integradas do Agena.",
+  "Optional instructions appended for MCP clients...": "Instruções opcionais anexadas para clientes MCP...",
+  "Resolved MCP instructions": "Instruções MCP resolvidas",
+  "Server instructions": "Instruções do servidor"
 }

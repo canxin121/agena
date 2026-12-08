@@ -16,7 +16,7 @@ use catalog::{AppCatalog, CatalogCache, DiscoveryScope, DiscoverySnapshot};
 use connections::*;
 pub use connections::{ConnectionNetworkAuthority, network_permission_target};
 use projection::{
-    ListPage, get_prompt_output, invoke_tool_output, list_prompts_output,
+    ListPage, get_prompt_output, instructions_output, invoke_tool_output, list_prompts_output,
     list_resource_templates_output, list_resources_output, read_resource_output,
     resource_artifacts, search_output,
 };
@@ -867,7 +867,7 @@ impl McpPlugin {
         tags(query, mcp, discovery, read_only),
         name = "tools.search",
         summary = "Search the current MCP tool index without expanding all schemas.",
-        help = "Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.",
+        help = "Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. When a server reports truncated or available instructions, call `mcp.instructions.get` to read its guidance before calling its tools. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.",
         translations(
             locale("zh-CN", summary = "搜索当前 MCP 工具索引，无需展开所有工具结构。"),
             locale("zh-TW", summary = "搜尋目前的 MCP 工具索引，不必展開所有工具結構。"),
@@ -916,6 +916,33 @@ impl McpPlugin {
         let channel = self.discovery_channel().await?;
         let catalogs = self.scoped_catalogs(channel.as_ref()).await?;
         search_output(input, &catalogs, channel.as_ref())
+    }
+
+    #[tool(
+        tags(query, mcp, discovery, read_only),
+        name = "instructions.get",
+        summary = "Read initialization instructions from connected MCP servers.",
+        help = "Omit `server` to list connected MCP servers available in this session and see which ones provide instructions. Pass `server` to read that server's full initialization instructions before using its tools.",
+        translations(
+            locale("zh-CN", summary = "读取已连接 MCP 服务器的初始化指令。"),
+            locale("zh-TW", summary = "讀取已連線 MCP 伺服器的初始化指令。"),
+            locale("ja-JP", summary = "接続済み MCP サーバーの初期化指示を読み取ります。"),
+            locale("ko-KR", summary = "연결된 MCP 서버의 초기화 지침을 읽습니다。"),
+            locale("fr-FR", summary = "Lire les instructions d’initialisation des serveurs MCP connectés."),
+            locale("de-DE", summary = "Initialisierungsanweisungen verbundener MCP-Server lesen."),
+            locale("es-ES", summary = "Lee las instrucciones de inicialización de los servidores MCP conectados."),
+            locale("hi-IN", summary = "कनेक्टेड MCP सर्वरों के इनिशियलाइज़ेशन निर्देश पढ़ें।"),
+            locale("ar-SA", summary = "اقرأ تعليمات التهيئة من خوادم MCP المتصلة."),
+            locale("pt-BR", summary = "Leia as instruções de inicialização dos servidores MCP conectados.")
+        )
+    )]
+    async fn invoke_instructions_get(
+        &self,
+        input: &McpInstructionsGetInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let channel = self.discovery_channel().await?;
+        let catalogs = self.scoped_catalogs(channel.as_ref()).await?;
+        instructions_output(input, &catalogs)
     }
 
     #[tool(
@@ -1190,6 +1217,14 @@ struct McpToolSearchInput {
 
 const fn default_mcp_search_limit() -> u32 {
     20
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct McpInstructionsGetInput {
+    /// Optional MCP server identifier. Omit to list authorized servers and whether they provide instructions; pass a server name to read its full instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) server: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, ToolInput, PartialEq)]

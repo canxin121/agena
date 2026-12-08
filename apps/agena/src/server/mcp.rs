@@ -257,6 +257,7 @@ struct McpControlState {
     configured_issuer: RwLock<Option<String>>,
     plugin_overrides: RwLock<BTreeMap<String, bool>>,
     permissions: RwLock<McpServerPermissionConfig>,
+    prompts: RwLock<PromptLayer>,
     database: Option<Arc<ServerStateDb>>,
     update_lock: tokio::sync::Mutex<()>,
 }
@@ -279,6 +280,8 @@ struct PersistedMcpServerControl {
     plugin_overrides: BTreeMap<String, bool>,
     #[serde(default)]
     permissions: McpServerPermissionConfig,
+    #[serde(default, skip_serializing_if = "PromptLayer::is_empty")]
+    prompts: PromptLayer,
 }
 
 #[derive(Clone)]
@@ -403,6 +406,7 @@ impl McpServerState {
             None,
             BTreeMap::new(),
             McpServerPermissionConfig::default(),
+            PromptLayer::default(),
             fallback_resource,
             true,
             None,
@@ -426,6 +430,7 @@ impl McpServerState {
             configured_issuer_url,
             plugin_overrides,
             permissions,
+            prompts,
         ) = match persisted.as_ref() {
             Some(persisted) => (
                 persisted.enabled,
@@ -433,6 +438,7 @@ impl McpServerState {
                 persisted.oauth_issuer_url.clone(),
                 persisted.plugin_overrides.clone(),
                 persisted.permissions.clone(),
+                persisted.prompts.clone(),
             ),
             None => (
                 true,
@@ -440,9 +446,11 @@ impl McpServerState {
                 None,
                 BTreeMap::new(),
                 McpServerPermissionConfig::default(),
+                PromptLayer::default(),
             ),
         };
         permissions.validate()?;
+        prompts.validate().map_err(|error| error.to_string())?;
         let credential_changed = persisted.as_ref().is_some_and(|control| {
             control.server_password_fingerprint != server_auth.credential_fingerprint()
         });
@@ -531,6 +539,7 @@ impl McpServerState {
             configured_issuer.clone(),
             plugin_overrides.clone(),
             permissions.clone(),
+            prompts.clone(),
             fallback_resource,
             enabled,
             Some(Arc::clone(&database)),
@@ -555,6 +564,7 @@ impl McpServerState {
                     configured_issuer,
                     plugin_overrides,
                     permissions,
+                    prompts,
                 )
                 .await?;
         }
@@ -572,6 +582,7 @@ impl McpServerState {
         configured_issuer: Option<String>,
         plugin_overrides: BTreeMap<String, bool>,
         permissions: McpServerPermissionConfig,
+        prompts: PromptLayer,
         fallback_resource: String,
         enabled: bool,
         database: Option<Arc<ServerStateDb>>,
@@ -588,6 +599,7 @@ impl McpServerState {
                 configured_issuer: RwLock::new(configured_issuer),
                 plugin_overrides: RwLock::new(plugin_overrides),
                 permissions: RwLock::new(permissions),
+                prompts: RwLock::new(prompts),
                 database,
                 update_lock: tokio::sync::Mutex::new(()),
             }),
@@ -629,6 +641,28 @@ impl McpServerState {
             .read()
             .expect("MCP permissions lock poisoned")
             .clone()
+    }
+
+    fn prompts(&self) -> PromptLayer {
+        self.control
+            .prompts
+            .read()
+            .expect("MCP prompts lock poisoned")
+            .clone()
+    }
+
+    fn resolved_mcp_instructions(&self) -> Option<String> {
+        let layer = self.prompts();
+        match self.application.resolve_mcp_instructions(&layer) {
+            Ok(resolution) => {
+                let text = resolution.text.trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to resolve MCP server instructions");
+                None
+            }
+        }
     }
 
     async fn exposed_tool_auth_requirements(&self) -> HashMap<String, bool> {
@@ -887,6 +921,8 @@ impl McpServerState {
             warnings: readiness.warnings.clone(),
             plugins,
             permissions: self.permissions(),
+            prompts: self.prompts(),
+            resolved_instructions: self.resolved_mcp_instructions(),
             oauth: McpOAuthControlStatus {
                 configured: matches!(self.server_auth, ServerAuth::Enabled(_)),
                 password_configured: matches!(self.server_auth, ServerAuth::Enabled(_)),
@@ -922,6 +958,7 @@ impl McpServerState {
         oauth_issuer_url: Option<String>,
         plugin_overrides: BTreeMap<String, bool>,
         permissions: McpServerPermissionConfig,
+        prompts: PromptLayer,
     ) -> Result<(), String> {
         let database = self
             .control
@@ -938,6 +975,7 @@ impl McpServerState {
                     server_password_fingerprint: self.server_auth.credential_fingerprint(),
                     plugin_overrides,
                     permissions,
+                    prompts,
                 },
             )
             .await
@@ -950,6 +988,7 @@ impl McpServerState {
         configured_issuer: Option<String>,
         plugin_overrides: BTreeMap<String, bool>,
         permissions: McpServerPermissionConfig,
+        prompts: PromptLayer,
     ) -> Result<(), String> {
         let _guard = self.control.update_lock.lock().await;
         let previous_enabled = self.is_enabled();
@@ -957,24 +996,27 @@ impl McpServerState {
         let previous_issuer = self.configured_oauth_issuer_url();
         let previous_overrides = self.plugin_overrides();
         let previous_permissions = self.permissions();
+        let previous_prompts = self.prompts();
         let oauth_identity_changed = previous_enabled != enabled
             || previous_resource != configured_resource
             || previous_issuer != configured_issuer;
         let overrides_changed = previous_overrides != plugin_overrides;
         let permissions_changed = previous_permissions != permissions;
+        let prompts_changed = previous_prompts != prompts;
         if oauth_identity_changed {
             // Invalidate the previous token/client state before committing a
             // new public identity or policy. A later persistence failure then
             // leaves the previous control with no valid stale credentials.
             self.clear_oauth_runtime_state().await?;
         }
-        if oauth_identity_changed || overrides_changed || permissions_changed {
+        if oauth_identity_changed || overrides_changed || permissions_changed || prompts_changed {
             self.persist_control(
                 enabled,
                 configured_resource.clone(),
                 configured_issuer.clone(),
                 plugin_overrides.clone(),
                 permissions.clone(),
+                prompts.clone(),
             )
             .await?;
             self.control.enabled.store(enabled, Ordering::Release);
@@ -998,6 +1040,11 @@ impl McpServerState {
                 .permissions
                 .write()
                 .expect("MCP permissions lock poisoned") = permissions;
+            *self
+                .control
+                .prompts
+                .write()
+                .expect("MCP prompts lock poisoned") = prompts;
         }
         drop(_guard);
         Ok(())
@@ -1006,7 +1053,7 @@ impl McpServerState {
 
 pub(crate) use agena_api::server_control::{
     McpOAuthControlStatus, McpServerControlResponse, McpServerPermissionConfig,
-    McpServerPluginControl, UpdateMcpServerControlRequest,
+    McpServerPluginControl, PromptLayer, UpdateMcpServerControlRequest,
 };
 
 struct McpServerControlBridge {
@@ -1130,12 +1177,25 @@ impl McpServerState {
             }
             None => self.permissions(),
         };
+        let prompts = match request.prompts {
+            Some(prompts) => {
+                prompts
+                    .validate()
+                    .map_err(|error| invalid(error.to_string()))?;
+                self.application
+                    .resolve_mcp_instructions(&prompts)
+                    .map_err(|error| invalid(error.to_string()))?;
+                prompts
+            }
+            None => self.prompts(),
+        };
         self.update_control(
             enabled,
             configured_resource,
             configured_issuer,
             plugin_overrides,
             permissions,
+            prompts,
         )
         .await
         .map_err(agena_application::ApplicationError::internal)?;
@@ -1519,6 +1579,10 @@ struct ApplicationMcpBackend {
 
 #[async_trait]
 impl McpServerBackend for ApplicationMcpBackend {
+    fn instructions(&self) -> Option<String> {
+        self.state.resolved_mcp_instructions()
+    }
+
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
         Ok(tool_api_descriptors())
     }

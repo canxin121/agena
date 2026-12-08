@@ -2,7 +2,7 @@
 
 > Generated from the bundled plugin manifests. Regenerate with the `generate_tools_reference` Cargo example or `agena inspect --tools-reference`.
 
-The compiled catalog contains **31 plugins and 237 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
+The compiled catalog contains **31 plugins and 238 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
 
 For a running instance, use `agena plugin status` and `agena plugin inspect <plugin-id>`. Within a session, `plugins_list` and `tools_list` discover its live catalog. Pass the tool ID to `tools_help` before using `tools_call`. Output schemas describe the business payload. Some tools also return text, metadata, or attachments through the tool protocol.
 
@@ -26,7 +26,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.inline_ui`](#plugin-agena.inline_ui) | Interactive UI | 4 | 0 | Inline Generative UI: composable, stateful interfaces and live work updates inside answers. guide() teaches the complete core workflow; use sections only for advanced references. prepare/read/update. |
 | [`agena.interaction`](#plugin-agena.interaction) | User Input | 2 | 0 | User interaction tools. |
 | [`agena.lsp`](#plugin-agena.lsp) | Language Servers | 10 | 0 | Manage language servers and query code through LSP. |
-| [`agena.mcp`](#plugin-agena.mcp) | MCP Connections | 28 | 0 | MCP discovery and bridge tools. |
+| [`agena.mcp`](#plugin-agena.mcp) | MCP Connections | 29 | 0 | MCP discovery and bridge tools. |
 | [`agena.memory`](#plugin-agena.memory) | Memory | 5 | 0 | Persistent memory with searchable retrieval and write tools. |
 | [`agena.notifications`](#plugin-agena.notifications) | Notifications | 0 | 0 | AI completion, question and approval notifications for browsers and terminals, with terminal window titles. |
 | [`agena.plan`](#plugin-agena.plan) | Plans | 6 | 0 | Plan orchestration and plan-autorun tools. |
@@ -24629,7 +24629,7 @@ List file symbols or search workspace symbols.
 
 **MCP Connections**
 
-**Version** `0.1.0` · **Tools** 28 · **Authors** canxin121 · **Tags** `mcp` `network` · **Condition** `runtime:mcp-manager`
+**Version** `0.1.0` · **Tools** 29 · **Authors** canxin121 · **Tags** `mcp` `network` · **Condition** `runtime:mcp-manager`
 
 MCP discovery and bridge tools.
 
@@ -24657,6 +24657,7 @@ MCP discovery and bridge tools.
 | [`connections.set_enabled`](#tool-agena.mcp.connections.set_enabled) | Project, Bot | Enable or disable a saved MCP connection and queue activation. |
 | [`connections.test`](#tool-agena.mcp.connections.test) | Project, Bot | Test an isolated connection and close it; disabled and shadowed copies can be tested. |
 | [`connections.update`](#tool-agena.mcp.connections.update) | Project, Bot | Replace connection configuration using its revision; explicitly preserve returned secret paths. |
+| [`instructions.get`](#tool-agena.mcp.instructions.get) | Project, Bot | Read initialization instructions from connected MCP servers. |
 | [`prompts.get`](#tool-agena.mcp.prompts.get) | Project, Bot | Fetch one MCP prompt template. |
 | [`prompts.list`](#tool-agena.mcp.prompts.list) | Project, Bot | List MCP prompt templates from one server. |
 | [`resources.directory.list`](#tool-agena.mcp.resources.directory.list) | Project, Bot | List direct children of a resource directory on an MCP server with Skills directory support. |
@@ -25607,6 +25608,50 @@ Replace connection configuration using its revision; explicitly preserve returne
     },
     "expected_revision": {
       "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+<a id="tool-agena.mcp.instructions.get"></a>
+
+### instructions.get
+
+**Tool ID** `agena.mcp.instructions.get`
+
+Read initialization instructions from connected MCP servers.
+
+**Tags** `query` `mcp` `discovery` `read_only`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Usage
+
+> Omit `server` to list connected MCP servers available in this session and see which ones provide instructions. Pass `server` to read that server's full initialization instructions before using its tools.
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `server` | `string / null` | No | — | Optional MCP server identifier. Omit to list authorized servers and whether they provide instructions; pass a server name to read its full instructions. |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "server": {
+      "description": "Optional MCP server identifier. Omit to list authorized servers and whether they provide instructions; pass a server name to read its full instructions.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-agena-order": "000000"
     }
   },
   "type": "object"
@@ -26792,7 +26837,7 @@ Search the current MCP tool index without expanding all schemas.
 
 #### Usage
 
-> Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.
+> Search the current session's MCP catalog. Use the returned server and name with `mcp.tools.call`. When a server reports truncated or available instructions, call `mcp.instructions.get` to read its guidance before calling its tools. Set `include_schemas` to request bounded schemas, and pass `next_offset` as `catalog_offset` to continue.
 
 #### Input parameters
 

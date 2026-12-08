@@ -1680,5 +1680,11 @@
   "Access URL": "एक्सेस URL",
   "Bypass permission rules and sandbox": "अनुमति नियम और सैंडबॉक्स बायपास करें",
   "OS sandbox": "OS सैंडबॉक्स",
-  "Apply file and network isolation": "फ़ाइल और नेटवर्क आइसोलेशन लागू करें"
+  "Apply file and network isolation": "फ़ाइल और नेटवर्क आइसोलेशन लागू करें",
+  "Prompt layer JSON must be a valid JSON object.": "प्रॉम्प्ट लेयर JSON एक वैध JSON ऑब्जेक्ट होना चाहिए।",
+  "Prompt layer configuration is invalid.": "प्रॉम्प्ट लेयर कॉन्फ़िगरेशन अमान्य है।",
+  "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.": "इनिशियलाइज़ेशन के दौरान MCP क्लाइंट्स को भेजे जाने वाले निर्देश कॉन्फ़िगर करें। अपेंड मोड Agena के अंतर्निहित MCP मार्गदर्शन के ऊपर ग्लोबल और वर्कस्पेस प्रॉम्प्ट लेयर्स को इनहेरिट करता है।",
+  "Optional instructions appended for MCP clients...": "MCP क्लाइंट्स के लिए जोड़े गए वैकल्पिक निर्देश...",
+  "Resolved MCP instructions": "समाधान किए गए MCP निर्देश",
+  "Server instructions": "सर्वर निर्देश"
 }

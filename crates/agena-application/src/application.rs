@@ -976,6 +976,31 @@ impl Application {
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 
+    /// Resolves MCP server `instructions` by layering the MCP-specific
+    /// `PromptLayer` on top of the global and workspace prompt layers (the same
+    /// inheritance model as the `main` profile) and Agena's MCP built-in prompt
+    /// foundation.
+    pub fn resolve_mcp_instructions(
+        &self,
+        mcp_layer: &agena_prompt_layers::PromptLayer,
+    ) -> Result<agena_prompt_layers::PromptResolution, ApplicationError> {
+        let configuration = self
+            .runtime_configuration
+            .runtime_configuration()
+            .map_err(|error| ApplicationError::internal_error(&error))?;
+        let prompts: agena_runtime::PromptLayersConfig = configuration
+            .effective_config
+            .get("prompts")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| ApplicationError::internal_error(&error))?
+            .unwrap_or_default();
+        let workspace = self.workspace_root.to_string_lossy();
+        agena_runtime::resolve_mcp_instructions(&prompts, mcp_layer, workspace.as_ref())
+            .map_err(|error| ApplicationError::bad_request_error(&error))
+    }
+
     pub fn service(&self) -> &ApplicationService {
         &self.service
     }

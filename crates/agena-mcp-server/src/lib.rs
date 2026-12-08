@@ -124,6 +124,13 @@ pub trait McpServerBackend: Send + Sync + 'static {
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError>;
     async fn call_tool(&self, params: CallToolParams) -> Result<CallToolResult, McpServerError>;
 
+    /// Optional live server instructions advertised in MCP `initialize`
+    /// responses (`ServerInfo.instructions`). Returning `None` falls back to
+    /// the static default on `BackendHandler`.
+    fn instructions(&self) -> Option<String> {
+        None
+    }
+
     async fn call_tool_with_cancellation(
         &self,
         params: CallToolParams,
@@ -243,8 +250,13 @@ where
             self.info.name.clone(),
             self.info.version.clone(),
         ));
-        match &self.info.instructions {
-            Some(instructions) => info.with_instructions(instructions.clone()),
+        let instructions = self
+            .backend
+            .instructions()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| self.info.instructions.clone());
+        match instructions {
+            Some(instructions) => info.with_instructions(instructions),
             None => info,
         }
     }

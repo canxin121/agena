@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import {
   RiCheckLine,
   RiFileCopyLine,
+  RiFileTextLine,
   RiPlugLine,
   RiRefreshLine,
   RiServerLine,
@@ -12,6 +13,8 @@ import {
 
 import SettingsSaveBar from '@/components/settings/SettingsSaveBar.vue'
 import PermissionStudioPanel from './PermissionStudioPanel.vue'
+import PromptReferenceList from './PromptReferenceList.vue'
+import { readBuiltinPrompts, reusableBuiltinPrompts } from './promptCatalog'
 import SettingsCard from './SettingsCard.vue'
 import SettingsToggle from './SettingsToggle.vue'
 import Button from '@/components/ui/Button.vue'
@@ -19,6 +22,18 @@ import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import { apiJson } from '@/lib/api'
 import type { PermissionConfig } from '@/lib/permissionConfig'
+import {
+  normalizePromptFragment,
+  normalizePromptLayer,
+  normalizePromptScopeConfig,
+  promptLayerHasErrors,
+  validatePromptLayer,
+  type BuiltinPrompt,
+  type PromptLayer,
+} from '@/lib/promptLayers'
+import { availableSavedPrompts } from '@/lib/promptLibrary'
+import { readRuntimeSettingSources, type RuntimeSettingsReadBundle } from '@/lib/runtimeSettings'
+import { settingsText as st } from '@/i18n/settingsText'
 
 type McpOAuthStatus = {
   warnings: string[]
@@ -48,8 +63,12 @@ type McpServerControl = {
   warnings: string[]
   plugins?: McpServerPluginControl[]
   permissions?: McpServerPermissionConfig
+  prompts?: PromptLayer
+  resolvedInstructions?: string | null
   oauth: McpOAuthStatus
 }
+
+const DEFAULT_MCP_INLINE_ID = 'mcp-instructions'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -61,7 +80,81 @@ const pluginDraft = ref<Record<string, boolean>>({})
 const unrestricted = ref(true)
 const sandboxEnabled = ref(false)
 const permissionDraft = ref<PermissionConfig>({})
+const promptJson = ref(JSON.stringify(normalizePromptLayer(null), null, 2))
+const promptSources = ref<RuntimeSettingsReadBundle | null>(null)
+const promptCatalog = ref<BuiltinPrompt[]>([])
 const copiedEndpoint = ref('')
+
+function parsePromptLayerJson(text: string): PromptLayer | null {
+  try {
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return normalizePromptLayer(parsed)
+  } catch {
+    return null
+  }
+}
+
+function mcpInstructionId(layer: PromptLayer): string {
+  if (layer.inline.length === 1) return layer.inline[0]!.id
+  return DEFAULT_MCP_INLINE_ID
+}
+
+const parsedPrompts = computed(() => parsePromptLayerJson(promptJson.value))
+const savedPromptOptions = computed(() =>
+  availableSavedPrompts(
+    normalizePromptScopeConfig(promptSources.value?.global.value),
+    normalizePromptScopeConfig(promptSources.value?.workspace.value),
+    'workspace',
+    reusableBuiltinPrompts(promptCatalog.value),
+  )
+    .map(({ fragment }) => fragment)
+    .filter((fragment) => !normalizePromptLayer(parsedPrompts.value).inline.some(({ id }) => id === fragment.id)),
+)
+const attachedPrompts = computed(() => {
+  const layer = normalizePromptLayer(parsedPrompts.value)
+  return layer.order.filter((id) => !layer.inline.some((fragment) => fragment.id === id))
+})
+const mcpInstructions = computed({
+  get: () => {
+    const layer = normalizePromptLayer(parsedPrompts.value)
+    const id = mcpInstructionId(layer)
+    return layer.inline.find((fragment) => fragment.id === id)?.body || ''
+  },
+  set: (body: string) => {
+    if (!parsedPrompts.value) return
+    const layer = normalizePromptLayer(parsedPrompts.value)
+    const id = mcpInstructionId(layer)
+    const previous = layer.inline.find((fragment) => fragment.id === id)
+    if (!body.trim()) {
+      layer.inline = layer.inline.filter((fragment) => fragment.id !== id)
+      layer.order = layer.order.filter((entry) => entry !== id)
+    } else {
+      const fragment = normalizePromptFragment({ ...previous, id, body })
+      layer.inline = [...layer.inline.filter((entry) => entry.id !== id), fragment]
+      if (!layer.order.includes(id)) layer.order.push(id)
+      layer.disabled = layer.disabled.filter((entry) => entry !== id)
+    }
+    promptJson.value = JSON.stringify(layer, null, 2)
+  },
+})
+const promptMode = computed({
+  get: () => (parsedPrompts.value?.mode === 'replace' ? 'replace' : 'append'),
+  set: (mode: string) => {
+    if (!parsedPrompts.value) return
+    promptJson.value = JSON.stringify({ ...parsedPrompts.value, mode: mode === 'replace' ? 'replace' : 'append' }, null, 2)
+  },
+})
+
+function setSavedPrompts(ids: string[]) {
+  if (!parsedPrompts.value) return
+  const layer = normalizePromptLayer(parsedPrompts.value)
+  const inlineIds = new Set(layer.inline.map((fragment) => fragment.id))
+  const preservedInlineOrder = layer.order.filter((id) => inlineIds.has(id))
+  layer.order = [...preservedInlineOrder, ...ids]
+  layer.disabled = layer.disabled.filter((id) => !ids.includes(id))
+  promptJson.value = JSON.stringify(layer, null, 2)
+}
 
 const plugins = computed(() => control.value?.plugins || [])
 const allWarnings = computed(() => {
@@ -86,6 +179,12 @@ const permissionsDirty = computed(() => {
     JSON.stringify(permissionDraft.value) !== JSON.stringify(current.permission || {})
   )
 })
+const promptsDirty = computed(() => {
+  if (!control.value) return false
+  const current = JSON.stringify(normalizePromptLayer(control.value.prompts), null, 2)
+  const draft = parsedPrompts.value ? JSON.stringify(parsedPrompts.value, null, 2) : promptJson.value
+  return draft !== current
+})
 const controlDirty = computed(() => {
   const value = control.value
   if (!value) return false
@@ -93,7 +192,8 @@ const controlDirty = computed(() => {
     enabled.value !== value.enabled ||
     serverUrl.value.trim() !== String(value.serverUrl || '') ||
     pluginsDirty.value ||
-    permissionsDirty.value
+    permissionsDirty.value ||
+    promptsDirty.value
   )
 })
 const enabledPluginCount = computed(
@@ -118,6 +218,7 @@ function applyControl(value: McpServerControl, preserveDraft = false) {
   permissionDraft.value = JSON.parse(
     JSON.stringify(value.permissions?.permission || {}),
   ) as PermissionConfig
+  promptJson.value = JSON.stringify(normalizePromptLayer(value.prompts), null, 2)
 }
 
 async function copyEndpoint(label: string, value: string | undefined) {
@@ -138,7 +239,14 @@ async function refresh() {
   loading.value = true
   error.value = ''
   try {
-    applyControl(await apiJson<McpServerControl>('/api/v1/server/mcp'), true)
+    const [nextControl, nextPromptSources, nextPromptCatalog] = await Promise.all([
+      apiJson<McpServerControl>('/api/v1/server/mcp'),
+      readRuntimeSettingSources('prompts').catch(() => null),
+      readBuiltinPrompts().catch(() => [] as BuiltinPrompt[]),
+    ])
+    if (nextPromptSources) promptSources.value = nextPromptSources
+    promptCatalog.value = nextPromptCatalog
+    applyControl(nextControl, true)
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -151,6 +259,7 @@ async function updateControl(body: {
   serverUrl?: string | null
   pluginOverrides?: Record<string, boolean>
   permissions?: McpServerPermissionConfig
+  prompts?: PromptLayer
 }) {
   if (!control.value || saving.value) return
   saving.value = true
@@ -164,6 +273,7 @@ async function updateControl(body: {
         ...(Object.prototype.hasOwnProperty.call(body, 'serverUrl') ? { serverUrl: body.serverUrl } : {}),
         ...(body.pluginOverrides ? { pluginOverrides: body.pluginOverrides } : {}),
         ...(body.permissions ? { permissions: body.permissions } : {}),
+        ...(body.prompts ? { prompts: body.prompts } : {}),
       }),
     })
     applyControl(next)
@@ -182,6 +292,25 @@ function setPluginEnabled(pluginId: string, next: boolean) {
 }
 
 async function saveControlDraft() {
+  let nextPrompts: PromptLayer | undefined
+  if (promptsDirty.value) {
+    const parsed = parsePromptLayerJson(promptJson.value)
+    if (!parsed) {
+      error.value = st('Prompt layer JSON must be a valid JSON object.')
+      return
+    }
+    const validation = validatePromptLayer(parsed)
+    if (promptLayerHasErrors(validation)) {
+      const firstError =
+        Object.values(validation.order)[0] ||
+        Object.values(validation.inline)[0] ||
+        Object.values(validation.disabled)[0] ||
+        st('Prompt layer configuration is invalid.')
+      error.value = firstError
+      return
+    }
+    nextPrompts = parsed
+  }
   const changedOverrides: Record<string, boolean> = {}
   for (const plugin of plugins.value) {
     const desired = Boolean(pluginDraft.value[plugin.pluginId])
@@ -204,6 +333,7 @@ async function saveControlDraft() {
           },
         }
       : {}),
+    ...(nextPrompts ? { prompts: nextPrompts } : {}),
   })
 }
 
@@ -356,6 +486,67 @@ onMounted(() => {
               @update:model-value="setPluginEnabled(plugin.pluginId, $event)"
             />
           </div>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard :title="$st('Instructions')" :icon="RiFileTextLine">
+        <div class="grid min-w-0 gap-3">
+          <p class="text-xs text-muted-foreground">
+            {{
+              $st(
+                'Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.',
+              )
+            }}
+          </p>
+          <textarea
+            v-model="mcpInstructions"
+            :aria-label="$st('Instructions')"
+            :disabled="saving || !parsedPrompts"
+            rows="5"
+            :placeholder="$st('Optional instructions appended for MCP clients...')"
+            class="w-full rounded-md border border-border/60 bg-background/50 px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
+          <div class="flex flex-wrap items-end gap-3">
+            <label class="grid min-w-[10rem] gap-1 text-xs font-medium text-muted-foreground">
+              {{ $st('Layer mode') }}
+              <select
+                v-model="promptMode"
+                :aria-label="$st('Layer mode')"
+                :disabled="saving || !parsedPrompts"
+                class="h-8 rounded-md border border-border/60 bg-background/50 px-2.5 text-xs text-foreground"
+              >
+                <option value="append">{{ $st('Append') }}</option>
+                <option value="replace">{{ $st('Replace') }}</option>
+              </select>
+            </label>
+          </div>
+          <PromptReferenceList
+            :model-value="attachedPrompts"
+            :options="savedPromptOptions"
+            :disabled="saving || !parsedPrompts"
+            @update:model-value="setSavedPrompts"
+          />
+          <details>
+            <summary class="cursor-pointer text-xs font-medium text-muted-foreground">
+              {{ $st('Prompt layer (JSON)') }}
+            </summary>
+            <textarea
+              v-model="promptJson"
+              :aria-label="$st('Prompt layer (JSON)')"
+              spellcheck="false"
+              rows="8"
+              class="mt-2 w-full rounded-md border border-border/60 bg-background/50 px-3 py-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            />
+          </details>
+          <details v-if="control.resolvedInstructions">
+            <summary class="cursor-pointer text-xs font-medium text-muted-foreground">
+              {{ $st('Resolved MCP instructions') }}
+            </summary>
+            <pre
+              class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-foreground"
+              >{{ control.resolvedInstructions }}</pre
+            >
+          </details>
         </div>
       </SettingsCard>
 

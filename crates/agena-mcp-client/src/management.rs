@@ -54,6 +54,7 @@ pub async fn project_detail(
         detail.protocol_version = status.protocol_version.clone();
         detail.server_info = status.server_info.clone();
         detail.capabilities = status.capabilities.clone();
+        detail.instructions = status.instructions.clone();
         detail.oauth_health = status.oauth_health.as_ref().map(|h| json!({
                 "credential_state":h.credential_state.as_str(),"expiry_state":h.expiry_state.map(|s| s.as_str()),"refresh_available":h.refresh_available
             }));
@@ -259,6 +260,7 @@ async fn test_connection_with_authority(
             protocol_version: None,
             server_info: None,
             capabilities: None,
+            instructions: None,
             error: Some(
                 "MCP stdio connection test requires a host-authorized sandbox scope.".into(),
             ),
@@ -290,6 +292,7 @@ async fn test_connection_with_authority(
         protocol_version: status.as_ref().and_then(|s| s.protocol_version.clone()),
         server_info: status.as_ref().and_then(|s| s.server_info.clone()),
         capabilities: status.as_ref().and_then(|s| s.capabilities.clone()),
+        instructions: status.as_ref().and_then(|s| s.instructions.clone()),
         error: result.err().map(|e| e.user_message()),
     };
     probe.shutdown_all().await;

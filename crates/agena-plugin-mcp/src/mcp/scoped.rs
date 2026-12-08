@@ -362,7 +362,9 @@ async fn load_catalog(connection: &AuthorizedServer, server: &str) -> SdkResult<
         .into_iter()
         .find(|status| status.name == server && status.connected)
         .and_then(|status| status.instructions)
-        .map(|text| output::excerpt(&text, 2048));
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map(|text| output::excerpt(&text, 32 * 1024));
     let tools = connection
         .request(connection.manager.connected_tools(server))
         .await?;

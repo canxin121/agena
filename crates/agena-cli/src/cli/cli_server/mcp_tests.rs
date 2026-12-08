@@ -156,6 +156,7 @@ fn status_and_get_select_the_effective_disabled_workspace_copy_without_hiding_gl
         protocol_version: None,
         server_info: None,
         capabilities: None,
+        instructions: None,
         oauth_health: None,
     };
     let detail = mcp_detail_output(detail).unwrap();

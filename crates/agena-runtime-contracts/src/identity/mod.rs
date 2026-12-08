@@ -202,6 +202,41 @@ pub fn builtin_prompt_sections(
         .collect()
 }
 
+/// Build the required prompt fragments for Agena's MCP server `instructions`.
+///
+/// Reuses the same built-in tool protocol (`tools.md`) and execution discipline
+/// (`authorization.md`, `context.md`) as Agena's native sessions, while omitting
+/// host-only assistant identity, UI formatting, and session-relationship rules
+/// that belong to the calling MCP client.
+pub fn mcp_builtin_prompt_sections() -> Vec<ResolvedFragment> {
+    vec![
+        ResolvedFragment::new(
+            fragment_id("agena.system.identity"),
+            "Shared execution rules",
+            PromptScope::Builtin,
+            [
+                include_str!("authorization.md").trim(),
+                include_str!("context.md").trim(),
+            ]
+            .join("\n\n"),
+        ),
+        ResolvedFragment::new(
+            fragment_id(TOOL_PROTOCOL_ID),
+            "Tool protocol",
+            PromptScope::Builtin,
+            include_str!("tools.md").trim().to_owned(),
+        ),
+        // Known built-in ID kept inactive (empty text) so global/workspace
+        // layers that reorder built-in IDs still resolve cleanly for MCP.
+        ResolvedFragment::new(
+            fragment_id("agena.system.communication"),
+            "Communication and delivery",
+            PromptScope::Builtin,
+            String::new(),
+        ),
+    ]
+}
+
 /// Choose the recipient and authorization workflow for the current session.
 pub fn session_relation_prompt(relation: SessionRelationKind) -> ResolvedFragment {
     let body = if relation.is_subagent() {

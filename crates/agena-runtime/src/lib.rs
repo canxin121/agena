@@ -69,7 +69,10 @@ mod invocation_guard;
 mod live_signal;
 mod lsp_config;
 mod mcp_runtime;
-pub use agena_runtime_config::{McpHttpAuthConfig, McpServerConfig, mcp_connections};
+pub use agena_runtime_config::{
+    McpHttpAuthConfig, McpServerConfig, PromptLayersConfig, mcp_connections,
+    resolve_mcp_instructions,
+};
 pub use mcp_runtime::mcp_server_spec;
 mod model_catalog_cache;
 mod model_catalog_composition;

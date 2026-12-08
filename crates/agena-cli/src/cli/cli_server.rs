@@ -174,10 +174,15 @@ struct ServerPathResource {
 pub(super) struct ServerMcpBackend {
     client: AgenaClient,
     workspace_id: i64,
+    instructions: Option<String>,
 }
 
 #[async_trait]
 impl McpServerBackend for ServerMcpBackend {
+    fn instructions(&self) -> Option<String> {
+        self.instructions.clone()
+    }
+
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
         Ok(tool_api_descriptors())
     }
@@ -533,9 +538,18 @@ async fn connect_workspace_bound_client(
             "server returned the wrong operator workspace result".to_owned(),
         ));
     };
+    let instructions = client
+        .mcp_server_control()
+        .await
+        .ok()
+        .and_then(|value| {
+            serde_json::from_value::<agena_api::server_control::McpServerControlResponse>(value).ok()
+        })
+        .and_then(|control| control.resolved_instructions);
     Ok(ServerMcpBackend {
         client,
         workspace_id: workspace.id,
+        instructions,
     })
 }
 

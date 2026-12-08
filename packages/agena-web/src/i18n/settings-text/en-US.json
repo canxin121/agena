@@ -1680,5 +1680,11 @@
   "Access URL": "Access URL",
   "Bypass permission rules and sandbox": "Bypass permission rules and sandbox",
   "OS sandbox": "OS sandbox",
-  "Apply file and network isolation": "Apply file and network isolation"
+  "Apply file and network isolation": "Apply file and network isolation",
+  "Prompt layer JSON must be a valid JSON object.": "Prompt layer JSON must be a valid JSON object.",
+  "Prompt layer configuration is invalid.": "Prompt layer configuration is invalid.",
+  "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.": "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.",
+  "Optional instructions appended for MCP clients...": "Optional instructions appended for MCP clients...",
+  "Resolved MCP instructions": "Resolved MCP instructions",
+  "Server instructions": "Server instructions"
 }

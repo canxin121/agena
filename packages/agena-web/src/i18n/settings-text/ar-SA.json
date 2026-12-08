@@ -1680,5 +1680,11 @@
   "Access URL": "عنوان الوصول",
   "Bypass permission rules and sandbox": "تجاوز قواعد الأذونات وصندوق الحماية",
   "OS sandbox": "صندوق حماية النظام",
-  "Apply file and network isolation": "تطبيق عزل الملفات والشبكة"
+  "Apply file and network isolation": "تطبيق عزل الملفات والشبكة",
+  "Prompt layer JSON must be a valid JSON object.": "يجب أن يكون JSON الخاص بطبقة التوجيهات كائن JSON صالحًا.",
+  "Prompt layer configuration is invalid.": "إعداد طبقة التوجيهات غير صالح.",
+  "Configure the instructions sent to MCP clients during initialization. Append mode inherits global and workspace prompt layers on top of Agena built-in MCP guidance.": "اضبط التعليمات المرسلة إلى عملاء MCP أثناء التهيئة. يرث وضع الإلحاق طبقات التوجيهات العامة ومساحة العمل فوق إرشادات MCP المدمجة في Agena.",
+  "Optional instructions appended for MCP clients...": "تعليمات اختيارية تُلحق لعملاء MCP...",
+  "Resolved MCP instructions": "تعليمات MCP المُحللة",
+  "Server instructions": "تعليمات الخادم"
 }

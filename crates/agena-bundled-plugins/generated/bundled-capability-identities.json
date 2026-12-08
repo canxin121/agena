@@ -3,7 +3,7 @@
   "snapshot_date": "2026-07-27",
   "counts": {
     "plugins": 31,
-    "tools": 237,
+    "tools": 238,
     "bundled_commands": 52
   },
   "plugins": [
@@ -1984,6 +1984,19 @@
           ],
           "definition_identity": "de8be2aee6dfe0231207432a1e62636dbb6eda980406192e9505824b2348898e",
           "input_schema_sha256": "dddef14a37f52f1daf3ed243704a6fbf36c8e12f7f6994db7c2e6e051a8fb2ec",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "canonical_name": "agena.mcp.instructions.get",
+          "conditional": "runtime:mcp-manager",
+          "tags": [
+            "query",
+            "mcp",
+            "discovery",
+            "read_only"
+          ],
+          "definition_identity": "7257b22671a51b67b0d93d893dfa8feb02265d755d03424558f0673b318d3c78",
+          "input_schema_sha256": "edfd6532e0fb66ddd73674d0536c6ecd1f5aa7f2a7f82cb2a3b26b463abf4002",
           "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
         },
         {

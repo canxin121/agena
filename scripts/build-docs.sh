@@ -11,6 +11,7 @@ cd "${REPO_ROOT}"
 cargo doc --workspace --no-deps "$@"
 
 mkdir -p "${DOC_DIR}"
+touch "${DOC_DIR}/.nojekyll"
 
 cat > "${DOC_DIR}/index.html" <<'EOF'
 <!DOCTYPE html>

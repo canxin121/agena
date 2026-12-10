@@ -43,6 +43,7 @@ mod media;
 mod memory;
 mod permission_config;
 mod profile;
+mod runaway_guard;
 mod queries;
 mod results;
 mod results_text;

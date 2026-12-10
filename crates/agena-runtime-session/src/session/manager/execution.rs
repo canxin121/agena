@@ -664,7 +664,7 @@ impl SessionManager {
             let mut stop_hook_active = false;
             let mut verification_reminded = false;
             let mut resume_paused_turn = false;
-            let mut recent_tools=std::collections::VecDeque::<String>::new();
+            let mut runaway_guard=super::runaway_guard::RunawayGuard::new();
             let max_turns=match self.execution_context_with_state(control.session, &state).await?.max_turns{Some(0)=>usize::MAX,Some(max)=>max,None=>DEFAULT_MAX_MODEL_TURNS};let mut provider_calls=0usize;
             'turns: loop {
             while provider_calls<max_turns {
@@ -857,10 +857,22 @@ impl SessionManager {
                         return Err(AppError::AgentBudgetExceeded("the delegated run reached its token or cost budget".into()));
                 }
                 if !outcome.tools.is_empty(){
-                    for tool in &outcome.tools{
-                        if tool_call_repeats(&recent_tools,&tool.signature){return Err(AppError::Config("the model repeated the same tool call without progress".into()));}
-                        recent_tools.push_back(tool.signature.clone());if recent_tools.len()>32{recent_tools.pop_front();}
-                    }
+                    runaway_guard
+                        .check_before_batch(outcome.tools.iter().map(|tool| {
+                            let label = tool
+                                .call
+                                .arguments
+                                .fields
+                                .iter()
+                                .find(|field| field.name == "tool")
+                                .and_then(|field| match &field.value {
+                                    agena_domain::StructuredValue::Text { value } => Some(value.as_str()),
+                                    _ => None,
+                                })
+                                .unwrap_or(super::runaway_guard::protocol_fn_label(tool.call.function));
+                            (label, tool.signature.as_str())
+                        }))
+                        .map_err(|reason| AppError::Config(reason.into()))?;
                     follow_ups=0;
                     control.phase(agena_domain::ExecutionPhase::ExecutingTools);
                     let max=state.config.max_concurrent_tools.max(1);
@@ -868,7 +880,16 @@ impl SessionManager {
                         let executor=executor.clone();let control=control.clone();let state=state.clone();let model=options.model.clone();
                         async move {self.dispatch_tool_api(tool,executor,control,state,model).await}
                     })).buffer_unordered(max).collect::<Vec<_>>().await;
-                    for result in tools {result?;}
+                    let mut step_outcomes = Vec::with_capacity(tools.len());
+                    for result in tools {
+                        step_outcomes.push(result?);
+                    }
+                    if let Some(reminder) = runaway_guard.observe_batch(&step_outcomes) {
+                        let notice_id = RequestId::new();
+                        persist(|| attempt.notice(notice_id, reminder.clone()))
+                            .await
+                            .map_err(kernel_error)?;
+                    }
                     continue;
                 }
                 if !outcome.follow_up_requested && outcome.finish_reason!=agena_domain::FinishReason::MaxTokens {
@@ -2913,13 +2934,6 @@ fn failure_result_value(
     })
 }
 
-fn tool_call_repeats(recent: &std::collections::VecDeque<String>, signature: &str) -> bool {
-    recent
-        .iter()
-        .filter(|seen| seen.as_str() == signature)
-        .count()
-        >= 4
-}
 
 #[cfg(test)]
 mod classifier_tests;

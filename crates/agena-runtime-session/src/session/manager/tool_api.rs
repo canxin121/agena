@@ -164,7 +164,8 @@ impl SessionManager {
         control: Arc<RunControl>,
         state: Arc<ExecutionState>,
         model: ModelRef,
-    ) -> Result<(), AppError> {
+    ) -> Result<super::runaway_guard::ToolStepOutcome, AppError> {
+        let protocol_fn_name = super::runaway_guard::protocol_fn_label(protocol.call.function).to_owned();
         if control.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
@@ -208,12 +209,19 @@ impl SessionManager {
                     // model leaves this result knowing how to call the tool.
                     let help = single_help(&catalog, &request.tool).ok();
                     let (response, failure) = tool_help_required_response(&request.tool, help);
+                    let fp = super::runaway_guard::fingerprint_json(&serde_json::json!({"tool": &request.tool, "code": "tool_help_required"}));
                     complete_protocol_response_with_failure(protocol.tool, response, failure)
                         .await?;
-                    return Ok(());
+                    return Ok(super::runaway_guard::ToolStepOutcome::from_protocol_outcome(
+                        request.tool,
+                        true,
+                        Some("tool_help_required"),
+                        fp,
+                    ));
                 }
                 // This is the only crossing into plugin execution. From here
                 // on, the executor sees solely the target and its own input.
+                let executed_tool_name = request.tool.clone();
                 let invocation = match app_routes.get(&request.tool) {
                     Some(target) => ToolInvocation::new(
                         CALL_MCP_APP_TOOL,
@@ -236,7 +244,7 @@ impl SessionManager {
                     ),
                     None => ToolInvocation::new(request.tool, request.input),
                 };
-                return self
+                let result = self
                     .execute_tool(
                         protocol.tool,
                         invocation,
@@ -246,13 +254,35 @@ impl SessionManager {
                         super::media::MediaTarget::Provider(model),
                         None,
                     )
-                    .await
-                    .map(|_| ());
+                    .await?;
+                return Ok(super::runaway_guard::ToolStepOutcome::from_tool_result(
+                    executed_tool_name,
+                    &result,
+                ));
             }
             Ok(ToolApiAction::Respond(response)) => Ok(response),
             Err(error) => Err(error),
         };
-        complete_protocol_response(protocol.tool, response).await
+        let outcome = match &response {
+            Ok(resp) => super::runaway_guard::ToolStepOutcome::from_protocol_outcome(
+                protocol_fn_name,
+                false,
+                None,
+                super::runaway_guard::fingerprint_json(&serde_json::Value::String(
+                    resp.output_text.clone(),
+                )),
+            ),
+            Err(error) => super::runaway_guard::ToolStepOutcome::from_protocol_outcome(
+                protocol_fn_name,
+                true,
+                Some("tool_api.invalid_request"),
+                super::runaway_guard::fingerprint_json(&serde_json::Value::String(
+                    error.0.clone(),
+                )),
+            ),
+        };
+        complete_protocol_response(protocol.tool, response).await?;
+        Ok(outcome)
     }
 
     /// Execution tools whose complete help is inside the context the model

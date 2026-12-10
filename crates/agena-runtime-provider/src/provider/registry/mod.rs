@@ -603,7 +603,10 @@ impl ModelRuntime for PluginRegisteredProvider {
 mod completion;
 mod listing;
 mod performance;
+mod rejected_media_retry;
+mod reply_loop_guard;
 mod resolution;
+mod stream_watchdog;
 
 impl Default for ProviderRegistry {
     fn default() -> Self {

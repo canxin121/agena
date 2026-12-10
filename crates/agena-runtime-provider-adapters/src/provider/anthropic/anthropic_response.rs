@@ -30,6 +30,14 @@ pub(super) struct MessageUpdate {
     pub usage: Option<AnthropicUsage>,
 }
 
+impl MessageUpdate {
+    pub(super) fn has_non_empty_stop_reason(&self) -> bool {
+        self.stop_reason
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum ContentBlock {
@@ -216,6 +224,7 @@ impl Reply {
         Ok(())
     }
 
+
     pub(super) fn check_client_tool(&self, tool: &ToolUse) -> Result<(), ProviderError> {
         tool.validate_identity(self.provider.as_ref())?;
         if self
@@ -251,6 +260,10 @@ impl Reply {
             self.saw_client_tool = true;
             Ok(Some(arguments))
         }
+    }
+
+    pub(super) fn has_synthetic_output(&self) -> bool {
+        self.synthetic_output.is_some()
     }
 
     pub(super) fn finish(

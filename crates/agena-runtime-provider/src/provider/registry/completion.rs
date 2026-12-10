@@ -573,33 +573,7 @@ fn validate_returned_tool_api_function(
 /// execution, where a genuinely malformed input fails as an ordinary tool
 /// result instead of aborting the run.
 fn parse_tool_api_arguments_tolerant(arguments_json: &str) -> Option<serde_json::Value> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments_json) {
-        return Some(value);
-    }
-
-    let mut repaired = String::with_capacity(arguments_json.len());
-    let mut chars = arguments_json.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            repaired.push(ch);
-            continue;
-        }
-        match chars.peek() {
-            Some(&next) if matches!(next, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') => {
-                repaired.push(ch);
-                repaired.push(next);
-                chars.next();
-            }
-            _ => {
-                // Invalid escape: keep the backslash literal so the string
-                // value is preserved instead of dropping the argument.
-                repaired.push('\\');
-                repaired.push('\\');
-            }
-        }
-    }
-
-    serde_json::from_str::<serde_json::Value>(&repaired).ok()
+    agena_tool_api::parse_json_tolerant(arguments_json).ok()
 }
 
 fn validate_tool_api_arguments(
@@ -1022,11 +996,27 @@ impl ProviderRegistry {
             provider.stream_resume_policy_for_adapter(key.adapter_id.as_ref(), &model.model_id);
         let replay_safe = replay_policy.enabled(provider_resume_policy);
 
+        let model_media_key = format!("{}/{}", model.provider_id, model.model_id);
+        let proactive_omitted = super::rejected_media_retry::sanitize_remembered_media(
+            &model_media_key,
+            &mut request,
+        );
+        if proactive_omitted > 0 {
+            tracing::info!(
+                provider_id = %model.provider_id,
+                model_id = %model.model_id,
+                proactive_omitted,
+                "omitted previously rejected media attachments from outbound request"
+            );
+        }
+        let watchdog_cfg = super::stream_watchdog::resolve_stream_watchdog_config();
+
         let stream = async_stream::try_stream! {
             let provider_id = model.provider_id.as_ref();
             let mut retry_index = 0_u32;
             let mut replay_retries = 0_u32;
             let mut repair_count = 0_usize;
+            let mut media_rejection_retries = 0_usize;
             let mut discarded_usage = None;
             let mut has_nudged_empty_response = false;
             let mut had_visible_output = false;
@@ -1061,17 +1051,35 @@ impl ProviderRegistry {
                 let mut pending_suffix = VecDeque::new();
                 let mut suffix_budget = crate::StreamAccumulatorBudget::new(MAX_REPLAY_BYTES, replay_policy.max_tracked_events);
                 let mut content_this_attempt = false;
+                let mut saw_first_event = false;
+                let mut resume_tracker = super::stream_watchdog::SystemResumeTracker::now();
+                let mut loop_guard = super::reply_loop_guard::ReplyLoopGuard::default();
 
                 let startup = within_request_deadline(provider_id, deadline,
-                    provider.complete_stream_for_adapter(key.adapter_id.as_ref(), request.clone())
-                ).await;
+                    super::stream_watchdog::await_with_watchdog(
+                        provider_id,
+                        false,
+                        watchdog_cfg.timeout_for(false),
+                        provider.complete_stream_for_adapter(key.adapter_id.as_ref(), request.clone()),
+                    )
+                ).await.and_then(|res| res);
                 let error = match startup {
                     Err(error) => error,
                     Ok(mut upstream) => loop {
                         let mut event = if prefix.aligned() && let Some(event) = pending_suffix.pop_front() {
                             event
                         } else {
-                            let item = within_request_deadline(provider_id, deadline, async { Ok(upstream.next().await) }).await;
+                            let resumed = resume_tracker.detect_resume();
+                            let (event_timeout, _) =
+                                watchdog_cfg.timeout_with_resume(saw_first_event, resumed);
+                            let item = within_request_deadline(provider_id, deadline, async {
+                                super::stream_watchdog::await_with_watchdog(
+                                    provider_id,
+                                    saw_first_event,
+                                    event_timeout,
+                                    upstream.next(),
+                                ).await
+                            }).await;
                             let mut event = match item {
                                 Ok(Some(Ok(event))) => event,
                                 Ok(Some(Err(error))) | Err(error) => break error,
@@ -1081,6 +1089,22 @@ impl ProviderRegistry {
                                     "provider stream closed without a Completed event", true,
                                 ),
                             };
+                            saw_first_event = true;
+                            if let Some(loop_reason) = loop_guard.observe(&event) {
+                                tracing::warn!(
+                                    provider_id,
+                                    model_id = %model.model_id,
+                                    attempt,
+                                    reason = %loop_reason,
+                                    "aborting provider stream after detecting degenerate repetition loop"
+                                );
+                                break ProviderError::classified(
+                                    provider_id,
+                                    ProviderErrorKind::MalformedResponse,
+                                    format!("provider stream entered a degenerate repetition loop: {loop_reason}"),
+                                    true,
+                                );
+                            }
                             performance.observe(&event, Instant::now());
                             if is_tool_event(&event) {
                                 utils::charge_tool_stream_event(&mut tool_budget, provider_id, &event)?;
@@ -1214,6 +1238,24 @@ impl ProviderRegistry {
                         yield event;
                     },
                 };
+
+                if !had_visible_output
+                    && media_rejection_retries < super::rejected_media_retry::MAX_MEDIA_REJECTION_RETRIES
+                    && super::rejected_media_retry::is_media_rejection_error(&error)
+                    && permit.allows_retry()
+                    && fits_deadline(Duration::ZERO, deadline)
+                    && let Some(omitted_fp) = super::rejected_media_retry::omit_newest_media(&model_media_key, &mut request)
+                {
+                    media_rejection_retries += 1;
+                    tracing::warn!(
+                        provider_id,
+                        model_id = %model.model_id,
+                        media_rejection_retries,
+                        omitted_fp = %omitted_fp,
+                        "provider rejected media attachment; omitting from outbound copy and retrying"
+                    );
+                    continue 'attempt;
+                }
 
                 let can_replay = had_visible_output && can_record_replay
                     && replay_retries < replay_policy.max_retries_after_output;

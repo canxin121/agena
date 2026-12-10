@@ -1311,3 +1311,100 @@ async fn rejects_non_sse_content_type_and_blank_serving_models() {
     assert!(error.to_string().contains("blank model id"));
     fixture.await.unwrap();
 }
+
+#[tokio::test]
+async fn rejects_streams_ending_without_a_non_empty_stop_reason() {
+    let replies = vec![
+        sse_reply([
+            message_start(OPUS),
+            start(0, json!({"type":"text","text":"secret-body-text"})),
+            close(0),
+            stop(),
+        ]),
+        sse_reply([
+            message_start(OPUS),
+            json!({"type":"message_delta","delta":{"stop_reason":""}}),
+            stop(),
+        ]),
+        sse_reply([
+            message_start(OPUS),
+            json!({"type":"message_delta","delta":{"stop_reason":null}}),
+            stop(),
+        ]),
+        sse_reply([
+            message_start(OPUS),
+            json!({"type":"message_delta","delta":{"stop_reason":"   "}}),
+            stop(),
+        ]),
+    ];
+    let (base, fixture) = peer(replies).await;
+    let adapter = adapter(&base, Default::default());
+    for (expected_deltas, expected_raw) in [(0, 4), (1, 3), (1, 3), (1, 3)] {
+        let mut stream = adapter.complete_stream(request(OPUS)).await.unwrap();
+        let error = loop {
+            match stream.next().await {
+                Some(Err(error)) => break error,
+                Some(Ok(Event::Completed { .. })) | None => {
+                    panic!("expected incomplete stream error")
+                }
+                Some(Ok(_)) => {}
+            }
+        };
+        assert_eq!(
+            error.provider_error_kind(),
+            Some(ErrorKind::MalformedResponse)
+        );
+        assert!(error.retryable());
+        let message = error.to_string();
+        assert!(
+            message.contains("Anthropic stream ended without stop_reason ("),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("message_delta_count={expected_deltas}")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("raw_event_count={expected_raw}")),
+            "{message}"
+        );
+        assert!(!message.contains("secret-body-text"), "{message}");
+        assert!(stream.next().await.is_none());
+    }
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn accepts_valid_stop_reason_after_earlier_null_or_empty_message_delta() {
+    let (base, fixture) = peer(vec![sse_reply([
+        message_start(OPUS),
+        start(0, json!({"type":"text","text":"Hello"})),
+        close(0),
+        json!({"type":"message_delta","delta":{"stop_reason":null}}),
+        json!({"type":"message_delta","delta":{"stop_reason":""}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
+        stop(),
+    ])])
+    .await;
+    let adapter = adapter(&base, Default::default());
+    let events: Vec<_> = adapter
+        .complete_stream(request(OPUS))
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Event::TextDelta { delta, .. },
+            Event::Completed {
+                finish_reason: Some(Finish::Stop),
+                end_turn: Some(true),
+                usage: Some(usage),
+                ..
+            }
+        ] if delta == "Hello" && usage.output_tokens == 4
+    ));
+    fixture.await.unwrap();
+}

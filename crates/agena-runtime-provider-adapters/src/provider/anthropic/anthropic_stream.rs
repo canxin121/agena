@@ -95,6 +95,9 @@ struct StreamState {
     hosted: BTreeMap<String, ToolInvocation>,
     budget: sse::StreamAccumulatorBudget,
     saw_message_start: bool,
+    raw_event_count: usize,
+    message_delta_count: usize,
+    saw_non_empty_stop_reason: bool,
 }
 
 pub(super) fn messages_stream(
@@ -126,11 +129,15 @@ pub(super) fn messages_stream(
             hosted: BTreeMap::new(),
             budget: sse::StreamAccumulatorBudget::new(64 * 1024 * 1024, 1_048_576),
             saw_message_start: false,
+            raw_event_count: 0,
+            message_delta_count: 0,
+            saw_non_empty_stop_reason: false,
         };
         let mut terminal_seen = false;
         while let Some(event) = events.next().await {
             let frame = event.map_err(|error| utils::json_stream_error(state.reply.provider.as_ref(), error))?;
             let sse::JsonEventPayload::Event(event) = frame.data else { break };
+            state.raw_event_count = state.raw_event_count.saturating_add(1);
             let output = match event {
                 AnthropicSseEvent::MessageStart { message } => {
                     if state.saw_message_start || !state.blocks.is_empty() {
@@ -144,6 +151,15 @@ pub(super) fn messages_stream(
                 AnthropicSseEvent::ContentBlockDelta { index, delta } => state.delta(index, delta)?,
                 AnthropicSseEvent::ContentBlockStop { index } => state.close(index)?,
                 AnthropicSseEvent::MessageDelta { delta, update, message } => {
+                    state.message_delta_count = state.message_delta_count.saturating_add(1);
+                    if delta.has_non_empty_stop_reason()
+                        || update.has_non_empty_stop_reason()
+                        || message
+                            .as_deref()
+                            .is_some_and(MessageUpdate::has_non_empty_stop_reason)
+                    {
+                        state.saw_non_empty_stop_reason = true;
+                    }
                     if let Some(message) = message {
                         state.reply.update(*message)?;
                     }
@@ -180,6 +196,18 @@ pub(super) fn messages_stream(
 
         let provider = state.reply.provider.clone();
         utils::require_terminal_stream_event(provider.as_ref(), "Anthropic Messages", terminal_seen)?;
+        if state.saw_message_start
+            && !state.saw_non_empty_stop_reason
+            && !state.reply.has_synthetic_output()
+        {
+            Err(malformed(
+                provider.as_ref(),
+                format!(
+                    "Anthropic stream ended without stop_reason (message_delta_count={}, raw_event_count={})",
+                    state.message_delta_count, state.raw_event_count
+                ),
+            ))?;
+        }
         let model = state.reply.model.clone();
         let finish = state.reply.finish(state.blocks.into_values().map(|block| block.content))?;
         if let Some(delta) = finish.synthetic_output {
@@ -662,6 +690,9 @@ mod tests {
                 hosted: BTreeMap::new(),
                 budget: sse::StreamAccumulatorBudget::new(limit, 10),
                 saw_message_start: false,
+                raw_event_count: 0,
+                message_delta_count: 0,
+                saw_non_empty_stop_reason: false,
             };
             state.start(0, content).unwrap();
             state

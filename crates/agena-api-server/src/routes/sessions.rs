@@ -263,6 +263,10 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::submit_message).layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/sessions/{session_id}/steer",
+            post(rest::steer_input).layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/continue",
             post(rest::continue_run),
         )

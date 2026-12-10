@@ -87,6 +87,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/sessions/{session_id}/messages",
             post(rest::submit_message).layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
         )
+        .route(
+            "/sessions/{session_id}/steer",
+            post(rest::steer_input).layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
+        )
         .route("/sessions/{session_id}/continue", post(rest::continue_run))
         .route("/sessions/{session_id}/clear", post(rest::clear_session))
         .route("/sessions/{session_id}/cancel", post(rest::cancel_run))

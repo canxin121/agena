@@ -566,6 +566,23 @@ impl Application {
         session_command_resource(outcome, self.session_execution_resource(outcome.session_id)).await
     }
 
+    /// Delivers mid-run steering input to an active native or external-agent session
+    /// (falling back to a normal turn when the session is idle) and returns the
+    /// updated execution projection.
+    pub async fn steer_input(
+        &self,
+        session_id: i64,
+        document: ComposerDocument,
+    ) -> Result<SessionExecutionResource, ApplicationError> {
+        crate::session::validate_input_document(&document)?;
+        self.session_execution_services()?
+            .commands
+            .steer_input(session_id, document)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
+        self.session_execution_resource(session_id).await
+    }
+
     /// Sends a steering instruction to an active external agent session.
     pub async fn steer_external_agent(
         &self,

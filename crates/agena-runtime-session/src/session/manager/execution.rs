@@ -161,6 +161,7 @@ impl SessionManager {
             budget,
             failure: Default::default(),
             settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: std::sync::Mutex::new(None),
         });
         active.insert(execution.id, run.clone());
         let dispatch = self.session_dispatch(run.session);
@@ -608,6 +609,9 @@ impl SessionManager {
             }
             Err(error) => return Err(kernel_error(error)),
         };
+        let _running_guard = self
+            .session_dispatch(control.session)
+            .register_running(Arc::clone(&control));
         let execution = persist(|| {
             self.kernel()
                 .reader
@@ -841,7 +845,8 @@ impl SessionManager {
                 }
                 let mut completion=completion_request(&options,system,Vec::new(),bindings);
                 configure_session_completion(&mut completion, &self.kernel_runtime.instance_id, control.session, control.execution, status.generation);
-                let request=KernelRoundRequest::new(round,prompt,completion,Some(control.cancel.clone())).map_err(kernel_error)?;
+                let (round_cancel, preempt_guard) = control.arm_stream_preempt();
+                let request=KernelRoundRequest::new(round,prompt,completion,Some(round_cancel.clone())).map_err(kernel_error)?;
                 // Managed image artifacts use the owning workspace root: the
                 // session-media download route resolves this same workspace
                 // regardless of a child session's effective working directory.
@@ -853,8 +858,9 @@ impl SessionManager {
                 let outcome=self.drive_round(
                     &mut run,
                     state.processor.request_header_hook(control.session.get()),
-                    control.cancel.clone(),
+                    round_cancel.clone(),
                 ).await;
+                drop(preempt_guard);
                 let retry_is_safe = run.retry_is_safe();
                 let model_status = match &outcome {
                     Ok(round) if round.cancelled => "cancelled",
@@ -876,6 +882,15 @@ impl SessionManager {
                 // The owned outcome survives the runner. Release its modeled
                 // prompt/stream allocations before tools can wait on agents.
                 drop(run);
+                if outcome.cancelled && !control.cancel.is_cancelled() && round_cancel.is_cancelled() {
+                    provider_calls = provider_calls.saturating_sub(1);
+                    tracing::info!(
+                        session_id = control.session.get(),
+                        round_id = %round_id,
+                        "in-flight provider stream preempted by steering input; restarting round"
+                    );
+                    continue;
+                }
                 if outcome.cancelled || control.cancel.is_cancelled(){return Err(AppError::Cancelled);}
                 if let Some(observed)=&outcome.usage {usage.add_assign(observed);}
                 self.record_session_tree_usage(control.session, &state.config, outcome.usage.as_ref()).await;
@@ -977,6 +992,21 @@ impl SessionManager {
                         Ok(_)=>{completed=true;return Ok(());},
                         Err(KernelError::PendingDelivery(execution)) if execution==control.execution=>continue,
                         Err(error)=>return Err(kernel_error(error)),
+                    }
+                }
+                if outcome.finish_reason == agena_domain::FinishReason::MaxTokens {
+                    match crate::session::processor::decide_output_limit_recovery(follow_ups, outcome.incomplete_tool_batch) {
+                        crate::session::processor::OutputLimitDecision::Continue(hint) => {
+                            let notice_id = RequestId::new();
+                            persist(|| attempt.notice(notice_id, hint.to_owned()))
+                                .await
+                                .map_err(kernel_error)?;
+                        }
+                        crate::session::processor::OutputLimitDecision::Exhausted => {
+                            return Err(AppError::Config(
+                                "the model reached the output-limit continuation budget".into(),
+                            ));
+                        }
                     }
                 }
                 follow_ups+=1;if follow_ups>=4{return Err(AppError::Config("the model reached the continuation limit".into()));}

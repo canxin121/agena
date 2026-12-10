@@ -52,6 +52,7 @@ mod session_prompt;
 mod teams;
 mod titles;
 mod tool_api;
+mod tool_output_budget;
 mod transcript;
 mod tree_budget;
 mod working_directories;
@@ -97,6 +98,21 @@ struct RunControl {
     budget: Option<AgentBudget>,
     failure: StdMutex<Option<agena_failure::Failure>>,
     settled: std::sync::atomic::AtomicBool,
+    stream_preempt: StdMutex<Option<CancellationToken>>,
+}
+
+struct StreamPreemptGuard {
+    control: Arc<RunControl>,
+}
+
+impl Drop for StreamPreemptGuard {
+    fn drop(&mut self) {
+        *self
+            .control
+            .stream_preempt
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
 }
 type ToolPermitSlot = Arc<tokio::sync::Mutex<Option<OwnedSemaphorePermit>>>;
 #[derive(Clone)]
@@ -164,6 +180,7 @@ type OperatorInvocationMap = HashMap<i64, Arc<OperatorInvocationAuthority>>;
 struct SessionDispatch {
     submission: tokio::sync::Mutex<()>,
     execution: tokio::sync::Mutex<()>,
+    running: StdMutex<Option<Arc<RunControl>>>,
     tail: StdMutex<std::sync::Weak<RunControl>>,
     external_steering: external_agent::steering::Slot,
     external_work: external_agent::cancellation::Slot,
@@ -172,9 +189,77 @@ struct SessionDispatch {
     memory: StdMutex<memory::MemoryWork>,
     memory_changed: Notify,
 }
+struct RunningExecutionGuard {
+    dispatch: Arc<SessionDispatch>,
+    control: Arc<RunControl>,
+}
+impl Drop for RunningExecutionGuard {
+    fn drop(&mut self) {
+        let mut slot = self
+            .dispatch
+            .running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &self.control))
+        {
+            *slot = None;
+        }
+    }
+}
+impl SessionDispatch {
+    fn register_running(self: &Arc<Self>, control: Arc<RunControl>) -> RunningExecutionGuard {
+        *self.running.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&control));
+        RunningExecutionGuard {
+            dispatch: Arc::clone(self),
+            control,
+        }
+    }
+    fn active_running(&self) -> Option<Arc<RunControl>> {
+        self.running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
 impl RunControl {
     fn phase(&self, phase: agena_domain::ExecutionPhase) {
         *self.phase.lock().unwrap_or_else(|p| p.into_inner()) = phase;
+    }
+    #[allow(dead_code)]
+    fn current_phase(&self) -> agena_domain::ExecutionPhase {
+        *self.phase.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// Arms a per-round child cancellation token for in-flight LLM stream preemption.
+    /// Dropping the returned guard disarms preemption automatically.
+    fn arm_stream_preempt(self: &Arc<Self>) -> (CancellationToken, StreamPreemptGuard) {
+        let token = self.cancel.child_token();
+        *self
+            .stream_preempt
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(token.clone());
+        (
+            token,
+            StreamPreemptGuard {
+                control: Arc::clone(self),
+            },
+        )
+    }
+    /// Cancels only the currently streaming provider round (never `self.cancel`),
+    /// returning `true` if an in-flight stream was armed and preempted.
+    fn preempt_in_flight_stream(&self) -> bool {
+        let token = self
+            .stream_preempt
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(token) = token {
+            token.cancel();
+            true
+        } else {
+            false
+        }
     }
     async fn wait_settled(&self) {
         loop {

@@ -823,6 +823,22 @@ pub async fn submit_message(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+/// JSON request body for steering an active native or external-agent session.
+pub struct SteerInputRequest {
+    document: agena_domain::ComposerDocument,
+}
+
+/// HTTP handler delivering mid-run steering input to a session.
+pub async fn steer_input(
+    crate::state::SessionScope(state): crate::state::SessionScope,
+    Path(session_id): Path<i64>,
+    Json(request): Json<SteerInputRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(state.steer_input(session_id, request.document).await?))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 /// JSON request body for steering an active external agent session.
 pub struct SteerExternalAgentRequest {
     text: String,

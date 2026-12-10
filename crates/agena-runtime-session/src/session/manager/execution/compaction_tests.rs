@@ -253,6 +253,7 @@ async fn oversized_compaction_prefix_fails_with_budget_error_without_changing_co
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: Default::default(),
     };
     let result = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -395,6 +396,7 @@ async fn compaction_shrinks_a_prefix_that_exceeds_the_hydration_budget() {
         budget: None,
         failure: Default::default(),
         settled: Default::default(),
+            stream_preempt: Default::default(),
     };
     let result = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -1035,6 +1037,7 @@ async fn local_compaction_preserves_prefix_tools_and_cache_key_for_warm_cache_hi
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: Default::default(),
     };
     let committed = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -1157,6 +1160,7 @@ async fn local_compaction_falls_back_to_disabled_tools_if_warm_request_returns_e
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: Default::default(),
     };
     let committed = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)

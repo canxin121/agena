@@ -14,8 +14,10 @@ pub struct SessionProcessor {
 
 mod helpers;
 mod model_hooks;
+mod output_limit_recovery;
 mod tool_call_helpers;
 pub(crate) use helpers::*;
+pub(crate) use output_limit_recovery::{OutputLimitDecision, decide_output_limit_recovery};
 pub(crate) use tool_call_helpers::*;
 
 impl SessionProcessor {

@@ -319,6 +319,20 @@ impl AgenaClient {
         .await
     }
 
+    /// Delivers mid-run steering input to an active session (falling back to a
+    /// normal turn if the session is idle).
+    pub async fn steer_input(
+        &self,
+        session_id: i64,
+        document: agena_domain::ComposerDocument,
+    ) -> Result<SessionExecutionResource, ClientError> {
+        self.post_json(
+            &format!("/api/v1/sessions/{session_id}/steer"),
+            serde_json::json!({"document": document}),
+        )
+        .await
+    }
+
     /// Sends a steering instruction to a running external agent session.
     pub async fn steer_external_agent(
         &self,

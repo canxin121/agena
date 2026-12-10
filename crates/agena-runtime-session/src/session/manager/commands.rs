@@ -1292,8 +1292,8 @@ impl SessionManager {
 
     async fn steer_input_boxed(&self, id: i64, document: ComposerDocument) -> Result<(), AppError> {
         let session = session_id(id)?;
+        self.require_writable_bot_history(id).await?;
         if self.external_agent(session).await?.is_some() {
-            self.require_writable_bot_history(id).await?;
             if document
                 .0
                 .iter()
@@ -1305,11 +1305,62 @@ impl SessionManager {
             }
             return self.steer_external_agent(session, document.text()).await;
         }
-        // Steering is a committed input execution queued behind the current
-        // owner. It has a stable identity and cannot mutate frozen input.
-        let session = self.get_session(id).await?;
+
+        // For native sessions with an actively running execution and text-only
+        // steering input within the delivery budget, inject directly into the
+        // running execution via a durable targeted delivery:
+        // - During StreamingModel, preempts the in-flight stream so the next
+        //   round immediately consumes all batched steering messages.
+        // - During ExecutingTools, leaves running tools undisturbed so steering
+        //   takes effect right before the next model call.
+        let text_only = document
+            .0
+            .iter()
+            .all(|node| matches!(node, agena_domain::ComposerNode::Text { .. }));
+        let dispatch = self.session_dispatch(session);
+        if text_only && let Some(running) = dispatch.active_running() {
+            let text = document.text();
+            if text.trim().is_empty() {
+                return Err(AppError::Config(
+                    "steering message must not be empty".into(),
+                ));
+            }
+            let steer_id = RequestId::new();
+            let payload = serde_json::json!({
+                "kind": "user_steer",
+                "steer_id": steer_id.to_string(),
+                "text": text,
+            });
+            if serde_json::to_vec(&payload)?.len() <= 64 * 1024 {
+                match persist(|| {
+                    self.kernel().executor.deliver_to_execution(
+                        steer_id,
+                        session,
+                        running.execution,
+                        format!("user-steer:{steer_id}"),
+                        payload.clone(),
+                    )
+                })
+                .await
+                {
+                    Ok(_) => {
+                        let _ = running.preempt_in_flight_stream();
+                        return Ok(());
+                    }
+                    Err(KernelError::Conflict(_)) => {
+                        // The running execution finished just before delivery;
+                        // fall through to submit as a normal turn so no input is lost.
+                    }
+                    Err(error) => return Err(kernel_error(error)),
+                }
+            }
+        }
+
+        // Idle session, rich attachment document, oversized payload, or
+        // terminal-race fallback: submit as a normal committed turn.
+        let session_view = self.get_session(id).await?;
         let options = self
-            .options_for_session(session_id(session.id)?, &session.execution.selection)
+            .options_for_session(session, &session_view.execution.selection)
             .await?;
         self.submit(crate::SessionUserRunRequest::new(id, options, document))
             .await?;

@@ -151,6 +151,7 @@ impl Fixture {
             budget: None,
             failure: Default::default(),
             settled: Default::default(),
+            stream_preempt: Default::default(),
         });
         self.manager
             .tools
@@ -360,6 +361,7 @@ impl Fixture {
             budget: None,
             failure: Default::default(),
             settled: Default::default(),
+            stream_preempt: Default::default(),
         });
         self.manager
             .dispatch_tool_api(

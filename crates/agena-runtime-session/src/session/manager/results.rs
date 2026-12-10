@@ -140,6 +140,39 @@ impl SessionManager {
                 ),
             };
         }
+        // Persist oversized plain-text tool output as a session artifact so
+        // large outputs never bloat context or trip the 768 KiB metadata cap.
+        let max_inline_text = super::tool_output_budget::configured_max_inline_bytes();
+        if raw.text_content().len() > max_inline_text {
+            let artifacts_dir = agena_runtime_tools::project_state_dir(executor.workspace_root())
+                .join("artifacts")
+                .join(format!("session-{}", session.get()));
+            let call_key = format!("tool-{}", tool.id().get());
+            if let Some((preview, saved_path)) = super::tool_output_budget::spill_oversized_text(
+                &artifacts_dir,
+                &call_key,
+                &invocation.name,
+                raw.text_content(),
+                max_inline_text,
+            )
+            .await
+            {
+                match raw.payload.as_mut() {
+                    Some(Value::String(text)) => *text = preview,
+                    Some(Value::Object(map)) if map.get("text").is_some_and(Value::is_string) => {
+                        map.insert("text".to_owned(), Value::String(preview));
+                    }
+                    _ => {}
+                }
+                raw.truncated = true;
+                if let Some(path) = saved_path {
+                    view.metadata.insert(
+                        "agena.output_artifact_path".to_owned(),
+                        path.display().to_string(),
+                    );
+                }
+            }
+        }
         // A large structured result is stored exactly once as a JSON text
         // source. The row contains its pointer and clients read bounded pages.
         if let Some(payload) = &raw.payload

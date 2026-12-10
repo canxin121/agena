@@ -666,6 +666,21 @@ pub(super) fn delivery_text(payload: &Value) -> Result<String, AppError> {
             "text",
             "completed",
         )?),
+        "user_steer" => {
+            let text = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if text.is_empty() {
+                return Err(AppError::Config(
+                    "user steering delivery must not be empty".into(),
+                ));
+            }
+            Some(format!(
+                "[User steering message sent while you were working — prioritize this instruction immediately]\n{text}"
+            ))
+        }
         "agent_message" => {
             let sender = delivery_operation_id(payload.get("sender_agent_id")).unwrap_or_default();
             let name = payload

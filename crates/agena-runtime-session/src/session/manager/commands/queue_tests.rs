@@ -236,6 +236,7 @@ async fn resuming_during_paused_supervisor_retirement_does_not_strand_the_same_a
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: std::sync::Mutex::new(None),
     });
     manager
         .active
@@ -529,6 +530,7 @@ async fn tool_authorization_uses_session_workspace_rules_without_default_fallbac
                 budget: None,
                 failure: Default::default(),
                 settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: std::sync::Mutex::new(None),
             });
             manager.tools.lock().unwrap().insert(
                 (session.get(), tool.id().get()),
@@ -682,4 +684,319 @@ async fn prompt_projection_preserves_the_session_layer_without_a_usable_provider
         .shutdown()
         .await
         .unwrap();
+}
+
+
+
+struct SteerTestProvider {
+    model: ModelId,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    round1_streaming: Arc<tokio::sync::Notify>,
+    captured_prompts: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for SteerTestProvider {
+    fn id(&self) -> &str {
+        "steer-test"
+    }
+
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+
+    fn prompt_cache_shape(&self, _: &ModelId) -> Option<agena_provider::PromptCacheShape> {
+        Some(agena_provider::PromptCacheShape::from_fields(
+            self.id(),
+            [("destination_revision", "steer-test")],
+        ))
+    }
+
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn complete(
+        &self,
+        request: agena_provider::CompletionRequest,
+    ) -> Result<CompletionResponse, ProviderError> {
+        self.captured_prompts
+            .lock()
+            .unwrap()
+            .push(format!("{:?}", request.turns));
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(CompletionResponse {
+            provider_id: agena_domain::ProviderId::new(self.id()),
+            model: self.model.clone(),
+            text: "idle-ok".into(),
+            reasoning_text: None,
+            tool_calls: Vec::new(),
+            finish_reason: Some(agena_provider::CompletionFinishReason::Stop),
+            usage: None,
+            provider_metadata: None,
+        })
+    }
+
+    async fn complete_stream(
+        &self,
+        request: agena_provider::CompletionRequest,
+    ) -> Result<
+        std::pin::Pin<
+            Box<
+                dyn futures_util::Stream<
+                        Item = Result<agena_provider::CompletionStreamEvent, ProviderError>,
+                    > + Send,
+            >,
+        >,
+        ProviderError,
+    > {
+        self.captured_prompts
+            .lock()
+            .unwrap()
+            .push(format!("{:?}", request.turns));
+        let attempt = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let provider_id = agena_domain::ProviderId::new(self.id());
+        let model = self.model.clone();
+        if attempt == 0 {
+            let notify = Arc::clone(&self.round1_streaming);
+            let stream = futures_util::stream::unfold(0u8, move |state| {
+                let provider_id = provider_id.clone();
+                let model = model.clone();
+                let notify = Arc::clone(&notify);
+                async move {
+                    match state {
+                        0 => {
+                            notify.notify_one();
+                            Some((
+                                Ok(agena_provider::CompletionStreamEvent::TextDelta {
+                                    provider_id,
+                                    model,
+                                    delta: "partial-before-steer".into(),
+                                }),
+                                1,
+                            ))
+                        }
+                        _ => {
+                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                            None
+                        }
+                    }
+                }
+            });
+            return Ok(Box::pin(stream));
+        }
+        let events = vec![
+            Ok(agena_provider::CompletionStreamEvent::TextDelta {
+                provider_id: provider_id.clone(),
+                model: model.clone(),
+                delta: "steered-reply".into(),
+            }),
+            Ok(agena_provider::CompletionStreamEvent::Completed {
+                provider_id,
+                model,
+                finish_reason: Some(agena_provider::CompletionFinishReason::Stop),
+                usage: None,
+                provider_metadata: None,
+                end_turn: Some(true),
+            }),
+        ];
+        Ok(Box::pin(futures_util::stream::iter(events)))
+    }
+}
+
+fn text_doc(text: &str) -> ComposerDocument {
+    ComposerDocument(vec![agena_domain::ComposerNode::Text {
+        text: text.to_owned(),
+    }])
+}
+
+#[tokio::test]
+async fn steer_input_preempts_streaming_round_and_injects_into_same_execution() {
+    let model = ModelId::new("steer-model");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let round1_streaming = Arc::new(tokio::sync::Notify::new());
+    let captured_prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut providers = ProviderRegistry::default();
+    providers.register(SteerTestProvider {
+        model: model.clone(),
+        calls: Arc::clone(&calls),
+        round1_streaming: Arc::clone(&round1_streaming),
+        captured_prompts: Arc::clone(&captured_prompts),
+    });
+    let (manager, session) =
+        fixture_with_providers(RuntimeSessionManagerConfig::default(), providers).await;
+    let model_ref = agena_domain::ModelRef::new("steer-test", "steer-model");
+    manager
+        .kernel()
+        .sessions
+        .update_selection(
+            RequestId::new(),
+            session,
+            SelectionChange::Model(Some(model_ref.clone())),
+        )
+        .await
+        .unwrap();
+
+    let session_view = manager.get_session(session.get()).await.unwrap();
+    let options = manager
+        .options_for_session(session, &session_view.execution.selection)
+        .await
+        .unwrap();
+    let _started = manager
+        .submit(crate::SessionUserRunRequest::new(
+            session.get(),
+            options,
+            text_doc("start long explanation"),
+        ))
+        .await
+        .unwrap();
+
+    // Wait until round 1 is actively streaming.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        round1_streaming.notified(),
+    )
+    .await
+    .expect("round 1 should start streaming");
+
+    // Steer mid-stream: must inject into the active execution and preempt round 1.
+    manager
+        .steer_input(session.get(), text_doc("switch to concise summary"))
+        .await
+        .unwrap();
+
+    // Execution must settle quickly (well under the 30s sleep in round 1).
+    let settle = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let active = manager
+                .kernel()
+                .reader
+                .active_executions(session, None, 10)
+                .await
+                .unwrap();
+            if active.executions.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(settle.is_ok(), "preempted execution should settle promptly");
+
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "provider should be called twice: preempted round 1 + steered round 2"
+    );
+    let prompts = captured_prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("switch to concise summary"),
+        "round 2 prompt must include steering message; got: {}",
+        prompts[1]
+    );
+    // Verify no second user turn / queued execution was created.
+    let history = manager
+        .kernel()
+        .reader
+        .history(session, None, 32)
+        .await
+        .unwrap();
+    let user_entries = history
+        .entries
+        .iter()
+        .filter(|e| matches!(e.payload, agena_storage::kernel::EntryPayload::User { .. }))
+        .count();
+    assert_eq!(
+        user_entries, 1,
+        "steering must inject into the active execution instead of creating a second queued turn"
+    );
+
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn steer_input_when_idle_submits_normal_turn() {
+    let model = ModelId::new("steer-model");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    let captured_prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut providers = ProviderRegistry::default();
+    providers.register(SteerTestProvider {
+        model: model.clone(),
+        calls: Arc::clone(&calls),
+        round1_streaming: Arc::new(tokio::sync::Notify::new()),
+        captured_prompts: Arc::clone(&captured_prompts),
+    });
+    let (manager, session) =
+        fixture_with_providers(RuntimeSessionManagerConfig::default(), providers).await;
+    let model_ref = agena_domain::ModelRef::new("steer-test", "steer-model");
+    manager
+        .kernel()
+        .sessions
+        .update_selection(
+            RequestId::new(),
+            session,
+            SelectionChange::Model(Some(model_ref)),
+        )
+        .await
+        .unwrap();
+
+    manager
+        .steer_input(session.get(), text_doc("hello from idle steer"))
+        .await
+        .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let active = manager
+                .kernel()
+                .reader
+                .active_executions(session, None, 10)
+                .await
+                .unwrap();
+            if active.executions.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("idle steer fallback execution should settle");
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let prompts = captured_prompts.lock().unwrap().clone();
+    assert!(prompts[0].contains("hello from idle steer"));
+
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
+#[test]
+fn delivery_text_formats_user_steer_payload() {
+    let formatted = super::super::deliveries::delivery_text(&serde_json::json!({
+        "kind": "user_steer",
+        "steer_id": "s1",
+        "text": "focus on tests only"
+    }))
+    .unwrap();
+    assert!(formatted.contains("focus on tests only"));
+    assert!(formatted.contains("User steering message"));
+
+    let empty = super::super::deliveries::delivery_text(&serde_json::json!({
+        "kind": "user_steer",
+        "steer_id": "s2",
+        "text": "   "
+    }));
+    assert!(empty.is_err());
 }

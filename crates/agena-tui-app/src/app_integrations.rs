@@ -415,11 +415,13 @@ impl App {
                 state.access_pending = None;
                 state.confirm = None;
                 state.error = None;
-            } else if key.code == KeyCode::Enter
+            } else if (key.code == KeyCode::Enter
                 && (state.confirm.is_some()
                     || key
                         .modifiers
-                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL))
+                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)))
+                || (key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL)
+                || (key.code == KeyCode::Char('\u{0013}') && key.modifiers.is_empty())
             {
                 self.submit_integration(&mut state);
             } else if state.accepts_text()

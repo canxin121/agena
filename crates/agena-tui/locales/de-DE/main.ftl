@@ -3074,7 +3074,7 @@ btw-send = Fragen
 btw-stop = Anhalten
 btw-loading = Antwort wird erstellt…
 side-return = Nebenansicht · zum übergeordneten Gespräch zurückkehren
-btw-input = BTW-Frage · Enter senden · Shift+Enter neue Zeile
+btw-input = BTW-Frage · Enter senden · Shift+Enter / Ctrl+J neue Zeile
 btw-clear = Leeren
 btw-copy = Kopieren
 btw-copied = BTW-Antwort kopiert
@@ -3278,7 +3278,7 @@ assistant-state_delivering = Preparing delivery
 assistant-state_completed = Completed
 assistant-state_cancelled = Cancelled
 assistant-keys = 1/2/3 tabs · ↑↓ select · Enter edit/toggle · s save · r refresh/reconfirm · d forget · p pause/resume · c cancel · Esc back
-assistant-formKeys = Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
+assistant-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
 
 ## Plugin integrations
 command-integrations-summary = Kanäle und Automatisierung
@@ -3309,7 +3309,7 @@ integrations-state_paused = Pausiert
 integrations-state_expired = Abgelaufen
 integrations-state_faulted = Prüfung nötig
 integrations-keys = Enter session · ↑↓ select · g provider · n new · a access · e enable · p pause · o poll · r refresh · PgUp/PgDn details · Esc back
-integrations-formKeys = Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
+integrations-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
 
 ## Scoped channel access
 channelAccess-title = Channel access
@@ -3377,7 +3377,7 @@ bot-conversation-keys = ↑↓ wählen · Enter öffnen · n lokaler Chat
     d Gespräch löschen · Tab Bot-Liste · Esc zurück
 bot-entry-keys = Enter/r erneut · l Bot-Liste · Esc zurück
 bot-confirm-keys = Enter bestätigen · Esc abbrechen
-bot-editor-keys = Ctrl+Enter/Alt+Enter anwenden · Esc zurück
+bot-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter anwenden · Esc zurück
 bot-form-keys = ↑↓ Feld · Enter ändern · s speichern
     r neu laden · Esc zurück
 bot-conversation-stop-delete-confirm = Dieses Gespräch stoppen und löschen? Laufende Arbeit wird gestoppt, wartende verworfen.
@@ -3420,7 +3420,7 @@ bot-avatar-size-error = Das Avatarbild darf höchstens 5 MiB groß sein
 bot-avatar-format-error = Gültiges PNG-, JPEG- oder WebP-Bild wählen
 bot-avatar-form-keys = ↑↓ Feld · Enter bearbeiten · s speichern
     d Avatar entfernen · r laden · Esc zurück
-bot-avatar-editor-keys = Ctrl+Enter/Alt+Enter anwenden · Esc abbrechen
+bot-avatar-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter anwenden · Esc abbrechen
     Lokales PNG/JPEG/WebP · bis zu 5 MiB
     Leer behält den gespeicherten Avatar.
 

@@ -303,6 +303,16 @@ impl App {
                     state.input.insert_explicit_newline();
                 }
             }
+            KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {
+                if let Some(state) = self.btw_sessions.get_mut(&id) {
+                    state.input.insert_explicit_newline();
+                }
+            }
+            KeyCode::Char('\u{000a}') if key.modifiers.is_empty() => {
+                if let Some(state) = self.btw_sessions.get_mut(&id) {
+                    state.input.insert_explicit_newline();
+                }
+            }
             KeyCode::Enter => self.handle_btw_action("btw-send"),
             KeyCode::PageUp => self.handle_btw_action("btw-scroll-up"),
             KeyCode::PageDown => self.handle_btw_action("btw-scroll-down"),

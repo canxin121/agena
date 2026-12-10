@@ -3134,7 +3134,7 @@ assistant-state_delivering = Preparando entrega
 assistant-state_completed = Completado
 assistant-state_cancelled = Cancelado
 assistant-keys = 1/2/3 tabs · ↑↓ select · Enter edit/toggle · s save · r refresh/reconfirm · d forget · p pause/resume · c cancel · Esc back
-assistant-formKeys = Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
+assistant-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
 
 ## Plugin integrations
 command-integrations-summary = Canales y automatización
@@ -3178,7 +3178,7 @@ integrations-conversationKind_group = Grupo
 integrations-conversationKind_public_channel = Canal público
 integrations-conversationKind_private_channel = Canal privado
 integrations-keys = Enter session · ↑↓ select · g provider · n new · a access · e enable · p pause · o poll · r refresh · PgUp/PgDn details · Esc back · v plataformas ·
-integrations-formKeys = Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
+integrations-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
 
 ## Scoped channel access
 channelAccess-title = Acceso al canal
@@ -3246,7 +3246,7 @@ bot-conversation-keys = ↑↓ elegir · Enter abrir · n chat local
     d eliminar conversación · Tab lista de Bots · Esc volver
 bot-entry-keys = Enter/r reintentar · l lista · Esc volver
 bot-confirm-keys = Enter confirmar · Esc cancelar
-bot-editor-keys = Ctrl+Enter/Alt+Enter aplicar · Esc cancelar
+bot-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter aplicar · Esc cancelar
 bot-form-keys = ↑↓ campo · Enter editar · s guardar
     r recargar perfil · Esc volver
 bot-conversation-stop-delete-confirm = ¿Detener esta conversación y eliminarla? Se detiene el trabajo en curso y se descarta la cola.
@@ -3289,7 +3289,7 @@ bot-avatar-size-error = La imagen del avatar no puede superar 5 MiB
 bot-avatar-format-error = Elige una imagen PNG, JPEG o WebP válida
 bot-avatar-form-keys = ↑↓ campo · Enter editar · s guardar
     d quitar avatar · r recargar · Esc volver
-bot-avatar-editor-keys = Ctrl+Enter/Alt+Enter aplicar · Esc cancelar
+bot-avatar-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter aplicar · Esc cancelar
     PNG/JPEG/WebP local · hasta 5 MiB
     Vacío conserva el avatar guardado.
 

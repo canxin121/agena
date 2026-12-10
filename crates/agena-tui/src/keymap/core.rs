@@ -44,6 +44,7 @@ pub(super) fn resolve(context: KeyContext, key: KeyEvent) -> Option<A> {
         },
         KeyContext::Transcript => match key.code {
             K::Enter if only_ctrl(key) => Some(A::EditFoldCount),
+            K::Char('=') if unmodified_or_shift(key) => Some(A::EditFoldCount),
             K::Char('k') if only_ctrl(key) => Some(A::PreviousMessage),
             K::Char('j') if only_ctrl(key) => Some(A::NextMessage),
             K::Char(digit @ '1'..='9') if unmodified(key) => {
@@ -58,6 +59,7 @@ pub(super) fn resolve(context: KeyContext, key: KeyEvent) -> Option<A> {
             K::Char('y') if unmodified(key) => Some(A::Copy),
             K::Char('Y') if unmodified_or_shift(key) => Some(A::YankLine),
             K::Enter if only_ctrl_shift(key) => Some(A::ExpandAll),
+            K::Char('A') if unmodified_or_shift(key) => Some(A::ExpandAll),
             K::Enter if unmodified(key) => Some(A::LoadOlderParts),
             K::Left | K::Char('h') if unmodified(key) => Some(A::MoveLeft),
             K::Right | K::Char('l') if unmodified(key) => Some(A::MoveRight),

@@ -443,11 +443,13 @@ impl App {
             if key.code == KeyCode::Esc && !state.busy {
                 state.edit = None;
                 state.error = None;
-            } else if key.code == KeyCode::Enter
+            } else if (key.code == KeyCode::Enter
                 && (key
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
-                    || !state.accepts_text())
+                    || !state.accepts_text()))
+                || (key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL)
+                || (key.code == KeyCode::Char('\u{0013}') && key.modifiers.is_empty())
             {
                 self.commit_assistant_edit(&mut state);
             } else if state.accepts_text()

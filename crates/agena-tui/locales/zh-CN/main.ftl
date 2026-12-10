@@ -2242,7 +2242,7 @@ btw-send = 提问
 btw-stop = 停止
 btw-loading = 正在回答…
 side-return = Side · 返回原会话
-btw-input = BTW 问题 · Enter 发送 · Shift+Enter 换行
+btw-input = BTW 问题 · Enter 发送 · Shift+Enter / Ctrl+J 换行
 btw-clear = 清除
 btw-copy = 复制
 btw-copied = 已复制 BTW 回答
@@ -2832,7 +2832,7 @@ assistant-state_delivering = 准备投递
 assistant-state_completed = 已完成
 assistant-state_cancelled = 已取消
 assistant-keys = 1/2/3切换 · ↑↓选择 · Enter编辑/切换 · s保存 · r刷新并重新确认 · d删记忆 · p暂停/恢复 · c取消提醒 · Esc返回
-assistant-formKeys = Ctrl+Enter / Alt+Enter保存编辑 · Enter换行或确认 · Esc关闭
+assistant-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter保存编辑 · Enter换行或确认 · Esc关闭
 
 ## Plugin integrations
 command-integrations-summary = 聊天渠道与自动工作
@@ -2876,7 +2876,7 @@ integrations-conversationKind_group = 群聊
 integrations-conversationKind_public_channel = 公开频道
 integrations-conversationKind_private_channel = 私有频道
 integrations-keys = Enter会话 · ↑↓选择连接 · g切换插件 · n新建 · a权限 · e启用 · p暂停 · o检查 · r刷新 · PgUp/PgDn详情 · Esc返回 · v平台总览 ·
-integrations-formKeys = Ctrl+Enter / Alt+Enter保存草稿 · Enter换行 · Esc关闭。保存后需单独确认启用。
+integrations-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter保存草稿 · Enter换行 · Esc关闭。保存后需单独确认启用。
 
 ## Scoped channel access
 channelAccess-title = 渠道权限
@@ -2944,7 +2944,7 @@ bot-conversation-keys = ↑↓ 选择 · Enter 打开 · n 本机会话
     d 删除会话 · Tab Bot 列表 · Esc 返回
 bot-entry-keys = Enter/r 重试 · l Bot 列表 · Esc 返回
 bot-confirm-keys = Enter 确认 · Esc 取消
-bot-editor-keys = Ctrl+Enter/Alt+Enter 应用 · Esc 取消
+bot-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 应用 · Esc 取消
 bot-form-keys = ↑↓ 字段 · Enter 编辑 · s 保存
     r 重新加载 · Esc 返回
 bot-conversation-stop-delete-confirm = 停止执行并删除这条会话？正在执行的工作会停止，排队的工作会丢弃。
@@ -2991,7 +2991,7 @@ bot-avatar-size-error = 头像图片不能超过 5 MiB
 bot-avatar-format-error = 请选择有效的 PNG、JPEG 或 WebP 图片
 bot-avatar-form-keys = ↑↓ 字段 · Enter 编辑 · s 保存
     d 移除头像 · r 重载 · Esc 返回
-bot-avatar-editor-keys = Ctrl+Enter/Alt+Enter 应用 · Esc 取消
+bot-avatar-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 应用 · Esc 取消
     本地 PNG/JPEG/WebP · 最大 5 MiB
     留空保留已保存的头像。
 

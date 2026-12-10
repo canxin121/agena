@@ -598,10 +598,12 @@ impl App {
                 if let Some(form) = self.bot.form.as_mut() {
                     form.edit = None;
                 }
-            } else if key.code == KeyCode::Enter
+            } else if (key.code == KeyCode::Enter
                 && key
                     .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
+                || (key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL)
+                || (key.code == KeyCode::Char('\u{0013}') && key.modifiers.is_empty())
             {
                 let create_profile_def = self.bot.form.as_ref().and_then(|form| {
                     (form.index == BOT_PROFILE_FIELD)

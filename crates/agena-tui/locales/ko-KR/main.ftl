@@ -2880,7 +2880,7 @@ btw-send = 질문
 btw-stop = 중지
 btw-loading = 답변 중…
 side-return = 사이드 대화 · 상위로 돌아가기
-btw-input = BTW 질문 · Enter 전송 · Shift+Enter 줄바꿈
+btw-input = BTW 질문 · Enter 전송 · Shift+Enter / Ctrl+J 줄바꿈
 btw-clear = 지우기
 btw-copy = 복사
 btw-copied = BTW 답변을 복사했습니다
@@ -3128,7 +3128,7 @@ assistant-state_delivering = Preparing delivery
 assistant-state_completed = Completed
 assistant-state_cancelled = Cancelled
 assistant-keys = 1/2/3 tabs · ↑↓ select · Enter edit/toggle · s save · r refresh/reconfirm · d forget · p pause/resume · c cancel · Esc back
-assistant-formKeys = Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
+assistant-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
 
 ## Plugin integrations
 command-integrations-summary = 채널과 자동화
@@ -3159,7 +3159,7 @@ integrations-state_paused = 일시 중지
 integrations-state_expired = 만료
 integrations-state_faulted = 확인 필요
 integrations-keys = Enter session · ↑↓ select · g provider · n new · a access · e enable · p pause · o poll · r refresh · PgUp/PgDn details · Esc back
-integrations-formKeys = Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
+integrations-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
 
 ## Scoped channel access
 channelAccess-title = Channel access
@@ -3227,7 +3227,7 @@ bot-conversation-keys = ↑↓ 선택 · Enter 열기 · n 로컬 대화
     d 대화 삭제 · Tab Bot 목록 · Esc 뒤로
 bot-entry-keys = Enter/r 재시도 · l Bot 목록 · Esc 뒤로
 bot-confirm-keys = Enter 확인 · Esc 취소
-bot-editor-keys = Ctrl+Enter/Alt+Enter 적용 · Esc 취소
+bot-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 적용 · Esc 취소
 bot-form-keys = ↑↓ 항목 · Enter 편집 · s 저장
     r 다시 불러오기 · Esc 뒤로
 bot-conversation-stop-delete-confirm = 이 대화를 중지하고 삭제할까요? 실행 중인 작업은 중지되고 대기 중인 작업은 버려집니다.
@@ -3270,7 +3270,7 @@ bot-avatar-size-error = 아바타 이미지는 5 MiB 이하여야 합니다
 bot-avatar-format-error = 유효한 PNG, JPEG 또는 WebP 이미지를 선택하세요
 bot-avatar-form-keys = ↑↓ 필드 · Enter 편집 · s 저장
     d 이미지 삭제 · r 새로고침 · Esc 뒤로
-bot-avatar-editor-keys = Ctrl+Enter/Alt+Enter 적용 · Esc 취소
+bot-avatar-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 적용 · Esc 취소
     로컬 PNG/JPEG/WebP · 최대 5 MiB
     비워 두면 저장된 아바타를 유지합니다.
 

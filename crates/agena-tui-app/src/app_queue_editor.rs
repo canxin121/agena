@@ -157,8 +157,10 @@ impl App {
         if key.code == KeyCode::Esc {
             return true;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter)
+        if (key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
+            || (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::ALT))
+            || (key.code == KeyCode::Char('\u{0013}') && key.modifiers.is_empty())
         {
             let document = dialog.document();
             if document.is_empty() {

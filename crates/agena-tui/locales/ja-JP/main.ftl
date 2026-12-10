@@ -2928,7 +2928,7 @@ btw-send = 質問
 btw-stop = 停止
 btw-loading = 回答中…
 side-return = サイド · 親に戻る
-btw-input = BTW の質問 · Enter 送信 · Shift+Enter 改行
+btw-input = BTW の質問 · Enter 送信 · Shift+Enter / Ctrl+J 改行
 btw-clear = 消去
 btw-copy = コピー
 btw-copied = BTW の回答をコピーしました
@@ -3132,7 +3132,7 @@ assistant-state_delivering = Preparing delivery
 assistant-state_completed = Completed
 assistant-state_cancelled = Cancelled
 assistant-keys = 1/2/3 tabs · ↑↓ select · Enter edit/toggle · s save · r refresh/reconfirm · d forget · p pause/resume · c cancel · Esc back
-assistant-formKeys = Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
+assistant-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save edit · Enter newline/confirm · Esc close
 
 ## Plugin integrations
 command-integrations-summary = チャネルと自動化
@@ -3163,7 +3163,7 @@ integrations-state_paused = 一時停止
 integrations-state_expired = 期限切れ
 integrations-state_faulted = 確認が必要
 integrations-keys = Enter session · ↑↓ select · g provider · n new · a access · e enable · p pause · o poll · r refresh · PgUp/PgDn details · Esc back
-integrations-formKeys = Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
+integrations-formKeys = Ctrl+S / Ctrl+Enter / Alt+Enter save draft · Enter newline · Esc close. Enable requires separate confirmation.
 
 ## Scoped channel access
 channelAccess-title = Channel access
@@ -3231,7 +3231,7 @@ bot-conversation-keys = ↑↓ 選択 · Enter 開く · n ローカル会話
     d 会話を削除 · Tab Bot 一覧 · Esc 戻る
 bot-entry-keys = Enter/r 再試行 · l Bot 一覧 · Esc 戻る
 bot-confirm-keys = Enter 確認 · Esc キャンセル
-bot-editor-keys = Ctrl+Enter/Alt+Enter 適用 · Esc 取消
+bot-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 適用 · Esc 取消
 bot-form-keys = ↑↓ 項目 · Enter 編集 · s 保存
     r 再読み込み · Esc 戻る
 bot-conversation-stop-delete-confirm = この会話を停止して削除しますか？実行中の処理は停止し、待機中の処理は破棄されます。
@@ -3274,7 +3274,7 @@ bot-avatar-size-error = アバター画像は 5 MiB 以下にしてください
 bot-avatar-format-error = 有効な PNG、JPEG、WebP 画像を選択してください
 bot-avatar-form-keys = ↑↓ 項目 · Enter 編集 · s 保存
     d 画像削除 · r 再読込 · Esc 戻る
-bot-avatar-editor-keys = Ctrl+Enter/Alt+Enter 適用 · Esc 取消
+bot-avatar-editor-keys = Ctrl+S / Ctrl+Enter / Alt+Enter 適用 · Esc 取消
     ローカル PNG/JPEG/WebP · 最大 5 MiB
     空欄で保存済みアバターを維持。
 

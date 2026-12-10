@@ -72,8 +72,13 @@ pub fn input_dialog_action(key: KeyEvent, multiline: bool) -> Option<InputDialog
         return Some(InputDialogAction::Close);
     }
     if multiline {
-        return (matches!(key.code, KeyCode::Char('s')) && key.modifiers == KeyModifiers::CONTROL)
-            .then_some(InputDialogAction::Submit);
+        let submit = (matches!(key.code, KeyCode::Char('s')) && key.modifiers == KeyModifiers::CONTROL)
+            || (matches!(key.code, KeyCode::Char('\u{0013}')) && key.modifiers.is_empty())
+            || (matches!(key.code, KeyCode::Enter)
+                && key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+        return submit.then_some(InputDialogAction::Submit);
     }
     (matches!(key.code, KeyCode::Enter) && key.modifiers.is_empty())
         .then_some(InputDialogAction::Submit)

@@ -463,6 +463,11 @@ impl Editor {
                 code: KeyCode::Char('a'),
                 modifiers: KeyModifiers::CONTROL,
                 ..
+            }
+            | KeyEvent {
+                code: KeyCode::Left,
+                modifiers: KeyModifiers::SUPER,
+                ..
             } => {
                 self.move_home(true);
             }
@@ -515,6 +520,11 @@ impl Editor {
             | KeyEvent {
                 code: KeyCode::Char('e'),
                 modifiers: KeyModifiers::CONTROL,
+                ..
+            }
+            | KeyEvent {
+                code: KeyCode::Right,
+                modifiers: KeyModifiers::SUPER,
                 ..
             } => {
                 self.move_end(true);
@@ -669,14 +679,47 @@ impl Editor {
                     self.delete();
                 }
             }
-            // Forward word deletion (Option+Delete on macOS, Ctrl+Delete on
-            // Windows/Linux).
+            // Forward word deletion (Option+Delete / Alt+D on macOS/Emacs,
+            // Ctrl+Delete on Windows/Linux).
             KeyEvent {
                 code: KeyCode::Delete,
                 modifiers,
                 ..
             } if modifiers == KeyModifiers::ALT || modifiers == KeyModifiers::CONTROL => {
                 self.delete_forward_word();
+            }
+            KeyEvent {
+                code: KeyCode::Char('d'),
+                modifiers: KeyModifiers::ALT,
+                ..
+            } => {
+                self.delete_forward_word();
+            }
+            // macOS Cmd+Backspace deletes to the start of the current line.
+            KeyEvent {
+                code: KeyCode::Backspace,
+                modifiers: KeyModifiers::SUPER,
+                ..
+            } => {
+                self.kill_to_start_of_line(multiline);
+            }
+            // Multiline newline insertion (Enter, Shift+Enter, or universal Ctrl+J).
+            KeyEvent {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
+                ..
+            }
+            | KeyEvent {
+                code: KeyCode::Char('j'),
+                modifiers: KeyModifiers::CONTROL,
+                ..
+            }
+            | KeyEvent {
+                code: KeyCode::Char('\u{000a}'),
+                modifiers: KeyModifiers::NONE,
+                ..
+            } if multiline => {
+                self.insert_newline();
             }
             KeyEvent {
                 code: KeyCode::Char('\u{0004}'),

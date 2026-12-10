@@ -46,6 +46,7 @@ impl Default for ComposerKeyBindings {
             queue: vec![
                 KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
                 KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
+                KeyChord::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
             ],
             newline: vec![
                 KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
@@ -71,7 +72,9 @@ impl ComposerKeyBindings {
         if self.submit.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::Submit);
         }
-        if self.newline.iter().any(|chord| chord.matches(event)) {
+        if self.newline.iter().any(|chord| chord.matches(event))
+            || self.matches_legacy_ctrl_char(&self.newline, event, 'j', '\u{000a}')
+        {
             return Some(ComposerAction::Newline);
         }
         if self.clear_input.iter().any(|chord| chord.matches(event)) {
@@ -95,7 +98,7 @@ impl ComposerKeyBindings {
             return Some(ComposerAction::AttachFile);
         }
         if self.insert_content.iter().any(|chord| chord.matches(event))
-            || self.matches_legacy_ctrl_a(event)
+            || self.matches_legacy_ctrl_char(&self.insert_content, event, 'a', '\u{0001}')
         {
             return Some(ComposerAction::InsertContent);
         }
@@ -116,7 +119,9 @@ impl ComposerKeyBindings {
         if self.focus_items.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::FocusItems);
         }
-        if self.queue.iter().any(|chord| chord.matches(event)) {
+        if self.queue.iter().any(|chord| chord.matches(event))
+            || self.matches_legacy_ctrl_char(&self.queue, event, 's', '\u{0013}')
+        {
             return Some(ComposerAction::Queue);
         }
         if self.edit_queue.iter().any(|chord| chord.matches(event)) {
@@ -128,14 +133,21 @@ impl ComposerKeyBindings {
         None
     }
 
-    /// In terminals without an enhanced keyboard protocol, Ctrl+A can arrive
-    /// as the raw SOH control byte. Preserve the configured Ctrl+A binding so
-    /// the unified command/file insertion picker works in both encodings.
-    fn matches_legacy_ctrl_a(&self, event: &KeyEvent) -> bool {
-        event.code == KeyCode::Char('\u{0001}')
+    /// In terminals without an enhanced keyboard protocol (e.g. default tmux,
+    /// mobile SSH clients, or legacy ANSI terminals), Ctrl+<letter> can arrive
+    /// as a raw ASCII control byte. Preserve configured Ctrl bindings in both
+    /// encodings.
+    fn matches_legacy_ctrl_char(
+        &self,
+        bindings: &[KeyChord],
+        event: &KeyEvent,
+        letter: char,
+        control_char: char,
+    ) -> bool {
+        event.code == KeyCode::Char(control_char)
             && event.modifiers.is_empty()
-            && self.insert_content.iter().any(|chord| {
-                chord.code == KeyCode::Char('a') && chord.modifiers == KeyModifiers::CONTROL
+            && bindings.iter().any(|chord| {
+                chord.code == KeyCode::Char(letter) && chord.modifiers == KeyModifiers::CONTROL
             })
     }
 }
@@ -179,6 +191,23 @@ mod tests {
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Some(ComposerAction::Newline)
+        );
+        // Universal fallback keys for tmux / mobile SSH / legacy terminals.
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Queue)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('\u{0013}'), KeyModifiers::NONE)),
+            Some(ComposerAction::Queue)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Newline)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('\u{000a}'), KeyModifiers::NONE)),
             Some(ComposerAction::Newline)
         );
     }

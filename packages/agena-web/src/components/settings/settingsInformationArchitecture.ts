@@ -481,7 +481,10 @@ const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
 ]
 
 /** One task row per intent, including search terms from every contained legacy page. */
-export function buildSettingsNavigationCategories(): SettingsSidebarTab[] {
+export function buildSettingsNavigationCategories(
+  options: { includeKeyboardShortcuts?: boolean } = {},
+): SettingsSidebarTab[] {
+  const includeKeyboardShortcuts = options.includeKeyboardShortcuts !== false
   const pages = new Map(
     SETTINGS_CATEGORIES.flatMap((category) => category.tasks.map((task) => task.section)).map((section) => [
       section,
@@ -497,7 +500,9 @@ export function buildSettingsNavigationCategories(): SettingsSidebarTab[] {
     children: category.tasks.map((task) => {
       const relatedViews = [...(task.relatedViews || [task.view])]
       const related = (pages.get(task.section) || []).filter((page) => relatedViews.includes(page.id))
-      const customTargets = task.searchTargets ? task.searchTargets() : []
+      const customTargets = (task.searchTargets ? task.searchTargets() : []).filter(
+        (target) => includeKeyboardShortcuts || target.hash !== '#settings-shortcuts',
+      )
       return {
         id: task.id,
         section: task.section,

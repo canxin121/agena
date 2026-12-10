@@ -259,7 +259,7 @@ function goToSettingsDestination(destination: SettingsSidebarDestination) {
   if (ui.isCompactLayout) ui.setSessionSwitcherOpen(false)
 }
 
-const tabs = computed(() => buildSettingsNavigationCategories())
+const tabs = computed(() => buildSettingsNavigationCategories({ includeKeyboardShortcuts: ui.hasHardwareKeyboard }))
 
 async function refreshSettingsSidebar() {
   // Configuration editors refresh in place so unsaved drafts survive.

@@ -99,7 +99,7 @@ composer-placeholder = 輸入給 Agena。游標在開頭時按上鍵查看歷史
 status-global = / 向下搜尋 | ? 向上搜尋 | Ctrl+C 離開選單
 status-sessions = 工作階段：/sessions
 status-transcript = 查看：i 進入插入 | j/k 捲動 | / 搜尋 | c 複製上一則 | y 複製
-status-composer = 插入：Esc 返回查看 | Ctrl+Enter 立即送出 | Ctrl+J 換行 | 開頭按上鍵查看歷史 | / 指令 | Ctrl+G 項目 | Ctrl+R 輸入 | Ctrl+L 權限
+status-composer = 插入：Esc 返回查看 | Enter 送出/插話 | Ctrl+S / Alt+Enter 排隊 | Ctrl+J 換行 | 開頭按上鍵查看歷史 | / 指令 | Ctrl+G 項目 | Ctrl+R 輸入 | Ctrl+L 權限
 
 help-title = 說明
 help-header = Agena TUI
@@ -116,7 +116,7 @@ help-transcript-line-5 = g/G 跳到頂部或底部
 help-transcript-line-6 = / 向下搜尋，? 向上搜尋；n 沿目前方向繼續，N 反向跳轉
 help-transcript-line-7 = c 複製最後一則 assistant 訊息，y 複製已載入全文，Y 複製目前可見視窗
 help-section-composer = 輸入區
-help-composer-line-1 = Esc 返回查看模式；Enter / Ctrl+Enter 傳送，AI 工作中會排隊等候
+help-composer-line-1 = Esc 返回查看模式；Enter 送出或在 AI 工作中插話；Ctrl+S / Alt+Enter 排隊等候
 help-composer-line-2 = Shift+Enter 或 Ctrl+J 插入換行
 help-composer-line-3 = Ctrl+A/E/B/F/P/N 移動，Ctrl+Left/Right 以詞跳轉
 help-composer-line-4 = Ctrl+H/D/W/U/K/Y 依 shell 或編輯器習慣編輯

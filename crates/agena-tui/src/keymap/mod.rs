@@ -249,7 +249,15 @@ pub enum KeyAction {
 }
 
 /// Resolves a `KeyEvent` in `context` to a semantic `KeyAction`, if bound.
-pub fn resolve(context: KeyContext, key: KeyEvent) -> Option<KeyAction> {
+pub fn resolve(context: KeyContext, mut key: KeyEvent) -> Option<KeyAction> {
+    // Normalize CapsLock / Windows ConPTY uppercase Ctrl+<letter> (without Shift)
+    // so every Ctrl shortcut resolves consistently across terminals and OSes.
+    if only_ctrl(key)
+        && let crossterm::event::KeyCode::Char(c) = key.code
+        && c.is_ascii_uppercase()
+    {
+        key.code = crossterm::event::KeyCode::Char(c.to_ascii_lowercase());
+    }
     match context {
         KeyContext::Global
         | KeyContext::Main

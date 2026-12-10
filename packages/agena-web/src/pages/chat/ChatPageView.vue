@@ -1265,7 +1265,7 @@ const mobileHeaderSubtitle = computed(() => {
                           class="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           :title="t('chat.page.primary.steerTooltip')"
                           :aria-label="t('chat.page.primary.steer')"
-                          aria-keyshortcuts="Alt+Enter"
+                          :aria-keyshortcuts="ui.hasHardwareKeyboard ? 'Alt+Enter' : undefined"
                           @click="ctx.steerExternalAgent"
                         >
                           <RiCornerDownRightLine class="h-3.5 w-3.5 shrink-0" />

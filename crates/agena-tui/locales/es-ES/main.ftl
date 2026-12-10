@@ -101,7 +101,7 @@ composer-placeholder = Mensaje para Agena. Arriba al inicio abre el historial. /
 status-global = / busca abajo | ? busca arriba | Ctrl+C: opciones de salida
 status-sessions = Sesiones: /sessions
 status-transcript = VIEW: i inserta | j/k desplaza | / busca | c copia ultima | y copia
-status-composer = INSERT: Esc vuelve | Ctrl+Enter envia ahora | Ctrl+J nueva linea | Arriba al inicio historial | / comandos | Ctrl+G items | Ctrl+R entrada | Ctrl+L aprobacion
+status-composer = INSERT: Esc vuelve | Enter enviar/dirigir | Ctrl+S / Alt+Enter cola | Ctrl+J nueva linea | Arriba historial | / comandos | Ctrl+G items | Ctrl+R entrada | Ctrl+L aprobacion
 
 help-title = Ayuda
 help-header = Agena TUI
@@ -118,7 +118,7 @@ help-transcript-line-5 = g/G salta al inicio o al final
 help-transcript-line-6 = / busca hacia abajo y ? hacia arriba; n repite la direccion y N la invierte
 help-transcript-line-7 = c copia el ultimo mensaje del asistente, y copia la transcripcion cargada, Y copia la vista visible
 help-section-composer = Editor
-help-composer-line-1 = Esc vuelve a VIEW; Enter / Ctrl+Enter envía y pone en cola mientras trabaja la IA
+help-composer-line-1 = Esc vuelve a VIEW; Enter envía o dirige el trabajo activo; Ctrl+S / Alt+Enter pone en cola
 help-composer-line-2 = Shift+Enter o Ctrl+J inserta salto de linea
 help-composer-line-3 = Ctrl+A/E/B/F/P/N mueven, Ctrl+Left/Right saltan por palabra
 help-composer-line-4 = Ctrl+H/D/W/U/K/Y editan como shell o editor

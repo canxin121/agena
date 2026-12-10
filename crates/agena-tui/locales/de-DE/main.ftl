@@ -67,7 +67,7 @@ composer-placeholder = Nachricht an Agena. Up am Anfang oeffnet den Verlauf. / B
 status-global = / abwaerts suchen | ? aufwaerts suchen | Ctrl+C: Beenden-Menü
 status-sessions = Sitzungen: /sessions
 status-transcript = VIEW: i Eingabe | j/k scrollen | / suchen | c letzte kopieren | y kopieren
-status-composer = INSERT: Esc zurueck | Ctrl+Enter jetzt senden | Ctrl+J neue Zeile | Up am Anfang Verlauf | / Befehle | Ctrl+G Items | Ctrl+R Eingabe | Ctrl+L Freigabe
+status-composer = INSERT: Esc zurueck | Enter senden/steuern | Ctrl+S / Alt+Enter einreihen | Ctrl+J neue Zeile | Up Verlauf | / Befehle | Ctrl+G Items | Ctrl+R Eingabe | Ctrl+L Freigabe
 
 help-title = Hilfe
 help-header = Agena TUI
@@ -84,7 +84,7 @@ help-transcript-line-5 = g/G springt zum Anfang oder Ende
 help-transcript-line-6 = / sucht abwaerts, ? sucht aufwaerts; n folgt der Richtung, N kehrt sie um
 help-transcript-line-7 = c kopiert die letzte Assistant-Nachricht, y das geladene Transkript, Y den sichtbaren Bereich
 help-section-composer = Eingabe
-help-composer-line-1 = Esc wechselt zu VIEW; Enter / Ctrl+Enter sendet und reiht bei aktiver Arbeit ein
+help-composer-line-1 = Esc wechselt zu VIEW; Enter sendet oder steuert aktive Arbeit; Ctrl+S / Alt+Enter reiht ein
 help-composer-line-2 = Shift+Enter oder Ctrl+J fuegt einen Zeilenumbruch ein
 help-composer-line-3 = Ctrl+A/E/B/F/P/N bewegen, Ctrl+Left/Right springen wortweise
 help-composer-line-4 = Ctrl+H/D/W/U/K/Y bearbeiten wie in Shell oder Editor

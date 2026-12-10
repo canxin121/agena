@@ -16,8 +16,22 @@ impl KeyChord {
     }
 
     /// Returns `true` if `event` has the same key code and modifiers as this chord.
+    ///
+    /// For `Ctrl+<letter>` chords without `Shift`, ASCII letter case is ignored
+    /// so CapsLock or Windows ConPTY uppercase control events still match.
     pub fn matches(&self, event: &KeyEvent) -> bool {
-        event.code == self.code && event.modifiers == self.modifiers
+        if event.modifiers != self.modifiers {
+            return false;
+        }
+        if self.modifiers.contains(KeyModifiers::CONTROL)
+            && !self.modifiers.contains(KeyModifiers::SHIFT)
+            && let (KeyCode::Char(expected), KeyCode::Char(actual)) = (self.code, event.code)
+            && expected.is_ascii_alphabetic()
+            && actual.is_ascii_alphabetic()
+        {
+            return expected.eq_ignore_ascii_case(&actual);
+        }
+        event.code == self.code
     }
 }
 
@@ -208,6 +222,15 @@ mod tests {
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Char('\u{000a}'), KeyModifiers::NONE)),
+            Some(ComposerAction::Newline)
+        );
+        // CapsLock / Windows ConPTY uppercase Ctrl+<letter> events still match.
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('S'), KeyModifiers::CONTROL)),
+            Some(ComposerAction::Queue)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL)),
             Some(ComposerAction::Newline)
         );
     }

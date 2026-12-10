@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import { detectOsPlatform } from '../src/lib/device'
 import { displayShortcutBindings, formatShortcut } from '../src/app/runtime/keyboardShortcutActions'
+import { buildSettingsNavigationCategories } from '../src/components/settings/settingsInformationArchitecture'
 
 function mockNavigator(opts: {
   userAgent?: string
@@ -92,5 +93,18 @@ describe('formatShortcut and displayShortcutBindings', () => {
     expect(displayShortcutBindings('composer', {}, 'windows')).toEqual(['Alt+Shift+KeyI'])
     expect(displayShortcutBindings('composer', {}, 'linux')).toEqual(['Alt+Shift+KeyI'])
     expect(displayShortcutBindings('composer', { composer: ['Meta+KeyI'] }, 'windows')).toEqual(['Meta+KeyI'])
+  })
+})
+
+describe('settings navigation on touch-only devices', () => {
+  test('omits #settings-shortcuts search target when hardware keyboard is absent', () => {
+    const withKb = buildSettingsNavigationCategories({ includeKeyboardShortcuts: true })
+    const withoutKb = buildSettingsNavigationCategories({ includeKeyboardShortcuts: false })
+    const hasShortcutHash = (categories: typeof withKb) =>
+      categories.some((cat) =>
+        cat.children.some((child) => (child.searchTargets || []).some((t) => t.hash === '#settings-shortcuts')),
+      )
+    expect(hasShortcutHash(withKb)).toBe(true)
+    expect(hasShortcutHash(withoutKb)).toBe(false)
   })
 })

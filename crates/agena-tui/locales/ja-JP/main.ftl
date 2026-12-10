@@ -214,7 +214,7 @@ composer-placeholder = Agena へ入力。先頭で Up を押すと履歴。/ コ
 status-global = / 下方向検索 | ? 上方向検索 | Ctrl+C 終了メニュー
 status-sessions = セッション: /sessions
 status-transcript = VIEW: i で入力 | j/k スクロール | / 検索 | c 最後をコピー | y コピー
-status-composer = INSERT: Esc で戻る | Ctrl+Enter 今すぐ送信 | Ctrl+J 改行 | 先頭で Up 履歴 | / コマンド | Ctrl+G アイテム | Ctrl+R 入力 | Ctrl+L 承認
+status-composer = INSERT: Esc で戻る | Enter 送信/割込 | Ctrl+S / Alt+Enter キュー | Ctrl+J 改行 | 先頭で Up 履歴 | / コマンド | Ctrl+G アイテム | Ctrl+R 入力 | Ctrl+L 承認
 
 help-title = ヘルプ
 help-header = Agena TUI
@@ -231,7 +231,7 @@ help-transcript-line-5 = g/G で先頭または末尾へ移動
 help-transcript-line-6 = / で下方向、? で上方向に検索し、n で同方向、N で逆方向に移動
 help-transcript-line-7 = c で最後の assistant メッセージをコピー、y で全文コピー、Y で表示範囲をコピー
 help-section-composer = 入力欄
-help-composer-line-1 = Esc で VIEW に戻る；Enter / Ctrl+Enter で送信し、AI の処理中はキューで待機
+help-composer-line-1 = Esc で VIEW に戻る；Enter で送信または処理中に割り込み、Ctrl+S / Alt+Enter でキューに追加
 help-composer-line-2 = Shift+Enter または Ctrl+J で改行
 help-composer-line-3 = Ctrl+A/E/B/F/P/N で移動、Ctrl+Left/Right で単語単位移動
 help-composer-line-4 = Ctrl+H/D/W/U/K/Y で shell や editor 風に編集

@@ -119,6 +119,21 @@ export function installKeyboardShortcuts(): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented || isImeComposing(e)) return
     const terminalOwnsInput = e.target instanceof Element && Boolean(e.target.closest('.xterm'))
+    // On macOS/iOS, Ctrl+H is native Cocoa backward-delete inside text fields.
+    // Preserve it unless the user explicitly customized the help shortcut.
+    if (
+      ui.isApplePlatform &&
+      keyboardOverrides.value.help === undefined &&
+      !terminalOwnsInput &&
+      e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.code === 'KeyH' &&
+      isTextEditingTarget(e.target)
+    ) {
+      return
+    }
     const action = resolveAppShortcut(e, terminalOwnsInput, keyboardOverrides.value)
     if (hasOpenKeyboardOverlay()) {
       if (action) e.preventDefault()

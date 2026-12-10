@@ -101,7 +101,7 @@ composer-placeholder = Agena에 입력. 맨 앞에서 Up을 누르면 기록. / 
 status-global = / 아래 검색 | ? 위 검색 | Ctrl+C 종료 메뉴
 status-sessions = 세션: /sessions
 status-transcript = VIEW: i 입력 | j/k 스크롤 | / 검색 | c 마지막 복사 | y 복사
-status-composer = INSERT: Esc 돌아가기 | Ctrl+Enter 즉시 전송 | Ctrl+J 줄바꿈 | 맨 앞에서 Up 기록 | / 명령 | Ctrl+G 항목 | Ctrl+R 입력 | Ctrl+L 승인
+status-composer = INSERT: Esc 돌아가기 | Enter 전송/개입 | Ctrl+S / Alt+Enter 대기열 | Ctrl+J 줄바꿈 | 맨 앞에서 Up 기록 | / 명령 | Ctrl+G 항목 | Ctrl+R 입력 | Ctrl+L 승인
 
 help-title = 도움말
 help-header = Agena TUI
@@ -118,7 +118,7 @@ help-transcript-line-5 = g/G 로 맨 위 또는 맨 아래 이동
 help-transcript-line-6 = / 는 아래로, ? 는 위로 검색하며 n 은 같은 방향, N 은 반대 방향으로 이동
 help-transcript-line-7 = c 마지막 assistant 메시지 복사, y 전체 복사, Y 보이는 영역 복사
 help-section-composer = 입력창
-help-composer-line-1 = Esc로 VIEW 복귀; Enter / Ctrl+Enter로 전송하며 AI 작업 중에는 대기열에 저장
+help-composer-line-1 = Esc로 VIEW 복귀; Enter로 전송하거나 작업 중 개입, Ctrl+S / Alt+Enter로 대기열에 저장
 help-composer-line-2 = Shift+Enter 또는 Ctrl+J 줄바꿈
 help-composer-line-3 = Ctrl+A/E/B/F/P/N 이동, Ctrl+Left/Right 단어 이동
 help-composer-line-4 = Ctrl+H/D/W/U/K/Y 로 shell 또는 editor 스타일 편집

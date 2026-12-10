@@ -170,9 +170,10 @@ impl GeminiAdapter {
         let mut user = UserContent::default();
         for run in &request.turns {
             if run.role == Role::System {
-                let text = run.as_text_lossy();
-                if !text.trim().is_empty() {
-                    system_chunks.push(text);
+                if let Some(text) =
+                    crate::provider::format_inline_system_reminder(&run.as_text_lossy())
+                {
+                    user.parts.push(GeminiPart::text(text));
                 }
                 continue;
             }

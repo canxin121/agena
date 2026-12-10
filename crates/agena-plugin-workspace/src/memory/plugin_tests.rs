@@ -358,8 +358,8 @@ fn list_and_record_display_fields_are_bounded_even_with_huge_frontmatter() {
 #[test]
 fn recall_lands_before_the_current_request_and_never_rewrites_history() {
     // Two turns of a real conversation. Recall for turn two belongs just before
-    // turn two's user message; placing it at index 0 would move every earlier
-    // message and invalidate the provider-cached prefix.
+    // turn two's user message as a cache-safe user message; placing it at index 0
+    // or using role="system" would invalidate the provider-cached prefix.
     let messages = vec![
         ChatMessage::system("base system"),
         ChatMessage::user("first request"),
@@ -368,25 +368,448 @@ fn recall_lands_before_the_current_request_and_never_rewrites_history() {
     ];
     let insert_at = recall_insert_index(&messages);
     assert_eq!(insert_at, 3);
-    let mut projected = messages.clone();
-    projected.insert(insert_at, ChatMessage::system("recalled context"));
+    let projected = inject_recalled_memory(
+        messages.clone(),
+        format_memory_context_message("recalled context\n"),
+    )
+    .messages
+    .unwrap();
     assert_eq!(
         projected[..insert_at]
             .iter()
-            .map(|message| &message.content)
+            .map(|message| (&message.role, &message.content))
             .collect::<Vec<_>>(),
         messages[..insert_at]
             .iter()
-            .map(|message| &message.content)
+            .map(|message| (&message.role, &message.content))
             .collect::<Vec<_>>(),
         "everything before the current request must stay byte-identical"
     );
-    assert_eq!(projected[insert_at].content, json!("recalled context"));
+    assert_eq!(projected[insert_at].role, "user");
+    assert_eq!(
+        projected[insert_at].content,
+        json!("<memory-context>\nrecalled context\n</memory-context>")
+    );
     assert_eq!(projected[insert_at + 1].content, json!("second request"));
 
     // A request with no user message still gets recall after the system runs.
     let system_only = vec![ChatMessage::system("base system")];
     assert_eq!(recall_insert_index(&system_only), 1);
+}
+
+#[tokio::test]
+async fn frozen_turn_recall_reuses_exact_user_message_across_tool_rounds_and_refreshes_on_new_turn()
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let plugin = MemoryPlugin::new();
+    let compute_calls = AtomicUsize::new(0);
+
+    // Turn 1, round 1: initial user request triggers recall and freezes it.
+    let round1_messages = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("check deployment notes and update them"),
+    ];
+    let round1 = plugin
+        .transform_messages_with_frozen_recall(42, round1_messages.clone(), || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "Saved workspace memory\n- deploy: v1\n",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("round 1 should inject recalled memory")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(round1.len(), 3);
+    assert_eq!(round1[1].role, "user");
+    assert_eq!(
+        round1[1].content,
+        json!("<memory-context>\nSaved workspace memory\n- deploy: v1\n</memory-context>")
+    );
+    assert_eq!(round1[2].content, round1_messages[1].content);
+
+    // Turn 1, round 2: after an assistant tool call + tool result (e.g., memory.write),
+    // the latest user message has the same index and content, so recall must stay frozen
+    // without re-running search or mutating the prefix.
+    let mut round2_messages = round1_messages.clone();
+    round2_messages.push(ChatMessage::assistant("calling memory.write"));
+    round2_messages.push(ChatMessage {
+        role: "tool".into(),
+        content: json!({"status": "written", "name": "deploy", "value": "v2"}),
+        provider_state: None,
+    });
+    let round2 = plugin
+        .transform_messages_with_frozen_recall(42, round2_messages, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "MUTATED RECALL THAT MUST NOT APPEAR",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("round 2 should reuse frozen recalled memory")
+        .messages
+        .unwrap();
+    assert_eq!(
+        compute_calls.load(Ordering::SeqCst),
+        1,
+        "multi-round tool calls on the same turn must not recompute recall"
+    );
+    assert_eq!(round2.len(), 5);
+    assert_eq!(round2[1].role, "user");
+    assert_eq!(round2[1].content, round1[1].content);
+    assert_eq!(
+        round2[..3]
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        round1
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        "prompt prefix through the latest user message must remain byte-identical"
+    );
+
+    // Turn 2: a new user message arrives (different index/fingerprint) -> recompute & store new recall.
+    let turn2_messages = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("check deployment notes and update them"),
+        ChatMessage::assistant("Updated deployment notes to v2."),
+        ChatMessage::user("now summarize the deployment notes"),
+    ];
+    let turn2 = plugin
+        .transform_messages_with_frozen_recall(42, turn2_messages, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "Saved workspace memory\n- deploy: v2\n",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("turn 2 should inject refreshed recall")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(turn2.len(), 6);
+    assert_eq!(
+        turn2[..round1.len()]
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        round1
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        "turn 1 prefix including its frozen memory-context must stay byte-identical on turn 2"
+    );
+    assert_eq!(turn2[4].role, "user");
+    assert_eq!(
+        turn2[4].content,
+        json!("<memory-context>\nSaved workspace memory\n- deploy: v2\n</memory-context>")
+    );
+    assert_eq!(
+        turn2[5].content,
+        json!("now summarize the deployment notes")
+    );
+
+    // Different session with empty recall on round 1 freezes `None` across tool rounds.
+    let other_session_round1 = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("start fresh task"),
+    ];
+    let none_round1 = plugin
+        .transform_messages_with_frozen_recall(99, other_session_round1.clone(), || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+        })
+        .await
+        .unwrap();
+    assert!(none_round1.is_none());
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 3);
+
+    let mut other_session_round2 = other_session_round1;
+    other_session_round2.push(ChatMessage::assistant("calling memory.write"));
+    other_session_round2.push(ChatMessage {
+        role: "tool".into(),
+        content: json!({"status": "written"}),
+        provider_state: None,
+    });
+    let none_round2 = plugin
+        .transform_messages_with_frozen_recall(99, other_session_round2, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message("should stay frozen as None")))
+            }
+        })
+        .await
+        .unwrap();
+    assert!(none_round2.is_none());
+    assert_eq!(
+        compute_calls.load(Ordering::SeqCst),
+        3,
+        "frozen None recall must not recompute mid-turn"
+    );
+}
+
+#[tokio::test]
+async fn trailing_system_reminder_and_tool_result_user_messages_do_not_invalidate_frozen_recall() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let plugin = MemoryPlugin::new();
+    let compute_calls = AtomicUsize::new(0);
+
+    let round1_messages = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("inspect build logs"),
+    ];
+    let round1 = plugin
+        .transform_messages_with_frozen_recall(77, round1_messages.clone(), || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "Saved workspace memory\n- build: cargo-nextest\n",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("round 1 should inject recalled memory")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(round1.len(), 3);
+    assert_eq!(round1[1].role, "user");
+    assert_eq!(
+        round1[1].content,
+        json!("<memory-context>\nSaved workspace memory\n- build: cargo-nextest\n</memory-context>")
+    );
+    assert_eq!(round1[2].content, json!("inspect build logs"));
+
+    // During a tool loop, Anthropic-style tool_result user arrays and trailing
+    // <system-reminder> notices must NOT trigger a new turn or move <memory-context>.
+    let mut round2_messages = round1_messages.clone();
+    round2_messages.push(ChatMessage::assistant("calling shell.exec"));
+    round2_messages.push(ChatMessage {
+        role: "user".into(),
+        content: json!([
+            {"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}
+        ]),
+        provider_state: None,
+    });
+    round2_messages.push(ChatMessage::user(
+        "  <system-reminder>\nTool loop budget notice.\n</system-reminder>",
+    ));
+    round2_messages.push(ChatMessage {
+        role: "user".into(),
+        content: json!([
+            {"type": "tool_result", "tool_use_id": "call_2", "content": "done"},
+            {"type": "text", "text": "<system-reminder>\nFollow-up notice.\n</system-reminder>"}
+        ]),
+        provider_state: None,
+    });
+
+    assert_eq!(
+        latest_user_fingerprint(&round2_messages),
+        latest_user_fingerprint(&round1_messages),
+        "synthetic notices and tool_result user messages must not change the latest real user fingerprint"
+    );
+    assert_eq!(
+        recall_insert_index(&round2_messages),
+        1,
+        "recall_insert_index must stay before the real user request"
+    );
+    assert!(is_real_user_request(&ChatMessage::user("real request")));
+    assert!(is_real_user_request(&ChatMessage {
+        role: "user".into(),
+        content: json!([{"type": "text", "text": "real array request"}]),
+        provider_state: None,
+    }));
+    assert!(!is_real_user_request(&ChatMessage::user(
+        "<memory-context>\nstored\n</memory-context>"
+    )));
+    assert!(!is_real_user_request(&ChatMessage::user(
+        "<system-reminder>\nnotice\n</system-reminder>"
+    )));
+    assert!(!is_real_user_request(&ChatMessage {
+        role: "user".into(),
+        content: json!([{"type": "tool_result", "tool_use_id": "1", "content": "ok"}]),
+        provider_state: None,
+    }));
+
+    let round2 = plugin
+        .transform_messages_with_frozen_recall(77, round2_messages, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "RECOMPUTED RECALL THAT MUST NOT APPEAR",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("round 2 should reuse frozen recalled memory")
+        .messages
+        .unwrap();
+    assert_eq!(
+        compute_calls.load(Ordering::SeqCst),
+        1,
+        "trailing <system-reminder> / tool_result messages must not trigger recall recomputation"
+    );
+    assert_eq!(round2.len(), 7);
+    assert_eq!(
+        round2[..round1.len()]
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        round1
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        "recalled <memory-context> must remain before the real user request"
+    );
+}
+
+#[tokio::test]
+async fn cross_turn_frozen_recall_replays_turn1_prefix_byte_identically_on_turn2() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let plugin = MemoryPlugin::new();
+    let compute_calls = AtomicUsize::new(0);
+
+    // Turn 1: [Sys, User1] -> [Sys, Mem1, User1]
+    let turn1_raw = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("first question about cache"),
+    ];
+    let turn1 = plugin
+        .transform_messages_with_frozen_recall(88, turn1_raw, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "Turn 1 recalled fact: alpha\n",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("turn 1 should inject Mem1")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(turn1.len(), 3);
+
+    // Turn 2: [Sys, User1, Asst1, User2] -> [Sys, Mem1, User1, Asst1, Mem2, User2]
+    let turn2_raw = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("first question about cache"),
+        ChatMessage::assistant("first answer"),
+        ChatMessage::user("second question about eviction"),
+    ];
+    let turn2 = plugin
+        .transform_messages_with_frozen_recall(88, turn2_raw, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message(
+                    "Turn 2 recalled fact: beta\n",
+                )))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("turn 2 should replay Mem1 and inject Mem2")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(turn2.len(), 6);
+    assert_eq!(
+        turn2[..turn1.len()]
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        turn1
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        "turn2[..turn1_len] must be byte-identical to turn1 for 100% prefix cache hit"
+    );
+    assert_eq!(
+        turn2[4].content,
+        json!("<memory-context>\nTurn 2 recalled fact: beta\n</memory-context>")
+    );
+    assert_eq!(turn2[5].content, json!("second question about eviction"));
+
+    // Turn 3 with empty recall (None) still replays Mem1 and Mem2 so the prefix stays intact.
+    let turn3_raw = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("first question about cache"),
+        ChatMessage::assistant("first answer"),
+        ChatMessage::user("second question about eviction"),
+        ChatMessage::assistant("second answer"),
+        ChatMessage::user("third question with no memory match"),
+    ];
+    let turn3 = plugin
+        .transform_messages_with_frozen_recall(88, turn3_raw, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+        })
+        .await
+        .unwrap()
+        .expect("turn 3 should still replay earlier frozen recalls")
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(turn3.len(), 8);
+    assert_eq!(
+        turn3[..turn2.len()]
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        turn2
+            .iter()
+            .map(|m| (&m.role, &m.content))
+            .collect::<Vec<_>>(),
+        "turn3[..turn2_len] must remain byte-identical to turn2 even when turn 3 has None recall"
+    );
+    assert_eq!(
+        turn3[7].content,
+        json!("third question with no memory match")
+    );
+
+    // If the incoming messages already contain the exact preceding <memory-context>,
+    // do not duplicate it.
+    let already_projected = plugin
+        .transform_messages_with_frozen_recall(88, turn1.clone(), || async {
+            panic!("already-frozen turn 1 must not recompute")
+        })
+        .await
+        .unwrap();
+    assert!(
+        already_projected.is_none(),
+        "existing identical <memory-context> must not be duplicated"
+    );
 }
 
 fn call_memory_worker(
@@ -685,4 +1108,70 @@ fn search_worker_transfers_only_bounded_anchored_evidence() {
     let start = hit["anchor"]["start"].as_u64().unwrap() as usize;
     let end = hit["anchor"]["end"].as_u64().unwrap() as usize;
     assert_eq!(&excerpt[start..end], "needle");
+}
+
+
+#[tokio::test]
+async fn compaction_prefix_change_prevents_stale_memory_collision_for_identical_user_text() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let plugin = MemoryPlugin::new();
+    let compute_calls = AtomicUsize::new(0);
+
+    let pre_compaction = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("continue"),
+    ];
+    let first = plugin
+        .transform_messages_with_frozen_recall(99, pre_compaction, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message("old-window memory
+")))
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first[1].content,
+        json!("<memory-context>
+old-window memory
+</memory-context>")
+    );
+
+    // After compaction, a compaction summary precedes the same short user text "continue".
+    // The fingerprint must differ so fresh recall runs instead of replaying stale memory.
+    let post_compaction = vec![
+        ChatMessage::system("base system"),
+        ChatMessage::user("<system-reminder>
+Compaction summary of earlier window.
+</system-reminder>"),
+        ChatMessage::user("continue"),
+    ];
+    let second = plugin
+        .transform_messages_with_frozen_recall(99, post_compaction, || {
+            let calls = &compute_calls;
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(format_memory_context_message("new-window memory
+")))
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .messages
+        .unwrap();
+    assert_eq!(compute_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        second[2].content,
+        json!("<memory-context>
+new-window memory
+</memory-context>")
+    );
 }

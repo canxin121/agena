@@ -234,8 +234,8 @@ pub(super) fn build(
                 .filter(|part| !matches!(part, WirePart::Reasoning { .. }))
                 .map(WirePart::as_text_lossy)
                 .collect::<String>();
-            if !text.trim().is_empty() {
-                system.push(SystemBlock::Text(text));
+            if let Some(text) = crate::provider::format_inline_system_reminder(&text) {
+                push_block(&mut messages, MessageRole::User, ContentBlock::Text(text));
             }
         } else {
             for mut message in project_run(run, nova || claude)? {
@@ -270,18 +270,32 @@ pub(super) fn build(
     if converse_caches_prompt && !system.is_empty() {
         system.push(SystemBlock::CachePoint(CachePoint::default_type()));
     }
-    if converse_caches_prompt
-        && let Some(last_user) = messages.iter_mut().rev().find(|message| {
+    if converse_caches_prompt {
+        let stable_index = messages.iter().rposition(|message| {
             message.role == MessageRole::User
                 && message
                     .content
                     .iter()
                     .any(|block| matches!(block, ContentBlock::Text(_) | ContentBlock::Media(_)))
-        })
-    {
-        last_user
-            .content
-            .push(ContentBlock::CachePoint(CachePoint::default_type()));
+        });
+        if let Some(index) = stable_index {
+            messages[index]
+                .content
+                .push(ContentBlock::CachePoint(CachePoint::default_type()));
+        }
+        if claude
+            && let Some(index) = messages.len().checked_sub(1)
+            && Some(index) != stable_index
+            && !messages[index].content.is_empty()
+            && !matches!(
+                messages[index].content.last(),
+                Some(ContentBlock::CachePoint(_))
+            )
+        {
+            messages[index]
+                .content
+                .push(ContentBlock::CachePoint(CachePoint::default_type()));
+        }
     }
 
     // Only the runtime's Tool API definitions can become tool specifications.

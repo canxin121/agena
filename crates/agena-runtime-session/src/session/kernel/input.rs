@@ -269,10 +269,11 @@ impl KernelPromptHydrator {
                 && matches!(item.entry.payload, EntryPayload::User { .. })
                 && let Some(text) = boundary.take()
             {
+                let text = wrap_system_reminder(&text);
                 charge(&mut remaining, text.len().saturating_mul(2) + 256)?;
                 turns.push(CompletionInputRun {
-                    role: Role::System,
-                    parts: vec![CompletionInputPart::SystemMessage { text }],
+                    role: Role::User,
+                    parts: vec![CompletionInputPart::Text { text }],
                     provider_state: CompletionInputProviderState::default(),
                 });
                 run_rounds.push(None);
@@ -502,10 +503,10 @@ impl KernelPromptHydrator {
                     let Some(message) = decoded.model_text() else {
                         continue;
                     };
-                    parts.push(CompletionInputPart::SystemMessage {
-                        text: message.to_owned(),
+                    parts.push(CompletionInputPart::Text {
+                        text: wrap_system_reminder(message),
                     });
-                    Role::System
+                    Role::User
                 }
                 // A cleared context is a boundary, not content: the prompt
                 // already starts after it, so it contributes nothing.
@@ -560,10 +561,11 @@ impl KernelPromptHydrator {
             active_round = round;
         }
         if let Some(text) = boundary {
+            let text = wrap_system_reminder(&text);
             charge(&mut remaining, text.len().saturating_mul(2) + 256)?;
             turns.push(CompletionInputRun {
-                role: Role::System,
-                parts: vec![CompletionInputPart::SystemMessage { text }],
+                role: Role::User,
+                parts: vec![CompletionInputPart::Text { text }],
                 provider_state: CompletionInputProviderState::default(),
             });
             run_rounds.push(None);
@@ -801,6 +803,14 @@ fn system_author_slug(source: agena_domain::SystemAuthorKind) -> &'static str {
         SystemAuthorKind::Subagent => "subagent",
         SystemAuthorKind::Integration => "integration",
         SystemAuthorKind::Bot => "bot",
+    }
+}
+
+fn wrap_system_reminder(text: &str) -> String {
+    if text.trim_start().starts_with("<system-reminder>") {
+        text.to_owned()
+    } else {
+        format!("<system-reminder>\n{text}\n</system-reminder>")
     }
 }
 
@@ -1421,5 +1431,17 @@ mod message_source_tests {
             sender_label(&restored),
             "Ann [id:u-7] (channel_member:member) [groups:[\"reviewers\",\"developers\"]]"
         );
+    }
+
+    #[test]
+    fn wrap_system_reminder_wraps_plain_text_and_avoids_double_wrapping() {
+        assert_eq!(
+            wrap_system_reminder("Session boundary reached."),
+            "<system-reminder>\nSession boundary reached.\n</system-reminder>"
+        );
+        let already_wrapped = "<system-reminder>\nExisting notice.\n</system-reminder>";
+        assert_eq!(wrap_system_reminder(already_wrapped), already_wrapped);
+        let with_leading_ws = "  \n<system-reminder>\nExisting notice.\n</system-reminder>";
+        assert_eq!(wrap_system_reminder(with_leading_ws), with_leading_ws);
     }
 }

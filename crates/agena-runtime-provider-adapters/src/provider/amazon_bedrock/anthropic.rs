@@ -29,6 +29,9 @@ use super::{
 const BEDROCK_ANTHROPIC_VERSION: &str = "bedrock-2023-05-31";
 const INVOKE_IMAGE_LIMIT: usize = 3_750_000;
 const INVOKE_BODY_LIMIT: usize = 25_000_000;
+const ANTHROPIC_CACHE_SLOTS: usize = 4;
+const ANTHROPIC_CACHE_LOOKBACK: usize = 20;
+const ANTHROPIC_STABLE_ANCHOR_STRIDE: usize = 16;
 
 impl AmazonBedrockAdapter {
     fn parse_anthropic_completion(
@@ -394,33 +397,86 @@ impl AmazonBedrockAdapter {
         system: &mut [AnthropicTextBlock],
         tools: &mut [BedrockAnthropicToolDefinition],
         messages: &mut [AnthropicMessage],
+        ttl: Option<&str>,
     ) {
-        if let Some(block) = system.last_mut() {
-            block.cache_control = Some(prompt_cache::PromptCacheControl::ephemeral());
-        }
+        let control = match ttl {
+            Some(ttl) => prompt_cache::PromptCacheControl::ephemeral_with_ttl(ttl),
+            None => prompt_cache::PromptCacheControl::ephemeral(),
+        };
+        let mut remaining = ANTHROPIC_CACHE_SLOTS;
 
         if let Some(tool) = tools.last_mut() {
-            tool.cache_control = Some(prompt_cache::PromptCacheControl::ephemeral());
+            add_anthropic_cache_breakpoint(&mut tool.cache_control, &control, &mut remaining);
         }
 
-        if let Some(block) = Self::latest_anthropic_user_cache_block(messages) {
-            block.cache_control = Some(prompt_cache::PromptCacheControl::ephemeral());
+        if let Some(block) = system
+            .iter_mut()
+            .rev()
+            .find(|block| anthropic_cache_eligible_block(block))
+        {
+            add_anthropic_cache_breakpoint(&mut block.cache_control, &control, &mut remaining);
         }
-    }
 
-    fn latest_anthropic_user_cache_block(
-        messages: &mut [AnthropicMessage],
-    ) -> Option<&mut AnthropicTextBlock> {
-        messages.iter_mut().rev().find_map(|message| {
-            if message.role != "user" || message.content.is_empty() {
-                return None;
+        let mut positions = Vec::new();
+        let mut position = 0usize;
+        for (message_index, message) in messages.iter().enumerate() {
+            let is_user = message.role == "user";
+            let mut previous_tool_kind = None;
+            for (block_index, block) in message.content.iter().enumerate() {
+                let tool_kind = match block.kind.as_str() {
+                    "tool_use" => Some("tool_use"),
+                    "tool_result" => Some("tool_result"),
+                    _ => None,
+                };
+                // Anthropic counts a run of parallel calls or results as one
+                // position in the cache lookback.
+                if tool_kind.is_none() || tool_kind != previous_tool_kind {
+                    position += 1;
+                }
+                previous_tool_kind = tool_kind;
+                if anthropic_cache_eligible_block(block) {
+                    positions.push(AnthropicCachePosition {
+                        message: message_index,
+                        block: block_index,
+                        position,
+                        user: is_user && tool_kind != Some("tool_result"),
+                    });
+                }
             }
-            let index = message
-                .content
+        }
+
+        if let Some(tail) = positions.last() {
+            // A user prefix stays put across tool follow-ups. For longer suffixes,
+            // keep an earlier eligible position in the advancing tail's window.
+            let start = tail.position.saturating_sub(ANTHROPIC_CACHE_LOOKBACK - 1);
+            let window = positions
                 .iter()
-                .rposition(|block| block.kind != "tool_result")?;
-            message.content.get_mut(index)
-        })
+                .rev()
+                .skip(1)
+                .take_while(|point| point.position >= start);
+            let stable = window
+                .clone()
+                .find(|point| point.user)
+                .or_else(|| {
+                    window.clone().find(|point| {
+                        point.position < tail.position
+                            && point.position % ANTHROPIC_STABLE_ANCHOR_STRIDE == 0
+                    })
+                })
+                .or_else(|| window.last());
+            if let Some(stable) = stable {
+                add_anthropic_cache_breakpoint(
+                    &mut messages[stable.message].content[stable.block].cache_control,
+                    &control,
+                    &mut remaining,
+                );
+            }
+            add_anthropic_cache_breakpoint(
+                &mut messages[tail.message].content[tail.block].cache_control,
+                &control,
+                &mut remaining,
+            );
+        }
     }
 
     fn build_anthropic_request(
@@ -439,9 +495,16 @@ impl AmazonBedrockAdapter {
         for msg in request.turns {
             match msg.role {
                 Role::System => {
-                    let text = msg.as_text_lossy();
-                    if !text.trim().is_empty() {
-                        system_chunks.push(AnthropicTextBlock::text(text));
+                    if let Some(text) =
+                        crate::provider::format_inline_system_reminder(&msg.as_text_lossy())
+                    {
+                        Self::push_anthropic_request_message(
+                            &mut messages,
+                            AnthropicMessage {
+                                role: "user".to_owned(),
+                                content: vec![AnthropicTextBlock::text(text)],
+                            },
+                        );
                     }
                 }
                 Role::Assistant => Self::extend_anthropic_request_messages(
@@ -462,10 +525,20 @@ impl AmazonBedrockAdapter {
             }
         }
 
+        let cache_ttl = request
+            .request_override
+            .body_patch
+            .get("cache_control")
+            .filter(|cc| cc["type"] == "ephemeral")
+            .and_then(|cc| cc.get("ttl"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|ttl| !ttl.is_empty());
         Self::apply_anthropic_prompt_cache_hints(
             system_chunks.as_mut_slice(),
             tools.as_deref_mut().unwrap_or(&mut []),
             messages.as_mut_slice(),
+            cache_ttl,
         );
 
         let max_tokens = request.max_output_tokens.unwrap_or(4096);
@@ -631,6 +704,40 @@ fn bedrock_anthropic_metadata(
         utils::response_id_metadata(response_id),
         anthropic_thinking_metadata(blocks),
     )
+}
+
+struct AnthropicCachePosition {
+    message: usize,
+    block: usize,
+    position: usize,
+    user: bool,
+}
+
+fn anthropic_cache_eligible_block(block: &AnthropicTextBlock) -> bool {
+    match block.kind.as_str() {
+        "text" => block
+            .text
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "image"
+        | "document"
+        | "tool_use"
+        | "tool_result"
+        | "server_tool_use"
+        | "web_search_tool_result" => true,
+        _ => false,
+    }
+}
+
+fn add_anthropic_cache_breakpoint(
+    slot: &mut Option<prompt_cache::PromptCacheControl>,
+    control: &prompt_cache::PromptCacheControl,
+    remaining: &mut usize,
+) {
+    if *remaining > 0 && slot.is_none() {
+        *slot = Some(control.clone());
+        *remaining -= 1;
+    }
 }
 
 // Bedrock treats an explicitly supplied output_tokens_details object as a
@@ -1451,7 +1558,7 @@ mod tests {
             json!([
                 {"type": "thinking", "thinking": "visible thought", "signature": "sig"},
                 {"type": "redacted_thinking", "data": "AQI="},
-                {"type": "text", "text": "answer"}
+                {"type": "text", "text": "answer", "cache_control": {"type": "ephemeral"}}
             ])
         );
     }

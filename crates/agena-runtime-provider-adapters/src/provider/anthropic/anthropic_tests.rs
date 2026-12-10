@@ -690,7 +690,7 @@ fn cache_keeps_a_user_anchor_in_the_lookback_during_parallel_tool_turns() {
         .enumerate()
         .filter_map(|(i, block)| block.get("cache_control").map(|_| i))
         .collect::<Vec<_>>();
-    assert_eq!(markers, [10, 29]);
+    assert_eq!(markers, [28, 29]);
 }
 
 #[tokio::test]

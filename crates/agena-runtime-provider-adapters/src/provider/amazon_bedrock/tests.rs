@@ -369,13 +369,14 @@ async fn bedrock_converse_projects_ordered_input_and_decodes_nonstreaming_output
     assert_eq!(
         body["system"],
         json!([
-            {"text":"First instruction"},{"text":"Second instruction"},{"cachePoint":{"type":"default"}}
+            {"text":"First instruction"},{"cachePoint":{"type":"default"}}
         ])
     );
     assert_eq!(
         body["messages"],
         json!([
             {"role":"user","content":[
+                {"text":"<system-reminder>\nSecond instruction\n</system-reminder>"},
                 {"text":"Compare the attachments"},
                 {"image":{"format":"png","source":{"bytes":"AQID"}}},
                 {"document":{"format":"pdf","name":"Document","source":{"bytes":"BAU="}}},
@@ -1101,6 +1102,252 @@ fn bedrock_stop_reason_mapping_uses_the_service_reason() {
     ] {
         assert_eq!(bedrock_finish_reason(Some(raw)), Some(expected), "{raw}");
     }
+}
+
+#[tokio::test]
+async fn bedrock_anthropic_tool_loop_pins_stable_and_tail_cache_breakpoints() {
+    let tool = ToolApiFunction::Call.function_name();
+    let reply = json!({
+        "id": "msg_cache",
+        "model": CLAUDE,
+        "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": "done"}],
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    });
+    let build_loop_request = |rounds: usize| -> CompletionRequest {
+        let mut messages = vec![json!({
+            "role": "user",
+            "parts": [{"type": "text", "text": "Start task"}]
+        })];
+        for round in 1..=rounds {
+            let call_id = format!("call_{round}");
+            messages.push(json!({
+                "role": "assistant",
+                "parts": [{
+                    "type": "tool_call",
+                    "id": call_id,
+                    "function": tool,
+                    "arguments_json": format!(r#"{{"round":{round}}}"#)
+                }]
+            }));
+            messages.push(json!({
+                "role": "tool",
+                "parts": [{
+                    "type": "tool_result",
+                    "tool_call_id": call_id,
+                    "function": tool,
+                    "status": "completed",
+                    "output_json": r#"{"ok":true}"#
+                }]
+            }));
+        }
+        serde_json::from_value(json!({
+            "model": CLAUDE,
+            "system": "System prompt",
+            "messages": messages,
+            "tools": [{
+                "name": tool,
+                "description": "Call a tool",
+                "input_schema": {"type": "object"},
+                "output_schema": {}
+            }]
+        }))
+        .unwrap()
+    };
+
+    let (base, server) = peer([json_reply(reply.clone()), json_reply(reply)]).await;
+    let adapter = adapter(&base);
+    adapter.complete(build_loop_request(3)).await.unwrap();
+    adapter.complete(build_loop_request(12)).await.unwrap();
+
+    let [short_req, long_req] = exact_requests(server).await;
+    let collect_breakpoints = |body: &Value| -> (usize, Vec<(usize, usize)>) {
+        let tool_count = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item.get("cache_control").is_some())
+            .count();
+        let system_count = body["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item.get("cache_control").is_some())
+            .count();
+        let message_marks: Vec<(usize, usize)> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .flat_map(|(msg_idx, msg)| {
+                msg["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(blk_idx, block)| {
+                        block.get("cache_control").map(|_| (msg_idx, blk_idx))
+                    })
+            })
+            .collect();
+        (tool_count + system_count + message_marks.len(), message_marks)
+    };
+
+    // Short loop (3 rounds -> 7 messages): tools + system + user anchor (0, 0) + tail tool_result (6, 0).
+    let short_body = short_req.json();
+    let (short_total, short_marks) = collect_breakpoints(&short_body);
+    assert_eq!(short_total, 4);
+    assert_eq!(
+        short_body["tools"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(
+        short_body["system"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(short_marks, vec![(0, 0), (6, 0)]);
+    assert_eq!(short_body["messages"][6]["content"][0]["type"], "tool_result");
+
+    // Long loop (12 rounds -> 25 messages, tail pos 25): user pos 1 falls outside
+    // the 20-block lookback, so stable pins at stride-16 pos 16 (msg 15) + tail tool_result (24, 0).
+    let long_body = long_req.json();
+    let (long_total, long_marks) = collect_breakpoints(&long_body);
+    assert_eq!(long_total, 4);
+    assert_eq!(long_marks, vec![(15, 0), (24, 0)]);
+    assert_eq!(long_body["messages"][24]["content"][0]["type"], "tool_result");
+}
+
+#[tokio::test]
+async fn bedrock_converse_claude_tool_loop_adds_trailing_cache_point_on_tool_result() {
+    let tool = ToolApiFunction::Call.function_name();
+    let claude_foundation_arn =
+        "arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0";
+    let (base, server) = peer([
+        json_reply(json!({"modelSummaries": []})),
+        json_reply(json!({"inferenceProfileSummaries": [{
+            "inferenceProfileId": "opaque-claude",
+            "inferenceProfileArn": APPLICATION_PROFILE,
+            "inferenceProfileName": "Opaque Claude",
+            "type": "APPLICATION",
+            "models": [{"modelArn": claude_foundation_arn}]
+        }]})),
+        json_reply(converse_reply("end_turn", json!([{"text": "claude ok"}]))),
+        json_reply(converse_reply("end_turn", json!([{"text": "nova ok"}]))),
+    ])
+    .await;
+    let adapter = adapter(&base);
+    adapter.list_models().await.unwrap();
+
+    let build_tool_loop_request = |model: &str| -> CompletionRequest {
+        serde_json::from_value(json!({
+            "model": model,
+            "system": "System prompt",
+            "messages": [
+                {"role": "user", "parts": [{"type": "text", "text": "Start task"}]},
+                {"role": "assistant", "parts": [{
+                    "type": "tool_call",
+                    "id": "call-1",
+                    "function": tool,
+                    "arguments_json": r#"{"a":1}"#
+                }]},
+                {"role": "tool", "parts": [{
+                    "type": "tool_result",
+                    "tool_call_id": "call-1",
+                    "function": tool,
+                    "status": "completed",
+                    "output_json": r#"{"ok":true}"#
+                }]}
+            ],
+            "tools": [{
+                "name": tool,
+                "description": "Call a tool",
+                "input_schema": {"type": "object"},
+                "output_schema": {}
+            }]
+        }))
+        .unwrap()
+    };
+
+    adapter
+        .complete(build_tool_loop_request(APPLICATION_PROFILE))
+        .await
+        .unwrap();
+    adapter.complete(build_tool_loop_request(NOVA)).await.unwrap();
+
+    let [_, _, claude_req, nova_req] = exact_requests(server).await;
+
+    // Claude Converse places 4 cachePoints: system, toolConfig, stable user message, and trailing toolResult.
+    let claude_body = claude_req.json();
+    assert_eq!(
+        claude_body["system"],
+        json!([
+            {"text": "System prompt"},
+            {"cachePoint": {"type": "default"}}
+        ])
+    );
+    assert_eq!(
+        claude_body["toolConfig"]["tools"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!({"cachePoint": {"type": "default"}})
+    );
+    assert_eq!(
+        claude_body["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!({"cachePoint": {"type": "default"}})
+    );
+    assert!(
+        claude_body["messages"][1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|block| block.get("cachePoint").is_none())
+    );
+    assert_eq!(
+        claude_body["messages"][2]["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!({"cachePoint": {"type": "default"}})
+    );
+
+    // Nova Converse remains unchanged: system + last text/media user message only (no toolConfig or trailing toolResult cachePoint).
+    let nova_body = nova_req.json();
+    assert_eq!(
+        nova_body["system"],
+        json!([
+            {"text": "System prompt"},
+            {"cachePoint": {"type": "default"}}
+        ])
+    );
+    assert!(
+        nova_body["toolConfig"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("cachePoint").is_none())
+    );
+    assert_eq!(
+        nova_body["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        &json!({"cachePoint": {"type": "default"}})
+    );
+    assert!(
+        nova_body["messages"][2]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|block| block.get("cachePoint").is_none())
+    );
 }
 
 fn converse_reply(stop_reason: &str, content: Value) -> Value {

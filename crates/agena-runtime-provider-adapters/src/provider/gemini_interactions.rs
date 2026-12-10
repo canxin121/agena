@@ -139,18 +139,20 @@ impl GeminiInteractionsAdapter {
             .as_ref()
             .trim_start_matches("models/")
             .to_owned();
-        let mut system_chunks = Vec::new();
-        if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
-            system_chunks.push(system.clone());
-        }
+        let system_instruction = request
+            .system
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .cloned();
 
         let mut input = Vec::new();
         for run in &request.turns {
             match run.role {
                 Role::System => {
                     let text = wire_message::project_text_lossy(run);
-                    if !text.trim().is_empty() {
-                        system_chunks.push(text);
+                    if let Some(text) = crate::provider::format_inline_system_reminder(&text) {
+                        let mut content = vec![InteractionsContent::Text { text }];
+                        flush_user_content(&mut input, &mut content);
                     }
                 }
                 Role::User => push_user_steps(run, &mut input)?,
@@ -188,7 +190,7 @@ impl GeminiInteractionsAdapter {
             model,
             store: false,
             stream: true,
-            system_instruction: (!system_chunks.is_empty()).then(|| system_chunks.join("\n\n")),
+            system_instruction,
             tools,
             generation_config: (!gen_config.is_empty()).then_some(gen_config),
             response_format: request

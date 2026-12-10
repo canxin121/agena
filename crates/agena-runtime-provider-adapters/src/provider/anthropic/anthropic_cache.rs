@@ -4,6 +4,7 @@ use super::prompt_cache::PromptCacheControl;
 
 const CACHE_SLOTS: usize = 4;
 const CACHE_LOOKBACK: usize = 20;
+const STABLE_ANCHOR_STRIDE: usize = 16;
 
 pub(super) fn apply_cache_breakpoints(body: &mut Value) {
     let mut remaining = CACHE_SLOTS;
@@ -50,7 +51,10 @@ pub(super) fn apply_cache_breakpoints(body: &mut Value) {
         }
     }
 
-    let control = json!(PromptCacheControl::ephemeral());
+    let control = match inherited_cache_ttl(body) {
+        Some(ttl) => json!(PromptCacheControl::ephemeral_with_ttl(ttl)),
+        None => json!(PromptCacheControl::ephemeral()),
+    };
     if let Some(index) = last_tool {
         add_breakpoint(&mut body["tools"][index], &control, &mut remaining);
     }
@@ -69,6 +73,11 @@ pub(super) fn apply_cache_breakpoints(body: &mut Value) {
         let stable = window
             .clone()
             .find(|point| point.user)
+            .or_else(|| {
+                window.clone().find(|point| {
+                    point.position < tail.position && point.position % STABLE_ANCHOR_STRIDE == 0
+                })
+            })
             .or_else(|| window.last());
         if let Some(stable) = stable {
             add_breakpoint(
@@ -148,9 +157,164 @@ fn keep_breakpoint(block: &mut Value, eligible: bool, remaining: &mut usize) -> 
     false
 }
 
+fn inherited_cache_ttl(body: &Value) -> Option<String> {
+    let extract = |value: &Value| -> Option<String> {
+        value
+            .get("cache_control")
+            .filter(|cc| cc["type"] == "ephemeral")
+            .and_then(|cc| cc.get("ttl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|ttl| !ttl.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    if let Some(ttl) = extract(body) {
+        return Some(ttl);
+    }
+    for key in ["tools", "system"] {
+        if let Some(items) = body.get(key).and_then(Value::as_array)
+            && let Some(ttl) = items.iter().find_map(extract)
+        {
+            return Some(ttl);
+        }
+    }
+    None
+}
+
 fn add_breakpoint(block: &mut Value, control: &Value, remaining: &mut usize) {
     if *remaining > 0 && block.get("cache_control").is_none() {
         block["cache_control"] = control.clone();
         *remaining -= 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_breakpoint_stays_pinned_across_long_tool_loop() {
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": [{"type": "text", "text": "Start task"}]
+        })];
+        let mut stable_anchors = Vec::new();
+
+        for round in 1..=25 {
+            let call_id = format!("call_{round}");
+            messages.push(json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": call_id,
+                    "name": "read_file",
+                    "input": {"path": format!("file_{round}.rs")}
+                }]
+            }));
+            messages.push(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": call_id,
+                    "content": "ok"
+                }]
+            }));
+
+            let mut body = json!({
+                "tools": [{"name": "read_file"}],
+                "system": [{"type": "text", "text": "System prompt"}],
+                "messages": messages.clone(),
+            });
+            apply_cache_breakpoints(&mut body);
+
+            let marked: Vec<(usize, usize)> = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .flat_map(|(msg_idx, msg)| {
+                    msg["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(blk_idx, block)| {
+                            block.get("cache_control").map(|_| (msg_idx, blk_idx))
+                        })
+                })
+                .collect();
+
+            // Slot 1 is on tools, slot 2 on system, slots 3 & 4 on messages (stable + tail).
+            assert_eq!(marked.len(), 2, "round {round} should mark stable + tail");
+            assert_eq!(
+                marked[1],
+                (messages.len() - 1, 0),
+                "round {round} tail should be the latest tool_result"
+            );
+            stable_anchors.push((round, marked[0]));
+        }
+
+        // Rounds 1..=9: user message at position 1 is still inside CACHE_LOOKBACK (20).
+        for &(round, anchor) in &stable_anchors[0..9] {
+            assert_eq!(
+                anchor,
+                (0, 0),
+                "round {round} should keep user anchor at (0, 0)"
+            );
+        }
+
+        // Rounds 10..=15 (tail positions 21..=31): pinned at position 16 (message index 15).
+        for &(round, anchor) in &stable_anchors[9..15] {
+            assert_eq!(
+                anchor,
+                (15, 0),
+                "round {round} should stay pinned at stride position 16 (msg 15)"
+            );
+        }
+
+        // Rounds 16..=23 (tail positions 33..=47): pinned at position 32 (message index 31).
+        for &(round, anchor) in &stable_anchors[15..23] {
+            assert_eq!(
+                anchor,
+                (31, 0),
+                "round {round} should stay pinned at stride position 32 (msg 31)"
+            );
+        }
+
+        // Rounds 24..=25 (tail positions 49..=51): pinned at position 48 (message index 47).
+        for &(round, anchor) in &stable_anchors[23..25] {
+            assert_eq!(
+                anchor,
+                (47, 0),
+                "round {round} should stay pinned at stride position 48 (msg 47)"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_1h_ttl_propagates_to_generated_breakpoints() {
+        let mut body = json!({
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            "tools": [{"name": "read_file"}],
+            "system": [{"type": "text", "text": "System prompt"}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Hello"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "Hi"}]},
+                {"role": "user", "content": [{"type": "text", "text": "Next"}]}
+            ]
+        });
+        apply_cache_breakpoints(&mut body);
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
     }
 }

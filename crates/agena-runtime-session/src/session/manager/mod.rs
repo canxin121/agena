@@ -42,6 +42,7 @@ mod mcp_skills;
 mod media;
 mod memory;
 mod permission_config;
+mod prefix_cache;
 mod profile;
 mod runaway_guard;
 mod queries;
@@ -216,6 +217,7 @@ pub struct SessionManager {
     bot_operations: Arc<tokio::sync::Mutex<()>>,
     agent_preparation: Arc<tokio::sync::Mutex<()>>,
     checkpoint_locks: Arc<StdMutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>>,
+    prefix_cache: Arc<prefix_cache::SessionPrefixCacheStore>,
     team_locks: Arc<StdMutex<HashMap<SessionId, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
     session_tree_budgets: Arc<parking_lot::Mutex<HashMap<SessionId, tree_budget::TreeBudgetUsage>>>,
     pending_agent_settlements: Arc<StdMutex<HashMap<SessionId, agents::PendingAgentSettlement>>>,
@@ -257,6 +259,7 @@ const _: fn(&SessionManager) = |manager| {
         bot_operations,
         agent_preparation,
         checkpoint_locks,
+        prefix_cache,
         team_locks,
         session_tree_budgets,
         pending_agent_settlements,
@@ -292,6 +295,7 @@ const _: fn(&SessionManager) = |manager| {
     assert_send_sync(bot_operations);
     assert_send_sync(agent_preparation);
     assert_send_sync(checkpoint_locks);
+    assert_send_sync(prefix_cache);
     assert_send_sync(team_locks);
     assert_send_sync(session_tree_budgets);
     assert_send_sync(pending_agent_settlements);
@@ -361,6 +365,7 @@ impl SessionManager {
             host_sequences: Default::default(),
             agent_preparation: Default::default(),
             checkpoint_locks: Default::default(),
+            prefix_cache: Default::default(),
             team_locks: Default::default(),
             session_tree_budgets: Default::default(),
             pending_agent_settlements: Default::default(),

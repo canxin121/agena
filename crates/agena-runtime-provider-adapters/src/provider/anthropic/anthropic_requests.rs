@@ -43,15 +43,9 @@ impl AnthropicAdapter {
         let max_tokens = request.max_output_tokens.unwrap_or(4096);
         let thinking =
             anthropic_thinking_parts(model.as_ref(), request.thinking.as_ref(), max_tokens);
-        let mut system = request.system.take().into_iter().collect::<Vec<_>>();
-        system.extend(
-            request
-                .turns
-                .iter()
-                .filter(|run| run.role == Role::System)
-                .map(CompletionInputRun::as_text_lossy),
-        );
-        let system = system
+        let system = request
+            .system
+            .take()
             .into_iter()
             .filter(|text| !text.trim().is_empty())
             .map(AnthropicTextBlock::text)
@@ -177,7 +171,13 @@ impl AnthropicAdapter {
         let mut messages = Vec::new();
         for run in turns {
             match run.role {
-                Role::System => {}
+                Role::System => {
+                    if let Some(text) =
+                        crate::provider::format_inline_system_reminder(&run.as_text_lossy())
+                    {
+                        push_message(&mut messages, "user", vec![text_block(text)]);
+                    }
+                }
                 Role::Assistant => {
                     let mut assistant = Vec::new();
                     let mut results = Vec::new();

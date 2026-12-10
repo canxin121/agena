@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use agena_storage::{MemoryError, MemoryRecord, normalize_memory_name};
 use agena_storage::{
@@ -171,6 +172,14 @@ fn default_memory_config() -> MemoryConfig {
     }
 }
 
+const MAX_FROZEN_RECALLS_PER_SESSION: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FrozenTurnRecall {
+    user_fingerprint: u64,
+    recalled_message: Option<String>,
+}
+
 /// The bundled memory plugin.
 pub struct MemoryPlugin {
     permissions: agena_plugin_support::permissions::PluginPermissions,
@@ -178,6 +187,7 @@ pub struct MemoryPlugin {
     config: OnceLock<MemoryConfig>,
     workspace_root: OnceLock<PathBuf>,
     workers: WorkspaceWorkers,
+    frozen_turn_recall: Mutex<HashMap<i64, VecDeque<FrozenTurnRecall>>>,
 }
 
 impl Default for MemoryPlugin {
@@ -367,6 +377,7 @@ impl MemoryPlugin {
             config: OnceLock::new(),
             workspace_root: OnceLock::new(),
             workers: WorkspaceWorkers::default(),
+            frozen_turn_recall: Mutex::new(HashMap::new()),
         }
     }
 
@@ -995,76 +1006,324 @@ impl MemoryPlugin {
         {
             return Ok(None);
         }
-        let Some(query) = plan_query(&input, config.retrieval.min_query_chars as usize) else {
-            return Ok(None);
-        };
-        let limit = config
-            .retrieval
-            .limit
-            .clamp(1, MAX_MEMORY_SEARCH_LIMIT as u32) as usize;
-        let host = self
-            .host
-            .get()
-            .ok_or_else(|| PluginError::internal("memory permission host is unavailable"))?;
-        let store = MemoryStore::for_workspace(&self.workspace_root().await?);
-        let mut paths = store.internal_paths().to_vec();
-        paths.push(store.dir().to_path_buf());
-        for path in paths {
-            let permission = host
-                .check_path_permission(agena_plugin_host::sdk::host_api::PathPermissionQuery::read(
-                    path.to_string_lossy(),
-                ))
-                .await?;
-            if !permission.is_allowed() {
-                tracing::debug!(target: "agena::memory", session_id = input.session_id, reason = "read_permission", "automatic memory skipped");
+        let session_id = input.session_id;
+        let query = plan_query(&input, config.retrieval.min_query_chars as usize);
+        self.transform_messages_with_frozen_recall(session_id, input.messages, || async move {
+            let Some(query) = query else {
+                return Ok(None);
+            };
+            let limit = config
+                .retrieval
+                .limit
+                .clamp(1, MAX_MEMORY_SEARCH_LIMIT as u32) as usize;
+            let store = MemoryStore::for_workspace(&self.workspace_root().await?);
+            let mut paths = store.internal_paths().to_vec();
+            paths.push(store.dir().to_path_buf());
+            for path in paths {
+                let permission = host
+                    .check_path_permission(
+                        agena_plugin_host::sdk::host_api::PathPermissionQuery::read(
+                            path.to_string_lossy(),
+                        ),
+                    )
+                    .await?;
+                if !permission.is_allowed() {
+                    tracing::debug!(target: "agena::memory", session_id, reason = "read_permission", "automatic memory skipped");
+                    return Ok(None);
+                }
+            }
+            let recall = match self
+                .sync_and_search_documents(
+                    query.text.as_str(),
+                    limit,
+                    false,
+                    false,
+                    Some(session_id),
+                )
+                .await
+            {
+                Ok(recall) => recall,
+                Err(err) => {
+                    tracing::warn!(target: "agena::memory", "memory retrieval skipped: {err}");
+                    return Ok(None);
+                }
+            };
+            if recall.items.is_empty() {
+                tracing::debug!(target: "agena::memory", session_id, query_chars = query.text.chars().count(), indexed_records = recall.indexed_records, "no applicable memory");
                 return Ok(None);
             }
-        }
-        let recall = match self
-            .sync_and_search_documents(
-                query.text.as_str(),
-                limit,
-                false,
-                false,
-                Some(input.session_id),
-            )
-            .await
+            let context = render_memory_context(&recall.items, &config.retrieval);
+            tracing::debug!(target: "agena::memory", session_id,
+                query_chars = query.text.chars().count(), used_history = query.used_history,
+                indexed_records = recall.indexed_records, inactive_records = recall.inactive_records,
+                scoped_out_records = recall.scoped_out_records, selected_records = recall.items.len(),
+                estimated_tokens = estimated_tokens(&context), "memory context assembled");
+            Ok(Some(format_memory_context_message(&context)))
+        })
+        .await
+    }
+}
+
+impl MemoryPlugin {
+    fn lookup_frozen_turn_recall(
+        &self,
+        session_id: i64,
+        fingerprint: u64,
+    ) -> Option<Option<String>> {
+        let guard = self
+            .frozen_turn_recall
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(&session_id).and_then(|entries| {
+            entries
+                .iter()
+                .rev()
+                .find(|entry| entry.user_fingerprint == fingerprint)
+                .map(|entry| entry.recalled_message.clone())
+        })
+    }
+
+    fn store_frozen_turn_recall(
+        &self,
+        session_id: i64,
+        fingerprint: u64,
+        recalled_message: Option<String>,
+    ) {
+        let mut guard = self
+            .frozen_turn_recall
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = guard.entry(session_id).or_default();
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|entry| entry.user_fingerprint == fingerprint)
         {
-            Ok(recall) => recall,
-            Err(err) => {
-                tracing::warn!(target: "agena::memory", "memory retrieval skipped: {err}");
-                return Ok(None);
-            }
+            existing.recalled_message = recalled_message;
+            return;
+        }
+        if entries.len() >= MAX_FROZEN_RECALLS_PER_SESSION {
+            entries.pop_front();
+        }
+        entries.push_back(FrozenTurnRecall {
+            user_fingerprint: fingerprint,
+            recalled_message,
+        });
+    }
+
+    fn collect_frozen_turn_recalls(
+        &self,
+        session_id: i64,
+        user_turns: &[(usize, u64)],
+    ) -> HashMap<usize, String> {
+        let guard = self
+            .frozen_turn_recall
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(entries) = guard.get(&session_id) else {
+            return HashMap::new();
         };
-        if recall.items.is_empty() {
-            tracing::debug!(target: "agena::memory", session_id = input.session_id, query_chars = query.text.chars().count(), indexed_records = recall.indexed_records, "no applicable memory");
+        let mut recalls = HashMap::new();
+        for &(msg_index, fingerprint) in user_turns {
+            if let Some(Some(recalled)) = entries
+                .iter()
+                .rev()
+                .find(|entry| entry.user_fingerprint == fingerprint)
+                .map(|entry| &entry.recalled_message)
+            {
+                recalls.insert(msg_index, recalled.clone());
+            }
+        }
+        recalls
+    }
+
+    async fn transform_messages_with_frozen_recall<F, Fut>(
+        &self,
+        session_id: i64,
+        messages: Vec<ChatMessage>,
+        compute_recall: F,
+    ) -> Result<Option<ChatMessagesTransformPatch>, PluginError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<String>, PluginError>>,
+    {
+        let user_turns = real_user_turn_fingerprints(&messages);
+        let Some(&(_, latest_fingerprint)) = user_turns.last() else {
+            return Ok(None);
+        };
+        if let Some(frozen) = self.lookup_frozen_turn_recall(session_id, latest_fingerprint) {
+            tracing::debug!(
+                target: "agena::memory",
+                session_id,
+                latest_user_fingerprint = latest_fingerprint,
+                has_recall = frozen.is_some(),
+                "reusing frozen turn memory recall"
+            );
+        } else {
+            let recalled_message = compute_recall().await?;
+            self.store_frozen_turn_recall(session_id, latest_fingerprint, recalled_message);
+        }
+
+        let recalls_by_index = self.collect_frozen_turn_recalls(session_id, &user_turns);
+        if recalls_by_index.is_empty() {
             return Ok(None);
         }
-        let context = render_memory_context(&recall.items, &config.retrieval);
-        tracing::debug!(target: "agena::memory", session_id = input.session_id,
-            query_chars = query.text.chars().count(), used_history = query.used_history,
-            indexed_records = recall.indexed_records, inactive_records = recall.inactive_records,
-            scoped_out_records = recall.scoped_out_records, selected_records = recall.items.len(),
-            estimated_tokens = estimated_tokens(&context), "memory context assembled");
-        let mut messages = input.messages;
-        let insert_at = recall_insert_index(&messages);
-        messages.insert(insert_at, ChatMessage::system(context));
-        Ok(Some(ChatMessagesTransformPatch {
-            messages: Some(messages),
-        }))
+
+        let mut projected = Vec::with_capacity(messages.len() + recalls_by_index.len());
+        let mut inserted = false;
+        for (index, message) in messages.into_iter().enumerate() {
+            if let Some(recalled) = recalls_by_index.get(&index) {
+                let already_preceded_by_same_recall = projected.last().is_some_and(|prev: &ChatMessage| {
+                    prev.role == "user" && prev.content.as_str() == Some(recalled.as_str())
+                });
+                if !already_preceded_by_same_recall {
+                    projected.push(ChatMessage::user(recalled.clone()));
+                    inserted = true;
+                }
+            }
+            projected.push(message);
+        }
+
+        if inserted {
+            Ok(Some(ChatMessagesTransformPatch {
+                messages: Some(projected),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn is_synthetic_user_tag(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("<system-reminder>") || trimmed.starts_with("<memory-context>")
+}
+
+fn is_non_request_user_part(part: &serde_json::Value) -> bool {
+    match part {
+        serde_json::Value::String(text) => is_synthetic_user_tag(text),
+        serde_json::Value::Object(map) => {
+            if let Some(kind) = map.get("type").and_then(serde_json::Value::as_str) {
+                if matches!(kind, "tool_result" | "function_response") {
+                    return true;
+                }
+                if matches!(kind, "text" | "input_text") {
+                    return map
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(is_synthetic_user_tag);
+                }
+            } else if let Some(text) = map.get("text").and_then(serde_json::Value::as_str) {
+                return is_synthetic_user_tag(text);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn is_real_user_request(message: &ChatMessage) -> bool {
+    if message.role != "user" {
+        return false;
+    }
+    match &message.content {
+        serde_json::Value::String(text) => !is_synthetic_user_tag(text),
+        serde_json::Value::Array(parts) => {
+            !parts.is_empty() && !parts.iter().all(is_non_request_user_part)
+        }
+        serde_json::Value::Object(map) => {
+            !map.is_empty() && !is_non_request_user_part(&message.content)
+        }
+        _ => false,
+    }
+}
+
+fn is_memory_context_message(message: &ChatMessage) -> bool {
+    message.role == "user"
+        && message
+            .content
+            .as_str()
+            .is_some_and(|text| text.trim_start().starts_with("<memory-context>"))
+}
+
+fn user_message_fingerprint(
+    real_user_ordinal: usize,
+    preceding: &[ChatMessage],
+    message: &ChatMessage,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    real_user_ordinal.hash(&mut hasher);
+    // Include preceding non-memory messages so post-compaction or cleared-context
+    // windows never collide with earlier turns that happen to share identical text.
+    let mut prefix_count = 0usize;
+    for prev in preceding {
+        if is_memory_context_message(prev) {
+            continue;
+        }
+        prefix_count += 1;
+        prev.role.hash(&mut hasher);
+        if let Ok(serialized) = serde_json::to_string(&prev.content) {
+            serialized.hash(&mut hasher);
+        }
+    }
+    prefix_count.hash(&mut hasher);
+    if let Ok(serialized) = serde_json::to_string(&message.content) {
+        serialized.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn real_user_turn_fingerprints(messages: &[ChatMessage]) -> Vec<(usize, u64)> {
+    let mut turns = Vec::new();
+    let mut ordinal = 0usize;
+    for (index, message) in messages.iter().enumerate() {
+        if is_real_user_request(message) {
+            turns.push((
+                index,
+                user_message_fingerprint(ordinal, &messages[..index], message),
+            ));
+            ordinal += 1;
+        }
+    }
+    turns
+}
+
+#[cfg(test)]
+fn latest_user_fingerprint(messages: &[ChatMessage]) -> Option<u64> {
+    real_user_turn_fingerprints(messages)
+        .last()
+        .map(|&(_, fingerprint)| fingerprint)
+}
+
+fn format_memory_context_message(context: &str) -> String {
+    format!(
+        "<memory-context>\n{}\n</memory-context>",
+        context.trim_end()
+    )
+}
+
+#[cfg(test)]
+fn inject_recalled_memory(
+    mut messages: Vec<ChatMessage>,
+    recalled_message: String,
+) -> ChatMessagesTransformPatch {
+    let insert_at = recall_insert_index(&messages);
+    messages.insert(insert_at, ChatMessage::user(recalled_message));
+    ChatMessagesTransformPatch {
+        messages: Some(messages),
     }
 }
 
 /// Where automatic recall belongs in the provider projection.
 ///
 /// Recall serves the current request, so it goes immediately before the latest
-/// user message — never at the start of the transcript. A front insertion makes
-/// a turn whose recall changed rewrite every earlier message in the
+/// real user message — never at the start of the transcript. A front insertion
+/// makes a turn whose recall changed rewrite every earlier message in the
 /// provider-cached prefix, exactly as if the conversation had been edited.
+#[cfg(test)]
 fn recall_insert_index(messages: &[ChatMessage]) -> usize {
     messages
         .iter()
-        .rposition(|message| message.role == "user")
+        .rposition(is_real_user_request)
         .unwrap_or_else(|| {
             messages
                 .iter()

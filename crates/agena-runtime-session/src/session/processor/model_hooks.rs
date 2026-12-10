@@ -191,6 +191,74 @@ fn replay_facts(
         .collect()
 }
 
+fn is_memory_context_turn(run: &CompletionInputRun) -> bool {
+    if run.role != agena_domain::Role::User || !run.provider_state.is_empty() {
+        return false;
+    }
+    let [CompletionInputPart::Text { text }] = run.parts.as_slice() else {
+        return false;
+    };
+    let trimmed = text.trim();
+    trimmed.starts_with("<memory-context>") && trimmed.ends_with("</memory-context>")
+}
+
+/// Enforce Prompt Cache prefix-safety invariants on hook-transformed turns:
+/// hooks may not introduce new `Role::System` turns or mutate/delete/arbitrarily
+/// prepend before the historical prefix preceding the latest `Role::User` turn.
+/// Deterministic replay of `<memory-context>...</memory-context>` user turns
+/// immediately before historical `Role::User` turns is permitted.
+fn validate_prefix_safety(
+    original: &[CompletionInputRun],
+    updated: &[CompletionInputRun],
+) -> Result<(), AppError> {
+    let original_system_turns = original
+        .iter()
+        .filter(|run| run.role == agena_domain::Role::System)
+        .count();
+    let updated_system_turns = updated
+        .iter()
+        .filter(|run| run.role == agena_domain::Role::System)
+        .count();
+    if updated_system_turns > original_system_turns {
+        return Err(invalid_projection(
+            "model input hook cannot inject system-role messages into conversation turns; use user-role reminders instead",
+        ));
+    }
+
+    let prefix_boundary = original
+        .iter()
+        .rposition(|run| run.role == agena_domain::Role::User)
+        .unwrap_or(original.len());
+
+    let mut orig_idx = 0;
+    let mut upd_idx = 0;
+    while orig_idx < prefix_boundary {
+        let Some(next) = updated.get(upd_idx) else {
+            return Err(invalid_projection(
+                "model input hook cannot modify or prepend before historical turns",
+            ));
+        };
+        let orig = &original[orig_idx];
+        if orig.role == next.role && orig.parts == next.parts {
+            orig_idx += 1;
+            upd_idx += 1;
+        } else if is_memory_context_turn(next)
+            && orig.role == agena_domain::Role::User
+            && updated
+                .get(upd_idx + 1)
+                .is_some_and(|after| orig.role == after.role && orig.parts == after.parts)
+        {
+            upd_idx += 1;
+        } else {
+            return Err(invalid_projection(
+                "model input hook cannot modify or prepend before historical turns",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 impl SessionProcessor {
     pub(crate) async fn before_model_request(
         &self,
@@ -292,12 +360,10 @@ impl SessionProcessor {
     /// Transform a request projection before token budgeting and provider I/O.
     /// All returned content is validated, bounded, and never persisted back into
     /// the authoritative session history.
-    pub(crate) async fn transform_model_input(
+    pub(crate) async fn transform_model_messages(
         &self,
         session_id: i64,
         workspace_root: Option<&std::path::Path>,
-        system: &mut String,
-        fragments: &[ResolvedFragment],
         turns: &mut Vec<CompletionInputRun>,
     ) -> Result<(), AppError> {
         let message_hook = self
@@ -306,8 +372,6 @@ impl SessionProcessor {
         let messages_hook = self
             .plugins
             .has_subscription(HookSubscription::CHAT_MESSAGES_TRANSFORM);
-        self.transform_model_system(session_id, system, fragments)
-            .await?;
         if !message_hook && !messages_hook {
             return Ok(());
         }
@@ -367,6 +431,7 @@ impl SessionProcessor {
                 "model input hook cannot alter committed replay facts",
             ));
         }
+        validate_prefix_safety(turns, &updated)?;
         *turns = updated;
         Ok(())
     }
@@ -505,5 +570,165 @@ mod tests {
             replay_facts(&[source]).unwrap(),
             replay_facts(&[forged]).unwrap()
         );
+    }
+
+    fn text_run(role: Role, text: &str) -> CompletionInputRun {
+        CompletionInputRun {
+            role,
+            parts: vec![CompletionInputPart::Text {
+                text: text.to_owned(),
+            }],
+            provider_state: CompletionInputProviderState::default(),
+        }
+    }
+
+    #[test]
+    fn model_hooks_reject_injecting_system_role_messages() {
+        let original = vec![
+            text_run(Role::User, "first question"),
+            text_run(Role::Assistant, "first answer"),
+            text_run(Role::User, "latest question"),
+        ];
+        let injected_system = from_chat_message(ChatMessage::system("injected"))
+            .unwrap()
+            .unwrap();
+        let mut updated = original.clone();
+        updated.insert(2, injected_system);
+
+        let err = validate_prefix_safety(&original, &updated).unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "model input hook cannot inject system-role messages into conversation turns; use user-role reminders instead"
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn model_hooks_reject_prepending_before_historical_turns() {
+        let original = vec![
+            text_run(Role::User, "first question"),
+            text_run(Role::Assistant, "first answer"),
+            text_run(Role::User, "latest question"),
+        ];
+        let mut prepended = vec![text_run(
+            Role::User,
+            "<system-reminder>\nstale front insert\n</system-reminder>",
+        )];
+        prepended.extend(original.iter().cloned());
+
+        let err = validate_prefix_safety(&original, &prepended).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("model input hook cannot modify or prepend before historical turns"),
+            "unexpected error: {err}"
+        );
+
+        let mut before_assistant = original.clone();
+        before_assistant.insert(
+            1,
+            text_run(
+                Role::User,
+                "<memory-context>\ninserted before assistant\n</memory-context>",
+            ),
+        );
+        let err = validate_prefix_safety(&original, &before_assistant).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("model input hook cannot modify or prepend before historical turns"),
+            "unexpected error: {err}"
+        );
+
+        let mut mutated = original.clone();
+        mutated[0] = text_run(Role::User, "edited historical question");
+        let err = validate_prefix_safety(&original, &mutated).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("model input hook cannot modify or prepend before historical turns"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn model_hooks_allow_deterministic_memory_context_replay_before_historical_user_turns() {
+        let original = vec![
+            text_run(Role::User, "first question"),
+            text_run(Role::Assistant, "first answer"),
+            text_run(Role::User, "second question"),
+            text_run(Role::Assistant, "second answer"),
+            text_run(Role::User, "latest question"),
+        ];
+
+        let replayed = vec![
+            text_run(
+                Role::User,
+                "<memory-context>\nreplayed memory for first turn\n</memory-context>",
+            ),
+            text_run(Role::User, "first question"),
+            text_run(Role::Assistant, "first answer"),
+            text_run(
+                Role::User,
+                "<memory-context>\nreplayed memory for second turn\n</memory-context>",
+            ),
+            text_run(Role::User, "second question"),
+            text_run(Role::Assistant, "second answer"),
+            text_run(
+                Role::User,
+                "<memory-context>\nmemory for latest turn\n</memory-context>",
+            ),
+            text_run(Role::User, "latest question"),
+        ];
+        validate_prefix_safety(&original, &replayed).unwrap();
+
+        let mut mutated_after_replay = replayed.clone();
+        mutated_after_replay[1] = text_run(Role::User, "mutated first question");
+        let err = validate_prefix_safety(&original, &mutated_after_replay).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("model input hook cannot modify or prepend before historical turns"),
+            "unexpected error: {err}"
+        );
+
+        let mut non_memory_before_historical = original.clone();
+        non_memory_before_historical.insert(0, text_run(Role::User, "arbitrary injected context"));
+        let err = validate_prefix_safety(&original, &non_memory_before_historical).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("model input hook cannot modify or prepend before historical turns"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn model_hooks_allow_user_memory_before_latest_user_turn_and_tail_reminder() {
+        let original = vec![
+            text_run(Role::User, "first question"),
+            text_run(Role::Assistant, "first answer"),
+            text_run(Role::User, "latest question"),
+        ];
+
+        let mut with_memory = original.clone();
+        with_memory.insert(
+            2,
+            text_run(
+                Role::User,
+                "<memory-context>\nrelevant memory\n</memory-context>",
+            ),
+        );
+        validate_prefix_safety(&original, &with_memory).unwrap();
+
+        let mut with_tail_reminder = original.clone();
+        with_tail_reminder.push(text_run(
+            Role::User,
+            "<system-reminder>\nkeep it concise\n</system-reminder>",
+        ));
+        validate_prefix_safety(&original, &with_tail_reminder).unwrap();
+
+        let mut with_both = with_memory;
+        with_both.push(text_run(
+            Role::User,
+            "<system-reminder>\nkeep it concise\n</system-reminder>",
+        ));
+        validate_prefix_safety(&original, &with_both).unwrap();
     }
 }

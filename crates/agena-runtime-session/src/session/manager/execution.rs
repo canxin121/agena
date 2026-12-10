@@ -733,34 +733,93 @@ impl SessionManager {
                     Err(error)=>return Err(kernel_error(error)),
                 };
                 let bindings=if state.providers.agena_tool_mode(&options.model)?.is_disabled(){Vec::new()}else{agena_tool_api::ToolApiRegistry.definitions()};
-                let request_layer=super::session_prompt::request_system_layer(options.system.as_deref());
-                let bot_prompt=self.bot_prompt_layer(&context).await?;
-                let prompt_inputs=super::session_prompt::PromptInputs{profile:&context.profile_prompts,project_instructions_on_demand:context.project_instructions_on_demand,preload_skills:&context.preload_skills,assignment:&context.agent_assignment,profile_from_bot:context.profile_from_bot,session:&context.prompts,bot:bot_prompt.as_ref(),request_layer:request_layer.as_ref(),model:&options.model,session_id:control.session.get(),workspace:context.effective_workspace_root.as_ref().map(|path|path.to_string_lossy().into_owned()).unwrap_or_default(),global:context.global,tools_enabled:!bindings.is_empty()};
-                let resolution=self.session_system_prompt(&executor,&state,&prompt_inputs,context.profile.as_deref()).await?;
-                let mut system_text=resolution.text;
-                self.append_mcp_app_catalog_hint(&executor, &control, &mut system_text);
-                state.processor.transform_model_input(
+                let tools_enabled=!bindings.is_empty();
+                let status=read_with_busy_retry(control.session,"prompt_window_status",||self.kernel().reader.prompt_window_status(control.session)).await?;
+                let model_scope = options.model.to_string();
+                let scope_hash = super::prefix_cache::compute_scope_hash(
+                    &model_scope,
+                    tools_enabled,
+                    options.system.as_deref(),
+                );
+                let snapshot = if let Some(snapshot) = self
+                    .prefix_cache
+                    .snapshot_for(control.session, status.generation, scope_hash)
+                {
+                    snapshot
+                } else {
+                    let request_layer=super::session_prompt::request_system_layer(options.system.as_deref());
+                    let bot_prompt=self.bot_prompt_layer(&context).await?;
+                    let prompt_inputs=super::session_prompt::PromptInputs{profile:&context.profile_prompts,project_instructions_on_demand:context.project_instructions_on_demand,preload_skills:&context.preload_skills,assignment:&context.agent_assignment,profile_from_bot:context.profile_from_bot,session:&context.prompts,bot:bot_prompt.as_ref(),request_layer:request_layer.as_ref(),model:&options.model,session_id:control.session.get(),workspace:context.effective_workspace_root.as_ref().map(|path|path.to_string_lossy().into_owned()).unwrap_or_default(),global:context.global,tools_enabled};
+                    let resolution=self.session_system_prompt(&executor,&state,&prompt_inputs,context.profile.as_deref()).await?;
+                    let mut system_text=resolution.text;
+                    state.processor.transform_model_system(
+                        control.session.get(),
+                        &mut system_text,
+                        &resolution.fragments,
+                    ).await?;
+                    let snapshot = super::prefix_cache::WindowPrefixSnapshot::new(
+                        status.generation,
+                        scope_hash,
+                        system_text,
+                        resolution.fragments,
+                    );
+                    self.prefix_cache
+                        .store_snapshot(control.session, snapshot.clone());
+                    snapshot
+                };
+                state.processor.transform_model_messages(
                     control.session.get(),
                     context.effective_workspace_root.as_deref(),
-                    &mut system_text,
-                    &resolution.fragments,
                     prompt.turns_mut(),
                 ).await?;
-                let system=Some(system_text);
+                if let Some(reminder)=self.mcp_app_catalog_reminder(&executor,&control){
+                    let already_present=prompt.turns().iter().any(|turn|{
+                        turn.parts.iter().any(|part|{
+                            matches!(
+                                part,
+                                agena_provider::CompletionInputPart::Text { text } if text.contains(&reminder)
+                            )
+                        })
+                    });
+                    if !self
+                        .prefix_cache
+                        .mcp_app_catalog_reminded(control.session, status.generation)
+                        && !already_present
+                    {
+                        let notice_id = RequestId::new();
+                        if let Err(error) =
+                            persist(|| attempt.notice(notice_id, reminder.clone())).await
+                        {
+                            tracing::warn!(
+                                session_id = control.session.get(),
+                                execution_id = %control.execution,
+                                %error,
+                                "could not persist MCP app catalog reminder notice"
+                            );
+                        }
+                        self.prefix_cache
+                            .mark_mcp_app_catalog_reminded(control.session, status.generation);
+                        prompt.turns_mut().push(agena_provider::CompletionInputRun{
+                            role:Role::User,
+                            parts:vec![agena_provider::CompletionInputPart::Text{text:reminder}],
+                            provider_state:agena_provider::CompletionInputProviderState::default(),
+                        });
+                    }
+                }
+                let system=Some(snapshot.system_text.clone());
                 let token_estimate=prompt.estimate_tokens(system.as_deref(),&bindings).map_err(kernel_error)?;
                 let metadata=state.providers.model_metadata(&options.model).unwrap_or_default();
                 let hard_limit=crate::prompt_budget::prompt_token_budget(metadata.limits.context_window_tokens,metadata.limits.max_input_tokens,options.max_output_tokens).map(u64::from);
                 if let Some(limit)=hard_limit{
                     let layer_tokens=system.as_deref().map(|text|crate::estimate_prompt_tokens_from_chars(text.chars().count())).unwrap_or(0);
                     if layer_tokens>limit{
-                        let contributors=super::session_prompt::prompt_layer_contributors(&resolution.fragments);
+                        let contributors=super::session_prompt::prompt_layer_contributors(&snapshot.fragments);
                         let detail=if contributors.is_empty(){String::new()}else{format!("; largest fragments: {}",contributors.join(", "))};
                         return Err(AppError::Config(format!("additional system instructions alone need about {layer_tokens} tokens, but this model's prompt budget is {limit} tokens. Shorten the Bot's instructions, disable some prompt fragments, or choose a model with a larger context window{detail}")));
                     }
                 }
                 let budget=crate::estimate_auto_compaction_limit_tokens_for_policy(metadata.limits.context_window_tokens,metadata.limits.max_input_tokens,options.max_output_tokens,effective_compaction).unwrap_or_else(||crate::estimate_prompt_tokens_from_chars(state.governor.max_prompt_chars()));
                 let policy=compaction_policy_key(&options,&state)?;
-                let status=read_with_busy_retry(control.session,"prompt_window_status",||self.kernel().reader.prompt_window_status(control.session)).await?;
                 let disabled=status.policy_key.as_deref()==Some(policy.as_str())&&status.auto_compaction_disabled;
                 let hard_exceeded=hard_limit.is_some_and(|limit|token_estimate>limit);
                 let proactive=effective_compaction.enabled&&!disabled&&!proactive_suppressed&&!resume_paused_turn&&compactions<4&&token_estimate>budget;
@@ -776,6 +835,9 @@ impl SessionManager {
                     }
                     if hard_exceeded{return Err(AppError::PromptBudgetExceeded{session_id:control.session.get(),estimated_tokens:token_estimate,limit_tokens:hard_limit.unwrap_or_default()});}
                     proactive_suppressed=true;continue;
+                }
+                if let Some(drift)=self.prefix_cache.audit_round(control.session,status.generation,&bindings,system.as_deref(),prompt.turns()){
+                    tracing::warn!(session_id=control.session.get(),window_generation=status.generation,?drift,"prompt cache prefix drift detected");
                 }
                 let mut completion=completion_request(&options,system,Vec::new(),bindings);
                 configure_session_completion(&mut completion, &self.kernel_runtime.instance_id, control.session, control.execution, status.generation);
@@ -900,7 +962,7 @@ impl SessionManager {
                         agena_storage::kernel::StopDecision::Continue=>continue,
                         agena_storage::kernel::StopDecision::AwaitingBackground=>{},
                         agena_storage::kernel::StopDecision::Ready=>{
-                            if !verification_reminded && prompt_inputs.tools_enabled && !context.agent_assignment.verification_commands.is_empty() {
+                            if !verification_reminded && tools_enabled && !context.agent_assignment.verification_commands.is_empty() {
                                 verification_reminded = true;
                                 let can_run_checks = executor.available_execution_tools_async().await
                                     .iter().any(|tool| tool.canonical_name() == "agena.shell.exec");
@@ -2137,30 +2199,63 @@ impl SessionManager {
         } else {
             agena_tool_api::ToolApiRegistry.definitions()
         };
-        let request_layer = super::session_prompt::request_system_layer(options.system.as_deref());
-        let bot_prompt = self.bot_prompt_layer(&context).await?;
-        let prompt_inputs = super::session_prompt::PromptInputs {
-            profile: &context.profile_prompts,
-            project_instructions_on_demand: context.project_instructions_on_demand,
-            preload_skills: &context.preload_skills,
-            assignment: &context.agent_assignment,
-            profile_from_bot: context.profile_from_bot,
-            session: &context.prompts,
-            bot: bot_prompt.as_ref(),
-            request_layer: request_layer.as_ref(),
-            model: &options.model,
-            session_id: control.session.get(),
-            global: context.global,
-            workspace: context
-                .effective_workspace_root
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            tools_enabled: !bindings.is_empty(),
+        let tools_enabled = !bindings.is_empty();
+        let scope_hash = super::prefix_cache::compute_scope_hash(
+            &options.model.to_string(),
+            tools_enabled,
+            options.system.as_deref(),
+        );
+        let frozen_system_text = if let Some(snapshot) =
+            self.prefix_cache
+                .snapshot_for(control.session, status.generation, scope_hash)
+        {
+            snapshot.system_text
+        } else {
+            let request_layer =
+                super::session_prompt::request_system_layer(options.system.as_deref());
+            let bot_prompt = self.bot_prompt_layer(&context).await?;
+            let prompt_inputs = super::session_prompt::PromptInputs {
+                profile: &context.profile_prompts,
+                project_instructions_on_demand: context.project_instructions_on_demand,
+                preload_skills: &context.preload_skills,
+                assignment: &context.agent_assignment,
+                profile_from_bot: context.profile_from_bot,
+                session: &context.prompts,
+                bot: bot_prompt.as_ref(),
+                request_layer: request_layer.as_ref(),
+                model: &options.model,
+                session_id: control.session.get(),
+                global: context.global,
+                workspace: context
+                    .effective_workspace_root
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                tools_enabled,
+            };
+            let resolution = self
+                .session_system_prompt(&executor, state, &prompt_inputs, context.profile.as_deref())
+                .await?;
+            let mut system_text = resolution.text;
+            state
+                .processor
+                .transform_model_system(
+                    control.session.get(),
+                    &mut system_text,
+                    &resolution.fragments,
+                )
+                .await?;
+            self.prefix_cache.store_snapshot(
+                control.session,
+                super::prefix_cache::WindowPrefixSnapshot::new(
+                    status.generation,
+                    scope_hash,
+                    system_text.clone(),
+                    resolution.fragments,
+                ),
+            );
+            system_text
         };
-        let resolution = self
-            .session_system_prompt(&executor, state, &prompt_inputs, context.profile.as_deref())
-            .await?;
         let compaction_instruction_tokens =
             crate::estimate_prompt_tokens_from_chars(COMPACTION_PROMPT.chars().count());
         let metadata = state
@@ -2271,14 +2366,12 @@ impl SessionManager {
                     return Err(kernel_error(error));
                 }
             };
-            let mut system_text = resolution.text.clone();
+            let system_text = frozen_system_text.clone();
             state
                 .processor
-                .transform_model_input(
+                .transform_model_messages(
                     control.session.get(),
                     context.effective_workspace_root.as_deref(),
-                    &mut system_text,
-                    &resolution.fragments,
                     prompt.turns_mut(),
                 )
                 .await?;

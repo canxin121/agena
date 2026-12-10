@@ -142,19 +142,16 @@ impl SessionManager {
         routes
     }
 
-    pub(super) fn append_mcp_app_catalog_hint(
+    pub(super) fn mcp_app_catalog_reminder(
         &self,
         executor: &ToolExecutor,
         control: &RunControl,
-        system: &mut String,
-    ) {
-        if self.mcp_app_views.has_tools(control.session.get())
-            && executor.mcp_tool_available(CALL_MCP_APP_TOOL)
-        {
-            system.push_str(
-                "\n\nOpen MCP Apps in this session provide tools. Use `tools_list` with `plugin: \"mcp\"` to discover them and `tools_help` to read their inputs.",
-            );
-        }
+    ) -> Option<String> {
+        (self.mcp_app_views.has_tools(control.session.get())
+            && executor.mcp_tool_available(CALL_MCP_APP_TOOL))
+        .then(|| {
+            "<system-reminder>\nOpen MCP Apps in this session provide tools. Use `tools_list` with `plugin: \"mcp\"` to discover them and `tools_help` to read their inputs.\n</system-reminder>".to_owned()
+        })
     }
 
     pub(super) async fn dispatch_tool_api(

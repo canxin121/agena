@@ -43,3 +43,36 @@ pub use openai::{
     OpenAiChatCompletionsAdapter, OpenAiChatCompletionsAdapterOptions, OpenAiResponsesAdapter,
     OpenAiResponsesAdapterOptions,
 };
+
+/// Formats a mid-conversation `Role::System` turn as an inline `<system-reminder>`
+/// user text block, avoiding double-wrapping if already enclosed in `<system-reminder>`.
+pub(crate) fn format_inline_system_reminder(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("<system-reminder>") && trimmed.ends_with("</system-reminder>") {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("<system-reminder>\n{text}\n</system-reminder>"))
+    }
+}
+
+#[cfg(test)]
+mod inline_system_reminder_tests {
+    use super::format_inline_system_reminder;
+
+    #[test]
+    fn wraps_plain_text_and_avoids_double_wrapping() {
+        assert_eq!(format_inline_system_reminder("   "), None);
+        assert_eq!(
+            format_inline_system_reminder("Policy update").as_deref(),
+            Some("<system-reminder>\nPolicy update\n</system-reminder>")
+        );
+        assert_eq!(
+            format_inline_system_reminder("<system-reminder>\nAlready wrapped\n</system-reminder>")
+                .as_deref(),
+            Some("<system-reminder>\nAlready wrapped\n</system-reminder>")
+        );
+    }
+}

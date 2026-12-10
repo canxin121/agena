@@ -495,6 +495,7 @@ impl McpPlugin {
     #[tool(
         tags(query, mcp, read_only),
         name = "skills.read",
+        applies_to(project),
         summary = "Read an MCP skill document or supporting file after user approval, verifying metadata and any published digest.",
         translations(locale(
             "zh-CN",

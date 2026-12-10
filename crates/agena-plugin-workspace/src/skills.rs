@@ -249,6 +249,25 @@ fn definition<T: JsonSchema>(
     help: &str,
     tags: &[ToolTag],
 ) -> ToolDefinition {
+    definition_for_sessions::<T>(name, summary, help, tags, ApplicableSessions::all())
+}
+
+fn project_definition<T: JsonSchema>(
+    name: &str,
+    summary: &str,
+    help: &str,
+    tags: &[ToolTag],
+) -> ToolDefinition {
+    definition_for_sessions::<T>(name, summary, help, tags, ApplicableSessions::project())
+}
+
+fn definition_for_sessions<T: JsonSchema>(
+    name: &str,
+    summary: &str,
+    help: &str,
+    tags: &[ToolTag],
+    applies_to: ApplicableSessions,
+) -> ToolDefinition {
     ToolDefinition {
         name: name.into(),
         contract: ToolContract {
@@ -264,7 +283,7 @@ fn definition<T: JsonSchema>(
             streaming: ToolStreamingMode::Buffered,
         },
         tags: tags.to_vec(),
-        applies_to: ApplicableSessions::all(),
+        applies_to,
         mcp_exposure: None,
     }
 }
@@ -395,25 +414,25 @@ impl Plugin for SkillsPlugin {
                 "Use an ID returned by list. Follow next_document_offset, next_files_offset, or next_diagnostics_offset using the corresponding input offsets. Resolve relative references against the shown skill directory and load supporting files with read_resource. allowed-tools is metadata and does not change existing tool permissions.",
                 read,
             ),
-            definition::<SkillCreateRequest>(
+            project_definition::<SkillCreateRequest>(
                 "create",
                 "Create a skill in the workspace or global library.",
                 "Provide a complete SKILL.md with YAML name and description plus Markdown instructions. Validates the Agent Skills specification and refuses to replace an existing package. Add scripts, references, or assets with write_resource or install a complete package.",
                 write,
             ),
-            definition::<UpdateInput>(
+            project_definition::<UpdateInput>(
                 "update",
                 "Edit an installed SKILL.md without discarding bundled resources.",
                 "Read get first and supply its current revision. Preserve the directory-matching name and any metadata you want to keep. A stale revision fails without changing the package. Resource files remain in place.",
                 write,
             ),
-            definition::<RemoveInput>(
+            project_definition::<RemoveInput>(
                 "remove",
                 "Remove a managed skill and all of its bundled files.",
                 "Use the exact ID and current revision from get. Removes only that workspace or global package; other copies and read-only sources remain. Disable with set_enabled when you want to keep the package installed.",
                 write,
             ),
-            definition::<EnabledInput>(
+            project_definition::<EnabledInput>(
                 "set_enabled",
                 "Enable or disable an installed skill.",
                 "Use its current revision. Disabled packages remain available for management but are excluded from automatic skill discovery. Project packages override global copies; the library reports shadowed copies explicitly.",
@@ -425,13 +444,13 @@ impl Plugin for SkillsPlugin {
                 "The path is relative to the skill directory. Use get for SKILL.md. Binary assets are retained by package installation; this tool returns text resources only.",
                 read,
             ),
-            definition::<ResourceWriteInput>(
+            project_definition::<ResourceWriteInput>(
                 "write_resource",
                 "Create or update a skill's UTF-8 resource.",
                 "Use a relative path such as references/guide.md or scripts/check.py. Omit expected_revision only for a new file; use read_resource's revision to replace an existing file. Edit SKILL.md with update. This operation never executes scripts.",
                 write,
             ),
-            definition::<ResourceRemoveInput>(
+            project_definition::<ResourceRemoveInput>(
                 "remove_resource",
                 "Delete one resource from a managed skill.",
                 "Supply the current package revision from get, or a text resource revision from read_resource. Package revisions also support binary and large resources without reading their contents. SKILL.md and installation metadata cannot be removed through this operation; use remove for the complete skill.",
@@ -443,13 +462,13 @@ impl Plugin for SkillsPlugin {
                 "Checks complete YAML frontmatter, required and optional standard fields, and name rules. Supply name to check the containing directory name. Returns actionable errors and warnings; no files are changed.",
                 &[ToolTag::Query, ToolTag::ReadOnly],
             ),
-            definition::<SkillInstallRequest>(
+            project_definition::<SkillInstallRequest>(
                 "preview_install",
                 "Preview skills in a GitHub repository, archive, or folder.",
                 "Sources: github URL (optional reference/subpath), folder path, archive path/URL/uploaded base64, or uploaded files. Supports ZIP, tar, and tar.gz. Preview lists candidates and name conflicts and returns a source revision. It does not write the library or run bundled code.",
                 read,
             ),
-            definition::<SkillInstallRequest>(
+            project_definition::<SkillInstallRequest>(
                 "install",
                 "Install complete skill packages into the workspace or global library.",
                 "Preview first, then pass the preview revision as expected_source_revision and supply any selected candidate paths. Explicit replace=true is required for existing names. An empty selection installs all valid candidates. All resources and executable bits are preserved; installation never executes code. Global packages are available across projects.",

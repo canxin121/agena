@@ -3,8 +3,10 @@ import { ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isImeComposing } from '@/lib/imeKeyboard'
 import { keyboardOverrides, saveKeyboardOverrides } from '@/app/runtime/keyboardPreferences'
+import { useUiStore } from '@/stores/ui'
 import {
   SHORTCUT_ACTIONS,
+  displayShortcutBindings,
   formatShortcut,
   shortcutBindings,
   shortcutFromEvent,
@@ -15,6 +17,7 @@ import {
 } from '@/app/runtime/keyboardShortcutActions'
 
 const { t } = useI18n()
+const ui = useUiStore()
 type ActionLabelMap = Record<ShortcutActionId, string>
 const props = withDefaults(defineProps<{ labels: ActionLabelMap; defaultExpanded?: boolean; embedded?: boolean }>(), {
   defaultExpanded: false,
@@ -105,7 +108,9 @@ function record(event: KeyboardEvent, action: ShortcutActionId) {
         >
           <span class="min-w-32 flex-1 font-medium text-foreground/90">{{ labels[action] }}</span>
           <span class="break-words rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px]">{{
-            shortcutBindings(action, keyboardOverrides).map(formatShortcut).join(' / ') ||
+            displayShortcutBindings(action, keyboardOverrides, ui.osPlatform)
+              .map((binding) => formatShortcut(binding, ui.osPlatform))
+              .join(' / ') ||
             t('keyboard.shortcutDisabled')
           }}</span>
           <button

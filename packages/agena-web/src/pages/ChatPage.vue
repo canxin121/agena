@@ -1329,7 +1329,7 @@ function handleComposerWordKeydown(event: KeyboardEvent): boolean {
   const textarea = composerTextarea()
   if (!textarea) return false
   if (!event.altKey && !event.ctrlKey) return false
-  if (event.shiftKey) return false
+  if (event.shiftKey || event.metaKey) return false
 
   const cursor = textarea.selectionStart ?? 0
   const selectionEnd = textarea.selectionEnd ?? cursor

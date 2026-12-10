@@ -868,6 +868,7 @@ const dirtyHint = computed(
 
               <div class="settings-stack">
                 <SettingsCard
+                  v-if="ui.hasHardwareKeyboard"
                   id="settings-shortcuts"
                   class="scroll-mt-14"
                   :title="t('keyboard.customizeShortcuts')"

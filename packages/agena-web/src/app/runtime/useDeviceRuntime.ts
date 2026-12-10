@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted } from 'vue'
 import { applyDeviceClasses, getDeviceInfo } from '@/lib/device'
 import { useUiStore } from '@/stores/ui'
 
-const DEVICE_MEDIA_QUERIES = ['(max-width: 900px)', '(max-width: 1024px)', '(pointer: coarse)', '(hover: hover)']
+const DEVICE_MEDIA_QUERIES = ['(max-width: 900px)', '(max-width: 1024px)', '(pointer: coarse)', '(any-pointer: fine)', '(hover: hover)']
 
 export function useDeviceRuntime() {
   const ui = useUiStore()
@@ -14,6 +14,8 @@ export function useDeviceRuntime() {
     applyDeviceClasses(info)
     ui.setIsCompactLayout(info.isCompactLayout)
     ui.setIsMobileDevice(info.isMobileDevice)
+    ui.setOsPlatform(info.osPlatform)
+    ui.setHasHardwareKeyboard(info.hasHardwareKeyboard)
     ui.setIsTouchPointer(info.isTouchPointer)
     ui.setIsCompactTouch(info.isCompactTouch)
   }

@@ -23,7 +23,7 @@ import {
 import Dialog from '@/components/ui/Dialog.vue'
 import KeyboardShortcutEditor from '@/components/KeyboardShortcutEditor.vue'
 import { keyboardOverrides } from '@/app/runtime/keyboardPreferences'
-import { formatShortcut, shortcutBindings, type ShortcutActionId } from '@/app/runtime/keyboardShortcutActions'
+import { displayShortcutBindings, formatShortcut, type ShortcutActionId } from '@/app/runtime/keyboardShortcutActions'
 import { buildShortcutActionLabels } from '@/app/runtime/keyboardShortcutLabels'
 import { shortcutsSettingsDestination } from '@/components/settings/settingsDestination'
 import { reloadAgenaRuntime } from '@/lib/reload'
@@ -31,22 +31,19 @@ import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { resolveTranscriptVimEnabled } from '@/pages/chat/transcriptVimPreference'
 
-function getModifierLabel(): string {
-  if (typeof navigator === 'undefined') return 'Ctrl'
-  return /Macintosh|Mac OS X/.test(navigator.userAgent || '') ? 'Cmd' : 'Ctrl'
-}
-
 const ui = useUiStore()
 const settings = useSettingsStore()
 const router = useRouter()
 
 const { t } = useI18n()
 
-const mod = computed(() => getModifierLabel())
 const shortcutLabels = computed(() => buildShortcutActionLabels(t))
+const showKeyboardShortcuts = computed(() => ui.hasHardwareKeyboard)
+const fmt = (binding: string) => formatShortcut(binding, ui.osPlatform)
 const keysFor = (action: ShortcutActionId) =>
-  shortcutBindings(action, keyboardOverrides.value).map(formatShortcut).join(' / ') ||
-  String(t('keyboard.shortcutDisabled'))
+  displayShortcutBindings(action, keyboardOverrides.value, ui.osPlatform)
+    .map((binding) => formatShortcut(binding, ui.osPlatform))
+    .join(' / ') || String(t('keyboard.shortcutDisabled'))
 
 // Vim shortcuts only work while the transcript Vim mode is on.
 const transcriptVimEnabled = computed(() =>
@@ -57,7 +54,6 @@ type ShortcutItem = { keys: string; description: string; icon?: Component; vimOn
 type ShortcutSection = { category: string; items: ShortcutItem[]; vimOnly?: boolean }
 
 const sections = computed((): ShortcutSection[] => {
-  const m = mod.value
   const vim = transcriptVimEnabled.value
   const groups: ShortcutSection[] = [
     {
@@ -80,7 +76,7 @@ const sections = computed((): ShortcutSection[] => {
         { keys: '← / → · Home / End · Delete', description: String(t('help.dialog.shortcuts.workspaceTabs')) },
         { keys: 'Shift+F10', description: String(t('help.dialog.shortcuts.tabContextMenu')) },
         { keys: '↑ / ↓ · ← / → · Home / End · F2', description: String(t('keyboard.treeHint')) },
-        { keys: 'Alt+Shift+↑ / ↓ · Home / End', description: String(t('keyboard.transcriptHint')) },
+        { keys: `${fmt('Alt+Shift+ArrowUp')} / ↓ · Home / End`, description: String(t('keyboard.transcriptHint')) },
         { keys: 'Shift+↑ / ↓ / ← / →', description: String(t('keyboard.panHint')) },
         { keys: 'F6', description: String(t('keyboard.previewExitHint')) },
         { keys: '↑ / ↓ / ← / → · Shift · Home / End', description: String(t('keyboard.resizeHint')) },
@@ -124,7 +120,7 @@ const sections = computed((): ShortcutSection[] => {
           description: String(t('help.dialog.shortcuts.createNewSession')),
           icon: RiAddLine,
         },
-        { keys: `${m}+Enter`, description: String(t('help.dialog.shortcuts.sendMessage')) },
+        { keys: fmt('Mod+Enter'), description: String(t('help.dialog.shortcuts.sendMessage')) },
         {
           keys: keysFor('composer'),
           description: String(t('help.dialog.shortcuts.focusChatInput')),
@@ -303,20 +299,21 @@ function openShortcutsSettings() {
           </div>
         </section>
 
-        <div class="space-y-1.5">
-          <KeyboardShortcutEditor :labels="shortcutLabels" />
-          <div class="flex justify-end">
-            <button
-              type="button"
-              class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              @click="openShortcutsSettings"
-            >
-              {{ t('help.dialog.shortcuts.openSettings') }}
-            </button>
+        <template v-if="showKeyboardShortcuts">
+          <div class="space-y-1.5">
+            <KeyboardShortcutEditor :labels="shortcutLabels" />
+            <div class="flex justify-end">
+              <button
+                type="button"
+                class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                @click="openShortcutsSettings"
+              >
+                {{ t('help.dialog.shortcuts.openSettings') }}
+              </button>
+            </div>
           </div>
-        </div>
 
-        <section v-for="section in sections" :key="section.category">
+          <section v-for="section in sections" :key="section.category">
           <div class="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground mb-2">
             {{ section.category }}
           </div>
@@ -338,6 +335,7 @@ function openShortcutsSettings() {
             </div>
           </div>
         </section>
+        </template>
       </div>
     </div>
   </Dialog>

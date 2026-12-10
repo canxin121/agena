@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import type { OsPlatform } from '@/lib/device'
 import { computed, ref, watch } from 'vue'
 
 import { isMainTabId, mainTabPath, normalizeMainTabPath, type MainTabId } from '@/app/navigation/mainTabs'
@@ -277,6 +278,9 @@ export const useUiStore = defineStore('ui', () => {
   const isCompactLayout = ref(false)
   const isMobileDevice = ref(false)
   const isTouchPointer = ref(false)
+  const osPlatform = ref<OsPlatform>('other')
+  const isApplePlatform = ref(false)
+  const hasHardwareKeyboard = ref(true)
 
   const isCompactTouch = ref(false)
 
@@ -1337,6 +1341,15 @@ export const useUiStore = defineStore('ui', () => {
     isMobileDevice.value = next
   }
 
+  function setOsPlatform(next: OsPlatform) {
+    osPlatform.value = next
+    isApplePlatform.value = next === 'mac' || next === 'ios'
+  }
+
+  function setHasHardwareKeyboard(next: boolean) {
+    hasHardwareKeyboard.value = next
+  }
+
   function setIsTouchPointer(next: boolean) {
     isTouchPointer.value = next
   }
@@ -2271,6 +2284,9 @@ export const useUiStore = defineStore('ui', () => {
     isCompactLayout,
     isMobileDevice,
     isTouchPointer,
+    osPlatform,
+    isApplePlatform,
+    hasHardwareKeyboard,
     isCompactTouch,
     isSidebarOpen,
     sidebarWidth,
@@ -2315,6 +2331,8 @@ export const useUiStore = defineStore('ui', () => {
     sessionQueryEnabled,
     setIsCompactLayout,
     setIsMobileDevice,
+    setOsPlatform,
+    setHasHardwareKeyboard,
     setIsTouchPointer,
     setIsCompactTouch,
     toggleSidebar,

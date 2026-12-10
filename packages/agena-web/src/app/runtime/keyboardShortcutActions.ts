@@ -1,4 +1,5 @@
 import { isImeComposing } from '@/lib/imeKeyboard'
+import { detectOsPlatform, type OsPlatform } from '@/lib/device'
 import { MAIN_TABS, type NavigationMainTabId } from '@/app/navigation/mainTabs'
 
 export type ShortcutKey = Pick<
@@ -137,16 +138,56 @@ export function shortcutMayConflictWithBrowser(binding: string): boolean {
   return /^(?:Ctrl|Meta|Mod)\+(?:Shift\+)?(?:Key[LNTRWQPHJKUDF]|Digit[0-9]|Comma|Period|Slash)$/.test(binding)
 }
 
-export function formatShortcut(binding: string): string {
-  const mac = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent)
-  return binding
-    .replace('Mod+', mac ? 'Cmd+' : 'Ctrl+')
-    .replace('Meta+', 'Cmd+')
+export function displayShortcutBindings(
+  action: ShortcutActionId,
+  overrides: ShortcutOverrides = {},
+  platform: OsPlatform = detectOsPlatform(),
+): string[] {
+  const bindings = shortcutBindings(action, overrides)
+  if (overrides[action] !== undefined) return bindings
+  const apple = platform === 'mac' || platform === 'ios'
+  if (apple) return bindings
+  // On Windows/Linux, Meta+... invokes OS shell shortcuts (e.g. Win+I opens Windows Settings).
+  // Keep user-configured overrides untouched, but omit macOS-only Meta defaults from display.
+  const filtered = bindings.filter((binding) => !binding.includes('Meta+'))
+  return filtered.length > 0 ? filtered : bindings
+}
+
+const KEY_CODE_LABELS: Record<string, string> = {
+  Period: '.',
+  Comma: ',',
+  Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+}
+
+export function formatShortcut(binding: string, platform: OsPlatform = detectOsPlatform()): string {
+  const apple = platform === 'mac' || platform === 'ios'
+  const metaLabel = apple ? 'Cmd+' : platform === 'windows' ? 'Win+' : 'Super+'
+  const altLabel = apple ? 'Opt+' : 'Alt+'
+  const formatted = binding
+    .replace('Mod+', apple ? 'Cmd+' : 'Ctrl+')
+    .replace('Meta+', metaLabel)
+    .replace('Alt+', altLabel)
     .replace(/Key([A-Z])$/, '$1')
     .replace(/Digit([0-9])$/, '$1')
-    .replace(/Period$/, '.')
-    .replace(/Comma$/, ',')
-    .replace(/Slash$/, '/')
+  const parts = formatted.split('+')
+  const last = parts[parts.length - 1]
+  if (last && KEY_CODE_LABELS[last]) {
+    parts[parts.length - 1] = KEY_CODE_LABELS[last]
+    return parts.join('+')
+  }
+  return formatted
 }
 
 export function resolveAppShortcut(

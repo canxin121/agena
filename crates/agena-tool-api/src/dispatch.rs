@@ -1,3 +1,4 @@
+use crate::CatalogPlugin;
 use agena_domain::{StructuredObject, ToolApiCall, ToolApiFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -84,6 +85,9 @@ pub(crate) struct ListInput {
     /// One plugin id or a non-empty array of plugin ids, with OR semantics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<StringBatch>,
+    /// Optional keyword query to search and rank matching tools or plugins by relevance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    query: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -105,6 +109,96 @@ impl ToolCallInput {
         match self {
             Self::Object(input) => Value::Object(input),
             Self::JsonString(input) => Value::String(input),
+        }
+    }
+}
+
+/// Repair common LLM JSON string-literal defects without altering valid JSON:
+/// - escapes raw control characters (`\n`, `\r`, `\t`, `0x00..=0x1f`) inside string literals
+/// - doubles backslashes before invalid escape sequences (e.g. `\s`, `\d`, `C:\users`)
+/// - validates `\uXXXX` hex sequences before accepting `\u` as an escape
+pub fn repair_json_string_literals(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut in_string = false;
+
+    while let Some(ch) = chars.next() {
+        if !in_string {
+            out.push(ch);
+            if ch == '"' {
+                in_string = true;
+            }
+            continue;
+        }
+        if ch == '"' {
+            out.push('"');
+            in_string = false;
+            continue;
+        }
+        if ch == '\\' {
+            match chars.peek().copied() {
+                Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => {
+                    out.push('\\');
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                Some('u') => {
+                    let mut probe = chars.clone();
+                    let _ = probe.next(); // 'u'
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        if let Some(c) = probe.next() {
+                            hex.push(c);
+                        }
+                    }
+                    if hex.len() == 4 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        out.push('\\');
+                        out.push('u');
+                        let _ = chars.next();
+                        for _ in 0..4 {
+                            if let Some(c) = chars.next() {
+                                out.push(c);
+                            }
+                        }
+                    } else {
+                        out.push('\\');
+                        out.push('\\');
+                    }
+                }
+                _ => {
+                    out.push('\\');
+                    out.push('\\');
+                }
+            }
+            continue;
+        }
+        if (ch as u32) <= 0x1f {
+            match ch {
+                '\u{0008}' => out.push_str("\\b"),
+                '\u{000c}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                other => out.push_str(&format!("\\u{:04x}", other as u32)),
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+
+    out
+}
+
+/// Parse JSON strictly first; only on parse failure fall back to
+/// [`repair_json_string_literals`]. If repair still fails, returns the original
+/// `serde_json::Error` so diagnostics remain accurate.
+pub fn parse_json_tolerant(raw: &str) -> Result<Value, serde_json::Error> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(value) => Ok(value),
+        Err(original_err) => {
+            let repaired = repair_json_string_literals(raw);
+            serde_json::from_str::<Value>(&repaired).map_err(|_| original_err)
         }
     }
 }
@@ -165,6 +259,95 @@ fn parse<T: DeserializeOwned>(call: &ToolApiCall) -> Result<T, ToolApiError> {
         .map_err(|error| ToolApiError(format!("invalid {} arguments: {error}", call.function)))
 }
 
+
+fn tokenize_query(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                current.push(lower);
+            }
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens.sort();
+    tokens.dedup();
+    tokens
+}
+
+fn score_tool_query(tool: &CatalogTool, tokens: &[String]) -> Option<(usize, usize)> {
+    let name = tool.name.to_lowercase();
+    let canonical = tool.canonical_name.to_lowercase();
+    let plugin = tool.plugin_id.to_lowercase();
+    let summary = tool.summary.to_lowercase();
+    let help = tool.help.to_lowercase();
+    let tags: Vec<String> = tool.tags.iter().map(|t| t.to_lowercase()).collect();
+
+    let mut matched = 0usize;
+    let mut score = 0usize;
+    for token in tokens {
+        let mut term_score = 0usize;
+        if name == *token {
+            term_score += 30;
+        } else if name.contains(token.as_str()) {
+            term_score += 12;
+        }
+        if canonical.contains(token.as_str()) {
+            term_score += 8;
+        }
+        if tags.iter().any(|tag| tag == token || tag.contains(token.as_str())) {
+            term_score += 6;
+        }
+        if plugin.contains(token.as_str()) {
+            term_score += 5;
+        }
+        if summary.contains(token.as_str()) {
+            term_score += 4;
+        }
+        if help.contains(token.as_str()) {
+            term_score += 2;
+        }
+        if term_score > 0 {
+            matched += 1;
+            score += term_score;
+        }
+    }
+    (matched > 0).then_some((matched, score))
+}
+
+fn score_plugin_query(plugin: &CatalogPlugin, tokens: &[String]) -> Option<(usize, usize)> {
+    let id = plugin.id.to_lowercase();
+    let summary = plugin.summary.to_lowercase();
+    let tags: Vec<String> = plugin.tags.iter().map(|t| t.to_lowercase()).collect();
+
+    let mut matched = 0usize;
+    let mut score = 0usize;
+    for token in tokens {
+        let mut term_score = 0usize;
+        if id == *token {
+            term_score += 30;
+        } else if id.contains(token.as_str()) {
+            term_score += 12;
+        }
+        if tags.iter().any(|tag| tag == token || tag.contains(token.as_str())) {
+            term_score += 6;
+        }
+        if summary.contains(token.as_str()) {
+            term_score += 4;
+        }
+        if term_score > 0 {
+            matched += 1;
+            score += term_score;
+        }
+    }
+    (matched > 0).then_some((matched, score))
+}
+
 fn page_rows<T>(
     rows: impl Iterator<Item = T>,
     offset: usize,
@@ -216,9 +399,36 @@ impl ToolApiCatalog {
                         })
                     })
                 };
+                let query_tokens = input
+                    .query
+                    .as_deref()
+                    .map(tokenize_query)
+                    .filter(|tokens| !tokens.is_empty());
                 let (kind, total, page) = if call.function == ToolApiFunction::List {
+                    let filtered: Vec<&CatalogTool> = if let Some(tokens) = query_tokens.as_deref() {
+                        let mut scored: Vec<(usize, usize, &CatalogTool)> = self
+                            .tools
+                            .iter()
+                            .filter(|tool| matches(&tool.plugin_id))
+                            .filter_map(|tool| {
+                                score_tool_query(tool, tokens)
+                                    .map(|(matched, score)| (matched, score, tool))
+                            })
+                            .collect();
+                        scored.sort_by(|a, b| {
+                            b.0.cmp(&a.0)
+                                .then_with(|| b.1.cmp(&a.1))
+                                .then_with(|| a.2.name.cmp(&b.2.name))
+                        });
+                        scored.into_iter().map(|(_, _, tool)| tool).collect()
+                    } else {
+                        self.tools
+                            .iter()
+                            .filter(|tool| matches(&tool.plugin_id))
+                            .collect()
+                    };
                     let (total, page) = page_rows(
-                        self.tools.iter().filter(|tool| matches(&tool.plugin_id)),
+                        filtered.into_iter(),
                         offset,
                         limit,
                         |tool| {
@@ -233,8 +443,30 @@ impl ToolApiCatalog {
                     );
                     ("tools", total, page)
                 } else {
+                    let filtered: Vec<&CatalogPlugin> = if let Some(tokens) = query_tokens.as_deref() {
+                        let mut scored: Vec<(usize, usize, &CatalogPlugin)> = self
+                            .plugins
+                            .iter()
+                            .filter(|plugin| matches(&plugin.id))
+                            .filter_map(|plugin| {
+                                score_plugin_query(plugin, tokens)
+                                    .map(|(matched, score)| (matched, score, plugin))
+                            })
+                            .collect();
+                        scored.sort_by(|a, b| {
+                            b.0.cmp(&a.0)
+                                .then_with(|| b.1.cmp(&a.1))
+                                .then_with(|| a.2.id.cmp(&b.2.id))
+                        });
+                        scored.into_iter().map(|(_, _, plugin)| plugin).collect()
+                    } else {
+                        self.plugins
+                            .iter()
+                            .filter(|plugin| matches(&plugin.id))
+                            .collect()
+                    };
                     let (total, page) = page_rows(
-                        self.plugins.iter().filter(|plugin| matches(&plugin.id)),
+                        filtered.into_iter(),
                         offset,
                         limit,
                         |plugin| {

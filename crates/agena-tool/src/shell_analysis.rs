@@ -96,7 +96,8 @@ pub fn interpret_exit_code(
 /// Tokenize a shell command while preserving quoted spans and command
 /// separators used by the conservative policy parser.
 pub fn shell_tokens(command: &str) -> Vec<String> {
-    commands::tokens(command)
+    let stripped = strip_heredoc_bodies(command);
+    commands::tokens(stripped.as_ref())
 }
 
 /// Split shell tokens into separator-delimited command segments.
@@ -133,10 +134,11 @@ fn is_separator(token: &str) -> bool {
 /// `&>/dev/null`) are treated as discards, not file writes: the standard
 /// pattern of silencing output must not require a declared filesystem effect.
 pub fn contains_write_redirection(command: &str) -> bool {
+    let stripped = strip_heredoc_bodies(command);
     let mut single_quote = false;
     let mut double_quote = false;
     let mut escape = false;
-    let mut chars = command.chars().peekable();
+    let mut chars = stripped.chars().peekable();
 
     while let Some(ch) = chars.next() {
         if escape {
@@ -162,10 +164,11 @@ pub fn contains_write_redirection(command: &str) -> bool {
 /// Return the first output-redirection target that is not `/dev/null`, or
 /// `None` when every redirection discards to `/dev/null`.
 pub fn first_write_redirection_target(command: &str) -> Option<String> {
+    let stripped = strip_heredoc_bodies(command);
     let mut single_quote = false;
     let mut double_quote = false;
     let mut escape = false;
-    let mut chars = command.chars().peekable();
+    let mut chars = stripped.chars().peekable();
 
     while let Some(ch) = chars.next() {
         if escape {
@@ -1373,5 +1376,226 @@ mod null_sink_tests {
         assert_eq!(shell_tokens("echo hel\\\nlo"), ["echo", "hello"]);
         assert_eq!(shell_tokens("echo \"\\\n\" hi"), ["echo", "", "hi"]);
         assert_eq!(shell_tokens("echo '|'"), ["echo", "|"]);
+    }
+}
+
+
+/// Strip POSIX heredoc data bodies (`<<EOF ... EOF`, `<<'EOF' ... EOF`,
+/// `<<-EOF ... \tEOF`) while keeping command headers, redirections, and any
+/// commands after the closing delimiter intact.
+///
+/// Fail-closed: if a heredoc is unterminated (no matching closing delimiter
+/// line), returns the original unstripped command so hidden syntax cannot
+/// bypass static policy checks.
+pub fn strip_heredoc_bodies(command: &str) -> std::borrow::Cow<'_, str> {
+    if !command.contains("<<") {
+        return std::borrow::Cow::Borrowed(command);
+    }
+
+    let mut pending: std::collections::VecDeque<(String, bool)> = std::collections::VecDeque::new();
+    let mut out = String::with_capacity(command.len());
+    let mut saw_heredoc = false;
+
+    for raw_line in command.split_inclusive('\n') {
+        let line_no_nl = raw_line
+            .strip_suffix('\n')
+            .unwrap_or(raw_line)
+            .strip_suffix('\r')
+            .unwrap_or(raw_line.strip_suffix('\n').unwrap_or(raw_line));
+        let has_nl = raw_line.ends_with('\n');
+
+        if let Some((delim, strip_tabs)) = pending.front() {
+            let candidate = if *strip_tabs {
+                line_no_nl.trim_start_matches('\t')
+            } else {
+                line_no_nl
+            };
+            if candidate == delim {
+                pending.pop_front();
+                if has_nl {
+                    out.push('\n');
+                }
+            } else if has_nl {
+                // Keep line count stable without leaking body text into shell syntax.
+                out.push('\n');
+            }
+            continue;
+        }
+
+        let found = extract_heredoc_markers_on_line(line_no_nl);
+        if !found.is_empty() {
+            saw_heredoc = true;
+            pending.extend(found);
+        }
+        out.push_str(raw_line);
+    }
+
+    if !saw_heredoc || !pending.is_empty() {
+        // No valid heredoc or unterminated heredoc: fail closed with original text.
+        return std::borrow::Cow::Borrowed(command);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+fn extract_heredoc_markers_on_line(line: &str) -> Vec<(String, bool)> {
+    let mut markers = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut single_quote = false;
+    let mut double_quote = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' if !single_quote => {
+                escaped = true;
+                i += 1;
+            }
+            b'\'' if !double_quote => {
+                single_quote = !single_quote;
+                i += 1;
+            }
+            b'"' if !single_quote => {
+                double_quote = !double_quote;
+                i += 1;
+            }
+            b'#' if !single_quote && !double_quote && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                // Shell comment runs to end of line.
+                break;
+            }
+            b'<' if !single_quote && !double_quote && i + 1 < bytes.len() && bytes[i + 1] == b'<' => {
+                // `<<<` is a here-string, not a heredoc.
+                if i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                    i += 3;
+                    continue;
+                }
+                i += 2;
+                let mut strip_tabs = false;
+                if i < bytes.len() && bytes[i] == b'-' {
+                    strip_tabs = true;
+                    i += 1;
+                }
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                if let Some((delim, next_i)) = parse_heredoc_delimiter(line, i) {
+                    if !delim.is_empty() {
+                        markers.push((delim, strip_tabs));
+                    }
+                    i = next_i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    markers
+}
+
+fn parse_heredoc_delimiter(line: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = start;
+    let mut delim = String::new();
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+                i += 1;
+            } else if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                let ch = line[i..].chars().next()?;
+                delim.push(ch);
+                i += ch.len_utf8();
+            } else {
+                let ch = line[i..].chars().next()?;
+                delim.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        match b {
+            b' ' | b'\t' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')' => break,
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'\\' if i + 1 < bytes.len() => {
+                i += 1;
+                let ch = line[i..].chars().next()?;
+                delim.push(ch);
+                i += ch.len_utf8();
+            }
+            _ => {
+                let ch = line[i..].chars().next()?;
+                delim.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    if quote.is_some() || delim.is_empty() {
+        return None;
+    }
+    Some((delim, i))
+}
+
+#[cfg(test)]
+mod heredoc_tests {
+    use super::{
+        contains_write_redirection, first_write_redirection_target, shell_tokens,
+        strip_heredoc_bodies,
+    };
+
+    #[test]
+    fn strips_heredoc_body_from_redirection_and_token_analysis() {
+        let cmd = "cat <<'EOF'\necho hello > /tmp/fake.txt\nrm -rf /\nEOF\n";
+        assert!(!contains_write_redirection(cmd));
+        assert_eq!(first_write_redirection_target(cmd), None);
+        let tokens = shell_tokens(cmd);
+        assert!(tokens.iter().any(|t| t == "cat"));
+        assert!(!tokens.iter().any(|t| t == "rm"));
+    }
+
+    #[test]
+    fn preserves_header_redirection_and_commands_after_heredoc() {
+        let cmd = "cat <<'EOF' > real.txt\nbody > ignored.txt\nEOF\necho done > after.txt\n";
+        assert!(contains_write_redirection(cmd));
+        assert_eq!(
+            first_write_redirection_target(cmd).as_deref(),
+            Some("real.txt")
+        );
+        let cmd2 = "cat <<'EOF'\nbody > ignored.txt\nEOF\necho done > after.txt\n";
+        assert_eq!(
+            first_write_redirection_target(cmd2).as_deref(),
+            Some("after.txt")
+        );
+    }
+
+    #[test]
+    fn supports_tab_stripped_heredoc_delimiter() {
+        let cmd = "cat <<-EOF\n\ttext > ignored\n\tEOF\n";
+        assert!(!contains_write_redirection(cmd));
+    }
+
+    #[test]
+    fn fails_closed_on_unterminated_heredoc() {
+        let cmd = "cat <<'EOF'\nrm -rf / > /tmp/evil\n";
+        assert_eq!(strip_heredoc_bodies(cmd).as_ref(), cmd);
+        assert!(contains_write_redirection(cmd));
+    }
+
+    #[test]
+    fn ignores_here_strings() {
+        let cmd = "grep foo <<< 'hello > world'";
+        assert!(!contains_write_redirection(cmd));
+        assert_eq!(strip_heredoc_bodies(cmd).as_ref(), cmd);
     }
 }

@@ -1,5 +1,6 @@
 //! Builtin tool execution contracts and executors.
 
+mod input_repair;
 pub(crate) mod apply_patch;
 /// Interactive user-question tool validation and answer/timeout execution builders.
 pub mod ask_user;

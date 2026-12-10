@@ -904,37 +904,63 @@ fn execute_replace(target: PathBuf, input: ReplaceFileInput) -> SdkResult<ToolIn
             )));
         }
         let occurrences = original.match_indices(input.old.as_str()).count();
-        if occurrences != input.expected_occurrences as usize {
+        let fallback_span = if occurrences == 0
+            && !input.replace_all
+            && input.expected_occurrences == 1
+        {
+            find_tolerant_single_replacement(&original, input.old.as_str(), input.new.as_str())
+        } else {
+            None
+        };
+        if occurrences != input.expected_occurrences as usize && fallback_span.is_none() {
             return Err(PluginError::invalid_params(format!(
                 "expected {} occurrence(s) of old text in '{}', found {occurrences}",
                 input.expected_occurrences, input.path
             )));
         }
-        let replacements = if input.replace_all { occurrences } else { 1 };
-        let result_bytes = original
-            .len()
-            .checked_sub(
-                input
-                    .old
-                    .len()
-                    .checked_mul(replacements)
-                    .ok_or_else(|| PluginError::invalid_params("replacement size overflow"))?,
-            )
-            .and_then(|size| {
-                input
-                    .new
-                    .len()
-                    .checked_mul(replacements)
-                    .and_then(|added| size.checked_add(added))
-            })
-            .filter(|size| *size as u64 <= MAX_MUTATING_TEXT_BYTES)
-            .ok_or_else(|| {
-                PluginError::invalid_params("fs.replace result exceeds the 16 MiB limit")
-            })?;
-        let updated = if input.replace_all {
-            original.replace(input.old.as_str(), input.new.as_str())
+        let updated = if let Some((start, end, replacement)) = fallback_span {
+            let result_bytes = original
+                .len()
+                .checked_sub(end - start)
+                .and_then(|size| size.checked_add(replacement.len()))
+                .filter(|size| *size as u64 <= MAX_MUTATING_TEXT_BYTES)
+                .ok_or_else(|| {
+                    PluginError::invalid_params("fs.replace result exceeds the 16 MiB limit")
+                })?;
+            let mut out = String::with_capacity(result_bytes);
+            out.push_str(&original[..start]);
+            out.push_str(&replacement);
+            out.push_str(&original[end..]);
+            out
         } else {
-            original.replacen(input.old.as_str(), input.new.as_str(), 1)
+            let replacements = if input.replace_all { occurrences } else { 1 };
+            let result_bytes = original
+                .len()
+                .checked_sub(
+                    input
+                        .old
+                        .len()
+                        .checked_mul(replacements)
+                        .ok_or_else(|| PluginError::invalid_params("replacement size overflow"))?,
+                )
+                .and_then(|size| {
+                    input
+                        .new
+                        .len()
+                        .checked_mul(replacements)
+                        .and_then(|added| size.checked_add(added))
+                })
+                .filter(|size| *size as u64 <= MAX_MUTATING_TEXT_BYTES)
+                .ok_or_else(|| {
+                    PluginError::invalid_params("fs.replace result exceeds the 16 MiB limit")
+                })?;
+            let updated = if input.replace_all {
+                original.replace(input.old.as_str(), input.new.as_str())
+            } else {
+                original.replacen(input.old.as_str(), input.new.as_str(), 1)
+            };
+            debug_assert_eq!(updated.len(), result_bytes);
+            updated
         };
         if updated.len() as u64 > MAX_MUTATING_TEXT_BYTES {
             return Err(PluginError::invalid_params(format!(
@@ -946,7 +972,6 @@ fn execute_replace(target: PathBuf, input: ReplaceFileInput) -> SdkResult<ToolIn
             agena_runtime_tools::verify_file_contents(&target, original.as_bytes())
         })
         .map_err(fs_error)?;
-        debug_assert_eq!(updated.len(), result_bytes);
         let after_sha256 = sha256_bytes(updated.as_bytes());
         let preview =
             agena_runtime_tools::file_diff_preview(&input.path, Some(&original), Some(&updated));
@@ -1595,5 +1620,282 @@ mod global_path_tests {
         let payload = output.payload.unwrap();
         assert_eq!(payload["files"][0]["content"], "界");
         assert_eq!(payload["files"][1]["status"], "not_read_budget");
+    }
+}
+
+
+struct LineSpan<'a> {
+    start: usize,
+    content_end: usize,
+    end: usize,
+    text: &'a str,
+}
+
+fn split_line_spans(s: &str) -> Vec<LineSpan<'_>> {
+    let mut spans = Vec::new();
+    let bytes = s.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let start = pos;
+        while pos < bytes.len() && bytes[pos] != b'\n' {
+            pos += 1;
+        }
+        let mut content_end = pos;
+        if content_end > start && bytes[content_end - 1] == b'\r' {
+            content_end -= 1;
+        }
+        if pos < bytes.len() && bytes[pos] == b'\n' {
+            pos += 1;
+        }
+        spans.push(LineSpan {
+            start,
+            content_end,
+            end: pos,
+            text: &s[start..content_end],
+        });
+    }
+    spans
+}
+
+fn adapt_line_endings(text: &str, use_crlf: bool) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    if use_crlf {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    }
+}
+
+fn leading_ws(s: &str) -> &str {
+    let end = s
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    &s[..end]
+}
+
+fn split_normalized_lines(s: &str) -> (Vec<&str>, bool) {
+    let has_trailing_nl = s.ends_with('\n');
+    let stripped = s.strip_suffix('\n').unwrap_or(s);
+    let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+    let lines = stripped
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    (lines, has_trailing_nl)
+}
+
+/// Safe fallback matcher for `fs.replace` when exact matching finds 0 hits and
+/// the caller requested a single unambiguous replacement (`expected_occurrences == 1`,
+/// `replace_all == false`).
+///
+/// Only succeeds when a strategy finds **exact 1** unambiguous span:
+/// 1. Line-ending normalization (`\r\n` vs `\n`)
+/// 2. Trailing horizontal whitespace tolerance per line
+/// 3. Uniform indentation shift across multi-line blocks (>= 2 non-empty lines)
+fn find_tolerant_single_replacement(
+    original: &str,
+    old: &str,
+    new: &str,
+) -> Option<(usize, usize, String)> {
+    let use_crlf = original.contains("\r\n");
+    let orig_spans = split_line_spans(original);
+    let (old_lines, old_trailing_nl) = split_normalized_lines(old);
+    if old_lines.is_empty() || orig_spans.len() < old_lines.len() {
+        return None;
+    }
+
+    let make_replacement = |window_end_has_nl: bool, body: &str| -> String {
+        let mut adapted = adapt_line_endings(body, use_crlf);
+        if window_end_has_nl && !old_trailing_nl && !adapted.ends_with('\n') {
+            // Preserve the file's line ending when the matched span stopped before EOL.
+            return adapted;
+        }
+        if old_trailing_nl && !adapted.ends_with('\n') && !body.is_empty() {
+            adapted.push_str(if use_crlf { "\r\n" } else { "\n" });
+        }
+        adapted
+    };
+
+    let span_bounds = |idx: usize| -> (usize, usize, bool) {
+        let first = &orig_spans[idx];
+        let last = &orig_spans[idx + old_lines.len() - 1];
+        let end = if old_trailing_nl {
+            last.end
+        } else {
+            last.content_end
+        };
+        (first.start, end, last.end > last.content_end)
+    };
+
+    // Strategy 1: Exact line content under CRLF/LF normalization.
+    let mut eol_hits = Vec::new();
+    for i in 0..=orig_spans.len() - old_lines.len() {
+        if orig_spans[i..i + old_lines.len()]
+            .iter()
+            .zip(old_lines.iter())
+            .all(|(orig, cand)| orig.text == *cand)
+        {
+            eol_hits.push(i);
+            if eol_hits.len() > 1 {
+                break;
+            }
+        }
+    }
+    if eol_hits.len() == 1 {
+        let (start, end, has_nl) = span_bounds(eol_hits[0]);
+        return Some((start, end, make_replacement(has_nl, new)));
+    }
+
+    // Strategy 2: Trailing horizontal whitespace tolerance.
+    let mut ws_hits = Vec::new();
+    for i in 0..=orig_spans.len() - old_lines.len() {
+        if orig_spans[i..i + old_lines.len()]
+            .iter()
+            .zip(old_lines.iter())
+            .all(|(orig, cand)| {
+                orig.text.trim_end_matches([' ', '\t']) == cand.trim_end_matches([' ', '\t'])
+            })
+        {
+            ws_hits.push(i);
+            if ws_hits.len() > 1 {
+                break;
+            }
+        }
+    }
+    if ws_hits.len() == 1 {
+        let (start, end, has_nl) = span_bounds(ws_hits[0]);
+        return Some((start, end, make_replacement(has_nl, new)));
+    }
+
+    // Strategy 3: Uniform indentation shift on multi-line blocks (>= 2 non-empty lines).
+    let non_empty_count = old_lines.iter().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_count >= 2 {
+        #[derive(Clone, PartialEq, Eq)]
+        enum IndentDelta<'a> {
+            AddPrefix(&'a str),
+            StripPrefix(&'a str),
+        }
+
+        let mut indent_hits: Vec<(usize, IndentDelta<'_>)> = Vec::new();
+        for i in 0..=orig_spans.len() - old_lines.len() {
+            let mut delta: Option<IndentDelta<'_>> = None;
+            let mut matched = true;
+            for (orig, cand) in orig_spans[i..i + old_lines.len()].iter().zip(old_lines.iter()) {
+                let o_trim = orig.text.trim_matches([' ', '\t']);
+                let c_trim = cand.trim_matches([' ', '\t']);
+                if o_trim != c_trim {
+                    matched = false;
+                    break;
+                }
+                if o_trim.is_empty() {
+                    continue;
+                }
+                let o_ws = leading_ws(orig.text);
+                let c_ws = leading_ws(cand);
+                let line_delta = if let Some(extra) = o_ws.strip_prefix(c_ws) {
+                    IndentDelta::AddPrefix(extra)
+                } else if let Some(extra) = c_ws.strip_prefix(o_ws) {
+                    IndentDelta::StripPrefix(extra)
+                } else {
+                    matched = false;
+                    break;
+                };
+                match &delta {
+                    None => delta = Some(line_delta),
+                    Some(prev) if *prev == line_delta => {}
+                    Some(_) => {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+            if matched && let Some(d) = delta {
+                indent_hits.push((i, d));
+                if indent_hits.len() > 1 {
+                    break;
+                }
+            }
+        }
+        if indent_hits.len() == 1 {
+            let (idx, delta) = indent_hits.pop().unwrap();
+            let (start, end, has_nl) = span_bounds(idx);
+            let (new_lines, new_trailing_nl) = split_normalized_lines(new);
+            let shifted_lines: Vec<String> = new_lines
+                .into_iter()
+                .map(|line| {
+                    if line.trim().is_empty() {
+                        line.to_owned()
+                    } else {
+                        match delta {
+                            IndentDelta::AddPrefix(prefix) => format!("{prefix}{line}"),
+                            IndentDelta::StripPrefix(prefix) => {
+                                line.strip_prefix(prefix).unwrap_or(line).to_owned()
+                            }
+                        }
+                    }
+                })
+                .collect();
+            let mut joined = shifted_lines.join("\n");
+            if new_trailing_nl {
+                joined.push('\n');
+            }
+            return Some((start, end, make_replacement(has_nl, &joined)));
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tolerant_replace_tests {
+    use super::find_tolerant_single_replacement;
+
+    #[test]
+    fn normalizes_crlf_and_preserves_file_line_endings() {
+        let original = "fn a() {\r\n    let x = 1;\r\n}\r\n";
+        let (start, end, rep) = find_tolerant_single_replacement(
+            original,
+            "fn a() {\n    let x = 1;\n}",
+            "fn a() {\n    let x = 2;\n}",
+        )
+        .unwrap();
+        let mut updated = String::new();
+        updated.push_str(&original[..start]);
+        updated.push_str(&rep);
+        updated.push_str(&original[end..]);
+        assert_eq!(updated, "fn a() {\r\n    let x = 2;\r\n}\r\n");
+    }
+
+    #[test]
+    fn tolerates_trailing_whitespace_on_unique_match() {
+        let original = "let a = 1;   \nlet b = 2;\n";
+        let (start, end, rep) =
+            find_tolerant_single_replacement(original, "let a = 1;\nlet b = 2;", "let a = 9;\nlet b = 2;")
+                .unwrap();
+        let updated = format!("{}{}{}", &original[..start], rep, &original[end..]);
+        assert_eq!(updated, "let a = 9;\nlet b = 2;\n");
+    }
+
+    #[test]
+    fn shifts_uniform_indentation_on_unique_multiline_block() {
+        let original = "mod m {\n    fn hi() {\n        println!(\"hi\");\n    }\n}\n";
+        let (start, end, rep) = find_tolerant_single_replacement(
+            original,
+            "fn hi() {\n    println!(\"hi\");\n}",
+            "fn hi() {\n    println!(\"bye\");\n}",
+        )
+        .unwrap();
+        let updated = format!("{}{}{}", &original[..start], rep, &original[end..]);
+        assert_eq!(
+            updated,
+            "mod m {\n    fn hi() {\n        println!(\"bye\");\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_multiple_matches() {
+        let original = "let a = 1;  \nlet a = 1;\t\n";
+        assert!(find_tolerant_single_replacement(original, "let a = 1;", "let a = 2;").is_none());
     }
 }

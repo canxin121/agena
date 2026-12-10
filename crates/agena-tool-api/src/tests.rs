@@ -394,3 +394,63 @@ fn help_renders_each_contract_once_across_compact_and_canonical_names() {
     assert_eq!(response.output_text.matches("Tool: fs.read").count(), 1);
     assert_eq!(response.helped_tools, ["agena.fs.read", "fs.read"]);
 }
+
+#[test]
+fn tools_list_query_ranks_relevant_tools_and_combines_with_plugin_filter() {
+    let mut cat = catalog();
+    cat.tools.push(CatalogTool {
+        name: "mcp.github.create_issue".into(),
+        canonical_name: "mcp.github.create_issue".into(),
+        plugin_id: "agena.mcp".into(),
+        summary: "Create a new GitHub issue in a repository".into(),
+        help: "Creates an issue with title and body".into(),
+        tags: vec!["mcp".into(), "github".into(), "issue".into()],
+        input_usage: None,
+        input_examples: vec![],
+        input_schema: json!({"type":"object"}),
+        output_schema: json!({"type":"object"}),
+    });
+    cat.tools.push(CatalogTool {
+        name: "mcp.slack.post_message".into(),
+        canonical_name: "mcp.slack.post_message".into(),
+        plugin_id: "agena.mcp".into(),
+        summary: "Post a message to a Slack channel".into(),
+        help: "Sends a Slack message".into(),
+        tags: vec!["mcp".into(), "slack".into()],
+        input_usage: None,
+        input_examples: vec![],
+        input_schema: json!({"type":"object"}),
+        output_schema: json!({"type":"object"}),
+    });
+
+    let ToolApiAction::Respond(resp) = cat
+        .dispatch(&call(
+            ToolApiFunction::List,
+            json!({"plugin": "mcp", "query": "github issue", "limit": 5}),
+        ))
+        .unwrap()
+    else {
+        panic!("expected list response");
+    };
+    assert!(resp.output_text.contains("mcp.github.create_issue"), "{}", resp.output_text);
+    assert!(!resp.output_text.contains("mcp.slack.post_message"), "{}", resp.output_text);
+}
+
+
+#[test]
+fn parse_json_tolerant_repairs_raw_control_chars_and_invalid_escapes() {
+    // Raw newline + tab inside string literal
+    let raw_nl = "{\"text\":\"line1\n\tline2\"}";
+    let parsed = crate::parse_json_tolerant(raw_nl).unwrap();
+    assert_eq!(parsed["text"], "line1\n\tline2");
+
+    // Invalid regex escapes (\s, \d) and invalid \u in Windows path (C:\users\demo\app.txt)
+    let raw_esc = r#"{"pattern":"\s+\d+","path":"C:\users\demo\app.txt","ok":"\u0041"}"#;
+    let parsed = crate::parse_json_tolerant(raw_esc).unwrap();
+    assert_eq!(parsed["pattern"], r"\s+\d+");
+    assert_eq!(parsed["path"], r"C:\users\demo\app.txt");
+    assert_eq!(parsed["ok"], "A");
+
+    // Genuinely broken JSON still returns an error
+    assert!(crate::parse_json_tolerant("{not json").is_err());
+}

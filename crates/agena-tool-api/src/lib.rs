@@ -12,6 +12,7 @@ mod registry;
 pub use catalog::{CatalogPlugin, CatalogTool, ToolApiCatalog};
 pub use compact_schema::render_compact_idl;
 pub use dispatch::{
+    parse_json_tolerant, repair_json_string_literals,
     ExecutionRequest, ToolApiAction, ToolApiError, ToolApiResponse, normalize_tool_call_input,
 };
 pub use registry::ToolApiRegistry;

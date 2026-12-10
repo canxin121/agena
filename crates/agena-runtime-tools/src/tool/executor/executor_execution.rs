@@ -132,11 +132,20 @@ impl ToolExecutor {
             .await
             .map_err(|err| self.plugin_error_or_cancelled(err))?;
 
-        definition
-            .validate_input(&hooked.input)
-            .map_err(ToolError::invalid_input)?;
-        let input_json =
-            serde_json::to_string(&hooked.input).map_err(|e| ToolError::invalid_input_error(&e))?;
+        let mut validated_input = hooked.input;
+        if let Err(original_err) = definition.validate_input(&validated_input) {
+            let schema = definition.input_schema();
+            if let Some(repaired) =
+                crate::tool::input_repair::repair_tool_input_against_schema(&schema, &validated_input)
+                && definition.validate_input(&repaired).is_ok()
+            {
+                validated_input = repaired;
+            } else {
+                return Err(ToolError::invalid_input(original_err));
+            }
+        }
+        let input_json = serde_json::to_string(&validated_input)
+            .map_err(|e| ToolError::invalid_input_error(&e))?;
         let mut prepared_invocation =
             parse_invocation_from_json(model_tool_name.as_str(), input_json.as_str())?;
         prepared_invocation.plugin_name = Some(plugin_name);

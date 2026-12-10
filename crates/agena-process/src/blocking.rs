@@ -16,7 +16,11 @@ pub struct ManagedChild {
     tree_killed: bool,
 }
 
-pub fn spawn(command: Command) -> io::Result<ManagedChild> {
+pub fn spawn(
+    #[cfg_attr(not(unix), allow(unused_mut))] mut command: Command,
+) -> io::Result<ManagedChild> {
+    #[cfg(unix)]
+    crate::unix::install_parent_death_guard(&mut command);
     let mut wrapped = CommandWrap::from(command);
     #[cfg(unix)]
     wrapped.wrap(ProcessSession);

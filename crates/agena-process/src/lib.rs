@@ -71,7 +71,11 @@ fn process_tree_is_finished(error: &io::Error, initial_id: Option<u32>) -> bool 
 /// This is public so transports such as `rmcp`, which already accept a
 /// `CommandWrap`, can keep ownership of their own child while sharing the
 /// exact same process-tree behavior.
-pub fn wrap_command(command: Command) -> CommandWrap {
+pub fn wrap_command(
+    #[cfg_attr(not(unix), allow(unused_mut))] mut command: Command,
+) -> CommandWrap {
+    #[cfg(unix)]
+    unix::install_parent_death_guard(command.as_std_mut());
     let mut command = CommandWrap::from(command);
     command.wrap(KillOnDrop);
     #[cfg(unix)]
@@ -635,5 +639,54 @@ wait "$child"
             began.elapsed() < Duration::from_secs(3),
             "process timeout did not bound cleanup"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_parent_death_signal_terminates_managed_child_when_parent_exits() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // Normal short-lived wrapped children still run and exit cleanly.
+        let quick = output(shell("printf ok"), Duration::from_secs(5), 256)
+            .await
+            .unwrap();
+        assert!(quick.status.success());
+        assert_eq!(quick.stdout, b"ok");
+
+        // Linux PR_SET_PDEATHSIG delivers SIGTERM when the spawning parent
+        // thread exits. Spawn a managed child on a dedicated OS thread, wait
+        // until it is running, let that thread exit, and assert SIGTERM.
+        let dir = tempfile::tempdir().unwrap();
+        let ready_path = dir.path().join("ready");
+        let child_ready_path = ready_path.clone();
+        let handle = tokio::runtime::Handle::current();
+        let (child_tx, child_rx) = std::sync::mpsc::channel();
+        let (exit_tx, exit_rx) = std::sync::mpsc::channel::<()>();
+
+        let spawner = std::thread::spawn(move || {
+            let _guard = handle.enter();
+            let mut command = shell("printf ready > \"$1\"; exec sleep 30");
+            command.arg("pdeath-fixture").arg(&child_ready_path);
+            let child = spawn(command).expect("spawn managed child");
+            child_tx.send(child).expect("send child handle");
+            let _ = exit_rx.recv();
+        });
+
+        let mut child = child_rx.recv().expect("receive child handle");
+        let ready = tokio::time::timeout(Duration::from_secs(3), async {
+            while !tokio::fs::try_exists(&ready_path).await.unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        let _ = exit_tx.send(());
+        spawner.join().expect("join spawner thread");
+        ready.expect("managed child did not become ready");
+
+        let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
+            .await
+            .expect("managed child did not exit after parent thread died")
+            .expect("wait on managed child");
+        assert_eq!(status.signal(), Some(libc::SIGTERM));
     }
 }

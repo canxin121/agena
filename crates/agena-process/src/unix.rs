@@ -101,3 +101,58 @@ pub(crate) fn process_ids() -> io::Result<Vec<libc::pid_t>> {
 pub(crate) fn process_ids() -> io::Result<Vec<libc::pid_t>> {
     Ok(Vec::new())
 }
+
+/// Configure Linux `PR_SET_PDEATHSIG` so a managed child receives `SIGTERM` if
+/// the parent dies abruptly (including uncatchable `SIGKILL`), closing the
+/// fork-to-`prctl` race window by verifying `getppid() == parent_pid`.
+///
+/// Must only be called in the child process between `fork` and `exec` (e.g.
+/// inside `CommandExt::pre_exec`), where only async-signal-safe syscalls are
+/// permitted.
+#[cfg(target_os = "linux")]
+pub(crate) fn configure_parent_death_signal(parent_pid: libc::pid_t) -> io::Result<()> {
+    // SAFETY: `PR_SET_PDEATHSIG` takes a signal number and updates only the
+    // current (child) process's parent-death signal disposition.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // Close the race window where the parent exited after `fork()` and before `prctl()`.
+    // SAFETY: `getppid()` and `raise()` are async-signal-safe; `raise(SIGTERM)`
+    // targets only the current child process (safe even before `setsid()`).
+    if unsafe { libc::getppid() } != parent_pid {
+        let _ = unsafe { libc::raise(libc::SIGTERM) };
+    }
+    Ok(())
+}
+
+/// Non-Linux Unix fallback: no kernel `PR_SET_PDEATHSIG` equivalent is
+/// available, so parent-death signalling is a no-op here and lifecycle cleanup
+/// relies on process-group termination on drop/shutdown.
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+pub(crate) fn configure_parent_death_signal(_parent_pid: libc::pid_t) -> io::Result<()> {
+    Ok(())
+}
+
+/// Attach the parent-death guard to a Unix command prior to spawning.
+///
+/// On Linux, installs a `pre_exec` hook calling [`configure_parent_death_signal`].
+/// On non-Linux Unix platforms (e.g. macOS), this is a no-op.
+pub(crate) fn install_parent_death_guard(command: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        // SAFETY: `getpid()` is always safe and returns the current process PID.
+        let parent_pid = unsafe { libc::getpid() };
+        // SAFETY: `configure_parent_death_signal` calls only async-signal-safe
+        // syscalls (`prctl`, `getppid`, `raise`).
+        unsafe {
+            command.pre_exec(move || configure_parent_death_signal(parent_pid));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = command;
+    }
+}

@@ -223,7 +223,10 @@ impl App {
             KeyAction::LoadOlderParts
                 if hidden_parts_selected
                     && self.transcript.cursor_is_on_transcript_fold_marker(width)
-                    && composer_action == Some(ComposerAction::Queue)
+                    && matches!(
+                        composer_action,
+                        Some(ComposerAction::Submit | ComposerAction::Queue)
+                    )
                     && composer_is_empty =>
             {
                 self.clear_transcript_pending_command();
@@ -233,8 +236,10 @@ impl App {
             KeyAction::EditFoldCount
                 if hidden_parts_selected
                     && (composer_action.is_none()
-                        || (composer_action == Some(ComposerAction::Submit)
-                            && composer_is_empty)) =>
+                        || (matches!(
+                            composer_action,
+                            Some(ComposerAction::Submit | ComposerAction::Queue)
+                        ) && composer_is_empty)) =>
             {
                 self.clear_transcript_pending_command();
                 self.open_transcript_fold_load();

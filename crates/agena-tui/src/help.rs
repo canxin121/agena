@@ -171,7 +171,7 @@ pub fn preset_specs(
                     workflow,
                     vec![
                         ("Enter", "context-help-key-send"),
-                        ("Ctrl+Enter", "context-help-key-send-now"),
+                        ("Alt+Enter / Ctrl+Enter", "context-help-key-send-now"),
                         ("Ctrl+J / Shift+Enter", "context-help-key-newline"),
                         ("Esc", "context-help-key-view-mode"),
                     ],

@@ -666,6 +666,16 @@ impl App {
     pub(crate) fn transcript_footer_text(&self) -> String {
         let mut parts = Vec::new();
         if let Some(execution) = &self.transcript.execution
+            && let Some(active) = execution.session.state.active_execution()
+        {
+            let hint_key = match active.phase {
+                agena_domain::ExecutionPhase::StreamingModel => "composer-hint-steer-streaming",
+                agena_domain::ExecutionPhase::ExecutingTools => "composer-hint-steer-tools",
+                _ => "composer-hint-steer-busy",
+            };
+            parts.push(ui_text::t(&self.i18n, hint_key));
+        }
+        if let Some(execution) = &self.transcript.execution
             && (!execution.queued_messages.is_empty() || execution.queue_paused)
         {
             let count = execution.queued_messages.len();

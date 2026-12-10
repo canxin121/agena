@@ -598,6 +598,65 @@ impl App {
         });
     }
 
+    pub(crate) fn request_steer_message(&mut self, session_id: i64, draft: ComposerDraft) {
+        if self.transcript.session_id == Some(session_id) {
+            self.transcript.scroll_to_bottom(
+                self.layout.transcript_body.width,
+                self.layout.transcript_body.height,
+            );
+        }
+        self.begin_run_operation(
+            RunActivityTarget::Session(session_id),
+            RunOperation::SubmitMessage,
+        );
+        self.session_composer.pending_restore_draft = Some(draft.clone());
+        self.set_draft_for_slot(DraftSlot::Session(session_id), draft.clone());
+        self.persist_draft_store_with_feedback(true);
+
+        let document = match self.build_submission_document(&draft) {
+            Ok(document) => document,
+            Err(error) => {
+                self.session_composer.pending_restore_draft = None;
+                self.finish_run_operation(
+                    RunActivityTarget::Session(session_id),
+                    RunOperation::SubmitMessage,
+                );
+                self.restore_composer_draft(draft);
+                self.flash_error(error);
+                return;
+            }
+        };
+        let flash_key = self
+            .transcript
+            .execution
+            .as_ref()
+            .filter(|execution| execution.session.id == session_id)
+            .and_then(|execution| execution.session.state.active_execution())
+            .map(|active| match active.phase {
+                agena_domain::ExecutionPhase::StreamingModel => "flash-steer-streaming",
+                agena_domain::ExecutionPhase::ExecutingTools => "flash-steer-tools",
+                _ => "flash-steer-queued",
+            })
+            .unwrap_or("flash-steer-queued");
+        self.flash_info(ui_text::t(&self.i18n, flash_key));
+
+        let application = self.application.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = application
+                .steer_document(session_id, document)
+                .await
+                .map_err(crate::UiFailure::from_backend);
+            let _ = tx
+                .send(AppMessage::SessionMessageSubmitted {
+                    session_id,
+                    draft,
+                    result,
+                })
+                .await;
+        });
+    }
+
     pub(crate) fn request_submit_message(&mut self, session_id: i64, draft: ComposerDraft) {
         if self.transcript.session_id == Some(session_id) {
             self.transcript.scroll_to_bottom(

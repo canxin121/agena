@@ -42,8 +42,11 @@ pub struct ComposerKeyBindings {
 impl Default for ComposerKeyBindings {
     fn default() -> Self {
         Self {
-            submit: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL)],
-            queue: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::empty())],
+            submit: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::empty())],
+            queue: vec![
+                KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
+                KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
+            ],
             newline: vec![
                 KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
                 KeyChord::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
@@ -153,4 +156,30 @@ pub enum ComposerAction {
     AttachImage,
     OpenPendingUserInput,
     OpenPendingPermission,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_keybindings_map_enter_to_submit_and_alt_or_ctrl_enter_to_queue() {
+        let kb = ComposerKeyBindings::default();
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(ComposerAction::Submit)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+            Some(ComposerAction::Queue)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            Some(ComposerAction::Queue)
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Some(ComposerAction::Newline)
+        );
+    }
 }

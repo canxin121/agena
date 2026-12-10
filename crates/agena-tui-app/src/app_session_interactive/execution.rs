@@ -9,10 +9,13 @@ impl App {
         if self.pending_composer_media_count() > 0 {
             return;
         }
-        if self.session_composer.pending_submit.take().is_some() {
+        if let Some(mode) = self.session_composer.pending_submit.take() {
             // Every attachment part is ready, so the whole document goes out
             // as one request now.
-            self.submit_or_steer();
+            match mode {
+                PendingComposerSubmit::Send => self.submit_or_steer(),
+                PendingComposerSubmit::Queue => self.queue_or_submit(),
+            }
         }
     }
 
@@ -95,62 +98,28 @@ impl App {
         commands::parse_invocation(input)
     }
 
-    /// Submit the entire document immediately. The server persists and queues
-    /// it behind existing work without interrupting the active execution.
+    /// Submit the document: sends normally when idle, or steers the active
+    /// execution in place when AI is working.
     pub(crate) fn submit_or_steer(&mut self) {
-        self.dispatch_composer_send();
+        self.dispatch_composer_send(false);
     }
 
-    /// Both composer submit keys use server-owned admission.
+    /// Queue the document behind existing work when AI is working, or send
+    /// normally when idle.
     pub(crate) fn queue_or_submit(&mut self) {
-        self.dispatch_composer_send();
+        self.dispatch_composer_send(true);
     }
 
-    pub(crate) fn steer_external_agent_from_composer(&mut self) -> bool {
-        let Some((session_id, _, _)) = self.external_agent_commands() else {
-            return false;
-        };
-        if !self.session_is_busy(session_id) {
-            return false;
-        }
-        let draft = self.current_composer_draft();
-        let text = draft.text();
-        if text.trim().is_empty() {
-            return false;
-        }
-        if draft.activities().next().is_some() {
-            self.flash_warning(self.i18n.text("external-agent-steer-text-only"));
-            return true;
-        }
-        let submitted = text.clone();
-        self.dispatch_backend_operation(
-            move |backend| async move {
-                backend
-                    .client()
-                    .steer_external_agent(session_id, &submitted)
-                    .await
-            },
-            move |app, result| match result {
-                Ok(()) => {
-                    if app.current_or_selected_session_id() == Some(session_id)
-                        && app.composer.text() == text
-                        && app.composer_items.is_empty()
-                    {
-                        app.clear_composer_state();
-                    }
-                }
-                Err(error) => app.flash_error(error),
-            },
-        );
-        true
-    }
-
-    fn dispatch_composer_send(&mut self) {
+    fn dispatch_composer_send(&mut self, force_queue: bool) {
         if self.pending_composer_media_count() > 0 {
             // Attachments that are still preparing are part of this one send,
             // so wait for them instead of submitting a document without its
             // parts.
-            self.defer_composer_submit(PendingComposerSubmit::Send);
+            self.defer_composer_submit(if force_queue {
+                PendingComposerSubmit::Queue
+            } else {
+                PendingComposerSubmit::Send
+            });
             return;
         }
         let draft = self.take_composer_draft();
@@ -165,10 +134,10 @@ impl App {
             self.submit_composer();
             return;
         }
-        self.send_captured_draft(draft);
+        self.send_captured_draft(draft, force_queue);
     }
 
-    fn send_captured_draft(&mut self, draft: ComposerDraft) {
+    fn send_captured_draft(&mut self, draft: ComposerDraft, force_queue: bool) {
         let Some(session_id) = self
             .transcript
             .session_id
@@ -187,7 +156,7 @@ impl App {
             self.flash_warning(ui_text::t(&self.i18n, "flash-send-in-flight"));
             return;
         }
-        self.submit_user_draft(draft);
+        self.submit_user_draft_with_mode(draft, force_queue);
     }
 
     /// Command entry point: execute a local slash command when the draft is
@@ -233,13 +202,13 @@ impl App {
             return;
         }
 
-        self.send_captured_draft(draft);
+        self.send_captured_draft(draft, false);
     }
 
     /// Submit an already captured message without taking the current editor.
     /// An HTTP acknowledgment can arrive while the user writes the next draft;
     /// routing through `submit_composer` would read that newer editor state.
-    pub(crate) fn submit_user_draft(&mut self, draft: ComposerDraft) {
+    pub(crate) fn submit_user_draft_with_mode(&mut self, draft: ComposerDraft, force_queue: bool) {
         let text = draft.text();
         let escaped_agent_command = self.external_agent_commands().is_some()
             && text
@@ -256,6 +225,9 @@ impl App {
             .session_id
             .or_else(|| self.sessions.current_selected_id());
         match target_session_id {
+            Some(session_id) if !force_queue && self.session_is_busy(session_id) => {
+                self.request_steer_message(session_id, draft);
+            }
             Some(session_id) => self.request_submit_message(session_id, draft),
             None => self.create_session(Some(draft)),
         }

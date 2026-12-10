@@ -494,6 +494,19 @@ impl TuiBackend {
         Ok(self.localized_execution(execution).await)
     }
 
+    pub async fn steer_document(
+        &self,
+        session_id: i64,
+        document: agena_domain::ComposerDocument,
+    ) -> Result<SessionExecutionResource> {
+        let execution = self
+            .client()
+            .steer_input(session_id, document)
+            .await
+            .context("failed to steer active session")?;
+        Ok(self.localized_execution(execution).await)
+    }
+
     pub async fn continue_session(
         &self,
         session_id: i64,

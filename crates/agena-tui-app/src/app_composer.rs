@@ -368,12 +368,7 @@ impl App {
             self.sync_composer_suggestions();
             return;
         }
-        if key.code == KeyCode::Enter
-            && key.modifiers == KeyModifiers::ALT
-            && self.steer_external_agent_from_composer()
-        {
-            return;
-        }
+
         // Configurable bindings define the composer map. The defaults preserve
         // the user's stated preference:
         // Enter / Ctrl+Enter = server admission, Shift+Enter / Ctrl+J = newline.

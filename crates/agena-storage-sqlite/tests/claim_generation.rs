@@ -87,7 +87,7 @@ async fn a_queued_supervisor_cannot_claim_a_later_retry_generation() {
 
 #[test]
 fn legacy_claim_next_wire_shape_has_no_generation_field() {
-    use agena_storage::backend::kernel::Command;
+    use agena_storage::backend::kernel::KernelCommand;
     let session = SessionId::try_from(1).unwrap();
     let execution = agena_domain::ExecutionId::new();
     let epoch = agena_domain::KernelEpoch::new();
@@ -96,16 +96,16 @@ fn legacy_claim_next_wire_shape_has_no_generation_field() {
         "execution": execution,
         "epoch": epoch,
     }});
-    let command: Command = serde_json::from_value(legacy.clone()).unwrap();
+    let command: KernelCommand = serde_json::from_value(legacy.clone()).unwrap();
     assert!(matches!(
         &command,
-        Command::ClaimNext {
+        KernelCommand::ClaimNext {
             expected_generation: None,
             ..
         }
     ));
     assert_eq!(serde_json::to_value(command).unwrap(), legacy);
-    let guarded = Command::ClaimNext {
+    let guarded = KernelCommand::ClaimNext {
         session,
         execution,
         epoch,
@@ -221,22 +221,22 @@ async fn stale_attempt_cancellation_cannot_fence_a_retry_or_its_live_content() {
 
 #[test]
 fn legacy_cancel_wire_shape_keeps_its_idempotency_digest() {
-    use agena_storage::backend::kernel::Command;
+    use agena_storage::backend::kernel::KernelCommand;
     let session = SessionId::try_from(1).unwrap();
     let execution = agena_domain::ExecutionId::new();
     let legacy = serde_json::json!({"Cancel": {
         "session": session, "execution": execution,
     }});
-    let decoded: Command = serde_json::from_value(legacy.clone()).unwrap();
+    let decoded: KernelCommand = serde_json::from_value(legacy.clone()).unwrap();
     assert!(matches!(
         &decoded,
-        Command::Cancel {
+        KernelCommand::Cancel {
             expected_generation: None,
             ..
         }
     ));
     assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
-    let guarded = Command::Cancel {
+    let guarded = KernelCommand::Cancel {
         session,
         execution,
         expected_generation: Some(AttemptGeneration::INITIAL),

@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 
 use agena_domain::{ContentEpoch, ContentId, ExecutionId, KernelEpoch};
 use agena_storage::{
-    backend::kernel::{self as port, ChangeFeed, Command, KernelBackend, KernelPorts, Mutation},
+    backend::kernel::{self as port, ChangeFeed, KernelCommand, KernelBackend, KernelPorts, Mutation},
     kernel::*,
 };
 use async_trait::async_trait;
@@ -98,7 +98,7 @@ impl std::io::Write for AcpImportDigest {
 
 struct Pending {
     request: RequestId,
-    command: Command,
+    command: KernelCommand,
     digest: [u8; 32],
     bytes: usize,
     response: oneshot::Sender<Reply>,
@@ -145,7 +145,7 @@ enum Work {
         response: oneshot::Sender<Result<port::HistorySnapshotOpened>>,
     },
     CollectHistorySnapshots(oneshot::Sender<Result<port::HistorySnapshotGc>>),
-    Command(Box<Pending>),
+    KernelCommand(Box<Pending>),
     Append(Box<content::Append>),
     AppendEvent(Box<content::events::AppendEvent>),
     WatchContent {
@@ -1547,8 +1547,8 @@ impl KernelBackend for Backend {
             .map_err(|_| KernelError::Closed)?;
         receiver.await.map_err(|_| KernelError::Closed)?
     }
-    async fn commit(&self, request: RequestId, command: Command) -> Reply {
-        let _bulk_import = if let Command::ImportExternalAgent { turns, .. } = &command {
+    async fn commit(&self, request: RequestId, command: KernelCommand) -> Reply {
+        let _bulk_import = if let KernelCommand::ImportExternalAgent { turns, .. } = &command {
             if !self.acp_views {
                 return Err(invalid("native history requires an in-memory ACP view"));
             }
@@ -1572,7 +1572,7 @@ impl KernelBackend for Backend {
         } else {
             None
         };
-        let _retention_read = if matches!(command, Command::PruneContent { .. }) {
+        let _retention_read = if matches!(command, KernelCommand::PruneContent { .. }) {
             Some(
                 self.frame_reads
                     .clone()
@@ -1613,7 +1613,7 @@ impl KernelBackend for Backend {
             _bulk_import,
         };
         self.sender
-            .try_send(Work::Command(Box::new(pending)))
+            .try_send(Work::KernelCommand(Box::new(pending)))
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => KernelError::Busy,
                 mpsc::error::TrySendError::Closed(_) => KernelError::Closed,
@@ -1911,7 +1911,7 @@ async fn writer(
                 Work::CollectHistorySnapshots(response) => {
                     let _ = response.send(Err(KernelError::Closed));
                 }
-                Work::Command(pending) => {
+                Work::KernelCommand(pending) => {
                     let _ = pending.response.send(Err(KernelError::Closed));
                 }
                 Work::Append(append) => {
@@ -2035,7 +2035,7 @@ async fn writer(
                 let _ = response.send(result);
                 continue;
             }
-            Work::Command(first) => *first,
+            Work::KernelCommand(first) => *first,
             Work::Append(append) => {
                 if let Some(append) = live.append(*append) {
                     let result = async {
@@ -2121,7 +2121,7 @@ async fn writer(
                 break;
             };
             let next = match next {
-                Work::Command(next) if next._bulk_import.is_none() => *next,
+                Work::KernelCommand(next) if next._bulk_import.is_none() => *next,
                 other => {
                     // Never batch across an append or another FIFO boundary.
                     carry = Some(other);
@@ -2147,9 +2147,9 @@ async fn writer(
             if result.is_ok()
                 && matches!(
                     &pending.command,
-                    Command::Truncate { .. }
-                        | Command::Withdraw { .. }
-                        | Command::Clear {
+                    KernelCommand::Truncate { .. }
+                        | KernelCommand::Withdraw { .. }
+                        | KernelCommand::Clear {
                             mode: ClearMode::History,
                             ..
                         }
@@ -2274,7 +2274,7 @@ async fn commit_batch(
                 .as_ref()
                 .ok()
                 .filter(|receipt| receipt.position.sequence == sequence)
-                .filter(|_| !matches!(pending.command, Command::PinSnapshotBlob { .. }))
+                .filter(|_| !matches!(pending.command, KernelCommand::PinSnapshotBlob { .. }))
                 .map(|receipt| change_target(&pending.command, &receipt.value).0)
         })
         .collect::<Vec<_>>();
@@ -2322,7 +2322,7 @@ async fn commit_batch(
             if receipt.position.sequence != sequence || !change.requires_snapshot {
                 return None;
             }
-            if matches!(pending.command, Command::DeleteSession { .. })
+            if matches!(pending.command, KernelCommand::DeleteSession { .. })
                 || matches!(
                     receipt.value,
                     Mutation::Execution(_) | Mutation::ClearedQueued(_)
@@ -2338,9 +2338,9 @@ async fn commit_batch(
     let scope_reset = batch.iter().zip(&results).any(|(pending, result)| {
         matches!(
             pending.command,
-            Command::FinishAgent { .. }
-                | Command::DetachGlobal { .. }
-                | Command::ImportExternalAgent {
+            KernelCommand::FinishAgent { .. }
+                | KernelCommand::DetachGlobal { .. }
+                | KernelCommand::ImportExternalAgent {
                     replace_view: Some(_),
                     ..
                 }
@@ -2379,9 +2379,9 @@ async fn commit_batch(
     for (pending, result) in batch.iter().zip(&results) {
         if matches!(
             pending.command,
-            Command::OpenText { .. }
-                | Command::OpenEvents { .. }
-                | Command::OpenActivityOutput { .. }
+            KernelCommand::OpenText { .. }
+                | KernelCommand::OpenEvents { .. }
+                | KernelCommand::OpenActivityOutput { .. }
         ) && let Ok(receipt) = result
             && receipt.position.sequence == sequence
             && let Mutation::Content(head) = &receipt.value
@@ -2434,7 +2434,7 @@ async fn commit_batch(
                             blob_pins.install(pin.lease);
                         }
                         if let (
-                            Command::OpenText {
+                            KernelCommand::OpenText {
                                 scope, round, tool, ..
                             },
                             Mutation::Content(head),
@@ -2451,7 +2451,7 @@ async fn commit_batch(
                             );
                         }
                         if let (
-                            Command::OpenEvents {
+                            KernelCommand::OpenEvents {
                                 scope, round, tool, ..
                             },
                             Mutation::Content(head),
@@ -2468,7 +2468,7 @@ async fn commit_batch(
                             );
                         }
                         if let (
-                            Command::OpenActivityOutput { scope, .. },
+                            KernelCommand::OpenActivityOutput { scope, .. },
                             Mutation::Content(head),
                         ) = (&pending.command, &receipt.value)
                         {
@@ -2487,11 +2487,11 @@ async fn commit_batch(
 
                         if !matches!(
                             pending.command,
-                            Command::PrepareBlob { .. }
-                                | Command::PinBlob { .. }
-                                | Command::PinSnapshotBlob { .. }
-                                | Command::WriteBlob { .. }
-                                | Command::ReadyBlob { .. }
+                            KernelCommand::PrepareBlob { .. }
+                                | KernelCommand::PinBlob { .. }
+                                | KernelCommand::PinSnapshotBlob { .. }
+                                | KernelCommand::WriteBlob { .. }
+                                | KernelCommand::ReadyBlob { .. }
                         ) {
                             let (session, kind) = change_target(&pending.command, &receipt.value);
 
@@ -2562,82 +2562,82 @@ fn aborted_batch(
         .collect()
 }
 
-fn previous_list_session(command: &Command) -> Option<SessionId> {
+fn previous_list_session(command: &KernelCommand) -> Option<SessionId> {
     Some(match command {
-        Command::CreateConfigured { .. }
-        | Command::ImportExternalAgent { .. }
-        | Command::CreateGlobal { .. }
-        | Command::CreateSession { .. }
-        | Command::Fork { .. } => {
+        KernelCommand::CreateConfigured { .. }
+        | KernelCommand::ImportExternalAgent { .. }
+        | KernelCommand::CreateGlobal { .. }
+        | KernelCommand::CreateSession { .. }
+        | KernelCommand::Fork { .. } => {
             return None;
         }
-        Command::EnsureLocalBotSession { .. } => {
+        KernelCommand::EnsureLocalBotSession { .. } => {
             return None;
         }
-        Command::PresentInteraction { session, .. }
-        | Command::SetExternalAgentInput { session, .. }
-        | Command::DetachGlobal { session, .. }
-        | Command::Configure { session, .. }
-        | Command::RegisterWorkingDirectory { session, .. }
-        | Command::RemoveWorkingDirectory { session, .. }
-        | Command::DetachExternalAgent { session, .. }
-        | Command::RecoverChannelAuthority { session, .. }
-        | Command::FinishAgent { session, .. }
-        | Command::Withdraw { session, .. }
-        | Command::Truncate { session, .. }
-        | Command::Clear { session, .. }
-        | Command::DeleteSession { session, .. }
-        | Command::Continue { session, .. }
-        | Command::StartControlExecution { session, .. }
-        | Command::Deliver { session, .. }
-        | Command::DeliverToExecution { session, .. }
-        | Command::DeliverAndResume { session, .. }
-        | Command::ResumeDelivery { session, .. }
-        | Command::ConsumeDelivery { session, .. }
-        | Command::Metadata { session, .. }
-        | Command::SelectionPatch { session, .. }
-        | Command::QueueControl { session, .. }
-        | Command::Selection { session, .. }
-        | Command::Send { session, .. }
-        | Command::EditQueued { session, .. }
-        | Command::Claim { session, .. }
-        | Command::ClaimNext { session, .. }
-        | Command::Cancel { session, .. }
-        | Command::CancelQueued { session, .. }
-        | Command::ClearQueued { session }
-        | Command::Retry { session, .. }
-        | Command::Reply { session, .. }
-        | Command::PrepareBlob { session, .. }
-        | Command::PinBlob { session, .. }
-        | Command::RefreshIdleExternalAgentState { session, .. }
-        | Command::UpdateExternalAgentCursor { session, .. }
-        | Command::PruneContent { session, .. } => *session,
-        Command::Notice { scope, .. }
-        | Command::RecordCompaction { scope, .. }
-        | Command::BeginRound { scope, .. }
-        | Command::BeginCurrentRound { scope, .. }
-        | Command::RecordExternalAgentState { scope, .. }
-        | Command::BeginCompactionRound { scope, .. }
-        | Command::FinishRound { scope, .. }
-        | Command::CommitCompaction { scope, .. }
-        | Command::BeginTool { scope, .. }
-        | Command::FinalizeTool { scope, .. }
-        | Command::RequestInteraction { scope, .. }
-        | Command::OpenText { scope, .. }
-        | Command::OpenEvents { scope, .. }
-        | Command::BindExternalAgentLink { scope, .. }
-        | Command::RecordExternalAgentPromptDelivery { scope, .. }
-        | Command::BeginActivity { scope, .. }
-        | Command::CompleteTool { scope, .. }
-        | Command::PrepareStop { scope, .. }
-        | Command::Finish { scope, .. } => scope.session,
-        Command::EndActivity { scope, .. } | Command::OpenActivityOutput { scope, .. } => {
+        KernelCommand::PresentInteraction { session, .. }
+        | KernelCommand::SetExternalAgentInput { session, .. }
+        | KernelCommand::DetachGlobal { session, .. }
+        | KernelCommand::Configure { session, .. }
+        | KernelCommand::RegisterWorkingDirectory { session, .. }
+        | KernelCommand::RemoveWorkingDirectory { session, .. }
+        | KernelCommand::DetachExternalAgent { session, .. }
+        | KernelCommand::RecoverChannelAuthority { session, .. }
+        | KernelCommand::FinishAgent { session, .. }
+        | KernelCommand::Withdraw { session, .. }
+        | KernelCommand::Truncate { session, .. }
+        | KernelCommand::Clear { session, .. }
+        | KernelCommand::DeleteSession { session, .. }
+        | KernelCommand::Continue { session, .. }
+        | KernelCommand::StartControlExecution { session, .. }
+        | KernelCommand::Deliver { session, .. }
+        | KernelCommand::DeliverToExecution { session, .. }
+        | KernelCommand::DeliverAndResume { session, .. }
+        | KernelCommand::ResumeDelivery { session, .. }
+        | KernelCommand::ConsumeDelivery { session, .. }
+        | KernelCommand::Metadata { session, .. }
+        | KernelCommand::SelectionPatch { session, .. }
+        | KernelCommand::QueueControl { session, .. }
+        | KernelCommand::Selection { session, .. }
+        | KernelCommand::Send { session, .. }
+        | KernelCommand::EditQueued { session, .. }
+        | KernelCommand::Claim { session, .. }
+        | KernelCommand::ClaimNext { session, .. }
+        | KernelCommand::Cancel { session, .. }
+        | KernelCommand::CancelQueued { session, .. }
+        | KernelCommand::ClearQueued { session }
+        | KernelCommand::Retry { session, .. }
+        | KernelCommand::Reply { session, .. }
+        | KernelCommand::PrepareBlob { session, .. }
+        | KernelCommand::PinBlob { session, .. }
+        | KernelCommand::RefreshIdleExternalAgentState { session, .. }
+        | KernelCommand::UpdateExternalAgentCursor { session, .. }
+        | KernelCommand::PruneContent { session, .. } => *session,
+        KernelCommand::Notice { scope, .. }
+        | KernelCommand::RecordCompaction { scope, .. }
+        | KernelCommand::BeginRound { scope, .. }
+        | KernelCommand::BeginCurrentRound { scope, .. }
+        | KernelCommand::RecordExternalAgentState { scope, .. }
+        | KernelCommand::BeginCompactionRound { scope, .. }
+        | KernelCommand::FinishRound { scope, .. }
+        | KernelCommand::CommitCompaction { scope, .. }
+        | KernelCommand::BeginTool { scope, .. }
+        | KernelCommand::FinalizeTool { scope, .. }
+        | KernelCommand::RequestInteraction { scope, .. }
+        | KernelCommand::OpenText { scope, .. }
+        | KernelCommand::OpenEvents { scope, .. }
+        | KernelCommand::BindExternalAgentLink { scope, .. }
+        | KernelCommand::RecordExternalAgentPromptDelivery { scope, .. }
+        | KernelCommand::BeginActivity { scope, .. }
+        | KernelCommand::CompleteTool { scope, .. }
+        | KernelCommand::PrepareStop { scope, .. }
+        | KernelCommand::Finish { scope, .. } => scope.session,
+        KernelCommand::EndActivity { scope, .. } | KernelCommand::OpenActivityOutput { scope, .. } => {
             scope.session
         }
-        Command::SealContent { scope, .. } => scope.session(),
-        Command::WriteAssistantDocument { target, .. } => target.session(),
-        Command::PinSnapshotBlob { snapshot, .. } => snapshot.session,
-        Command::WriteBlob { lease, .. } | Command::ReadyBlob { lease, .. } => lease.session,
+        KernelCommand::SealContent { scope, .. } => scope.session(),
+        KernelCommand::WriteAssistantDocument { target, .. } => target.session(),
+        KernelCommand::PinSnapshotBlob { snapshot, .. } => snapshot.session,
+        KernelCommand::WriteBlob { lease, .. } | KernelCommand::ReadyBlob { lease, .. } => lease.session,
     })
 }
 
@@ -2693,49 +2693,49 @@ pub(super) async fn list_state(
     }))
 }
 
-fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKind) {
+fn change_target(command: &KernelCommand, mutation: &Mutation) -> (SessionId, ChangeKind) {
     match command {
-        Command::RefreshIdleExternalAgentState { session, .. }
-        | Command::UpdateExternalAgentCursor { session, .. } => {
+        KernelCommand::RefreshIdleExternalAgentState { session, .. }
+        | KernelCommand::UpdateExternalAgentCursor { session, .. } => {
             (*session, ChangeKind::ExternalAgentState)
         }
-        Command::RecordExternalAgentState { scope, .. } => {
+        KernelCommand::RecordExternalAgentState { scope, .. } => {
             (scope.session, ChangeKind::ExternalAgentState)
         }
-        Command::RecordCompaction { scope, .. } => (scope.session, ChangeKind::Round),
-        Command::CreateConfigured { .. }
-        | Command::ImportExternalAgent { .. }
-        | Command::CreateGlobal { .. }
-        | Command::CreateSession { .. } => match mutation {
+        KernelCommand::RecordCompaction { scope, .. } => (scope.session, ChangeKind::Round),
+        KernelCommand::CreateConfigured { .. }
+        | KernelCommand::ImportExternalAgent { .. }
+        | KernelCommand::CreateGlobal { .. }
+        | KernelCommand::CreateSession { .. } => match mutation {
             Mutation::Session(metadata) => (metadata.id, ChangeKind::Metadata),
             _ => unreachable!("validated create-session result"),
         },
-        Command::EnsureLocalBotSession { .. } => match mutation {
+        KernelCommand::EnsureLocalBotSession { .. } => match mutation {
             Mutation::Session(metadata) => (metadata.id, ChangeKind::Metadata),
             _ => unreachable!("validated local Bot session result"),
         },
-        Command::PresentInteraction { session, .. }
-        | Command::SetExternalAgentInput { session, .. } => (*session, ChangeKind::Interaction),
-        Command::Fork { session, .. } => match mutation {
+        KernelCommand::PresentInteraction { session, .. }
+        | KernelCommand::SetExternalAgentInput { session, .. } => (*session, ChangeKind::Interaction),
+        KernelCommand::Fork { session, .. } => match mutation {
             Mutation::Session(value) => (value.id, ChangeKind::Membership),
             Mutation::Rewind(value) => (value.session.id, ChangeKind::Membership),
             _ => (*session, ChangeKind::Membership),
         },
-        Command::Configure { session, .. }
-        | Command::RegisterWorkingDirectory { session, .. }
-        | Command::RemoveWorkingDirectory { session, .. }
-        | Command::RecoverChannelAuthority { session, .. }
-        | Command::DetachGlobal { session, .. }
-        | Command::FinishAgent { session, .. } => (*session, ChangeKind::Metadata),
-        Command::Withdraw { session, .. }
-        | Command::Truncate { session, .. }
-        | Command::Clear { session, .. }
-        | Command::DetachExternalAgent { session, .. }
-        | Command::DeleteSession { session, .. }
-        | Command::ConsumeDelivery { session, .. } => (*session, ChangeKind::Membership),
-        Command::Continue { session, .. }
-        | Command::ResumeDelivery { session, .. }
-        | Command::DeliverAndResume { session, .. } => {
+        KernelCommand::Configure { session, .. }
+        | KernelCommand::RegisterWorkingDirectory { session, .. }
+        | KernelCommand::RemoveWorkingDirectory { session, .. }
+        | KernelCommand::RecoverChannelAuthority { session, .. }
+        | KernelCommand::DetachGlobal { session, .. }
+        | KernelCommand::FinishAgent { session, .. } => (*session, ChangeKind::Metadata),
+        KernelCommand::Withdraw { session, .. }
+        | KernelCommand::Truncate { session, .. }
+        | KernelCommand::Clear { session, .. }
+        | KernelCommand::DetachExternalAgent { session, .. }
+        | KernelCommand::DeleteSession { session, .. }
+        | KernelCommand::ConsumeDelivery { session, .. } => (*session, ChangeKind::Membership),
+        KernelCommand::Continue { session, .. }
+        | KernelCommand::ResumeDelivery { session, .. }
+        | KernelCommand::DeliverAndResume { session, .. } => {
             let kind = if matches!(mutation, Mutation::Execution(view) if view.purpose != ExecutionPurpose::Message)
             {
                 ChangeKind::Membership
@@ -2744,33 +2744,33 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
             };
             (*session, kind)
         }
-        Command::Notice { scope, .. } => (scope.session, ChangeKind::Membership),
-        Command::Deliver { session, .. } | Command::DeliverToExecution { session, .. } => {
+        KernelCommand::Notice { scope, .. } => (scope.session, ChangeKind::Membership),
+        KernelCommand::Deliver { session, .. } | KernelCommand::DeliverToExecution { session, .. } => {
             (*session, ChangeKind::Activity)
         }
-        Command::Metadata { session, .. }
-        | Command::Selection { session, .. }
-        | Command::SelectionPatch { session, .. } => (*session, ChangeKind::Metadata),
-        Command::Send { session, .. } | Command::StartControlExecution { session, .. } => {
+        KernelCommand::Metadata { session, .. }
+        | KernelCommand::Selection { session, .. }
+        | KernelCommand::SelectionPatch { session, .. } => (*session, ChangeKind::Metadata),
+        KernelCommand::Send { session, .. } | KernelCommand::StartControlExecution { session, .. } => {
             (*session, ChangeKind::Membership)
         }
-        Command::QueueControl { session, .. }
-        | Command::Claim { session, .. }
-        | Command::EditQueued { session, .. }
-        | Command::ClaimNext { session, .. }
-        | Command::Cancel { session, .. }
-        | Command::CancelQueued { session, .. }
-        | Command::ClearQueued { session }
-        | Command::Retry { session, .. } => (*session, ChangeKind::Execution),
-        Command::BeginRound { scope, .. }
-        | Command::BeginCurrentRound { scope, .. }
-        | Command::BeginCompactionRound { scope, .. }
-        | Command::FinishRound { scope, .. } => (scope.session, ChangeKind::Round),
-        Command::CommitCompaction { scope, .. } => (scope.session, ChangeKind::Membership),
-        Command::BeginTool { scope, .. }
-        | Command::FinalizeTool { scope, .. }
-        | Command::RequestInteraction { scope, .. } => (scope.session, ChangeKind::Membership),
-        Command::OpenText { scope, tool, .. } => (
+        KernelCommand::QueueControl { session, .. }
+        | KernelCommand::Claim { session, .. }
+        | KernelCommand::EditQueued { session, .. }
+        | KernelCommand::ClaimNext { session, .. }
+        | KernelCommand::Cancel { session, .. }
+        | KernelCommand::CancelQueued { session, .. }
+        | KernelCommand::ClearQueued { session }
+        | KernelCommand::Retry { session, .. } => (*session, ChangeKind::Execution),
+        KernelCommand::BeginRound { scope, .. }
+        | KernelCommand::BeginCurrentRound { scope, .. }
+        | KernelCommand::BeginCompactionRound { scope, .. }
+        | KernelCommand::FinishRound { scope, .. } => (scope.session, ChangeKind::Round),
+        KernelCommand::CommitCompaction { scope, .. } => (scope.session, ChangeKind::Membership),
+        KernelCommand::BeginTool { scope, .. }
+        | KernelCommand::FinalizeTool { scope, .. }
+        | KernelCommand::RequestInteraction { scope, .. } => (scope.session, ChangeKind::Membership),
+        KernelCommand::OpenText { scope, tool, .. } => (
             scope.session,
             if tool.is_some() {
                 ChangeKind::Content
@@ -2778,8 +2778,8 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
                 ChangeKind::Membership
             },
         ),
-        Command::OpenEvents { scope, .. } => (scope.session, ChangeKind::Content),
-        Command::WriteAssistantDocument { target, update, .. } => (
+        KernelCommand::OpenEvents { scope, .. } => (scope.session, ChangeKind::Content),
+        KernelCommand::WriteAssistantDocument { target, update, .. } => (
             target.session(),
             if update.previous.is_some() {
                 ChangeKind::Content
@@ -2787,27 +2787,27 @@ fn change_target(command: &Command, mutation: &Mutation) -> (SessionId, ChangeKi
                 ChangeKind::Membership
             },
         ),
-        Command::BindExternalAgentLink { scope, .. }
-        | Command::RecordExternalAgentPromptDelivery { scope, .. } => {
+        KernelCommand::BindExternalAgentLink { scope, .. }
+        | KernelCommand::RecordExternalAgentPromptDelivery { scope, .. } => {
             (scope.session, ChangeKind::ExternalAgentState)
         }
-        Command::SealContent { scope, .. } => (scope.session(), ChangeKind::Content),
-        Command::BeginActivity { scope, .. } => (scope.session, ChangeKind::Activity),
-        Command::EndActivity { scope, .. } => (scope.session, ChangeKind::Activity),
-        Command::OpenActivityOutput { scope, .. } => (scope.session, ChangeKind::Content),
-        Command::CompleteTool { scope, .. } => (scope.session, ChangeKind::Tool),
-        Command::PrepareBlob { session, .. } | Command::PinBlob { session, .. } => {
+        KernelCommand::SealContent { scope, .. } => (scope.session(), ChangeKind::Content),
+        KernelCommand::BeginActivity { scope, .. } => (scope.session, ChangeKind::Activity),
+        KernelCommand::EndActivity { scope, .. } => (scope.session, ChangeKind::Activity),
+        KernelCommand::OpenActivityOutput { scope, .. } => (scope.session, ChangeKind::Content),
+        KernelCommand::CompleteTool { scope, .. } => (scope.session, ChangeKind::Tool),
+        KernelCommand::PrepareBlob { session, .. } | KernelCommand::PinBlob { session, .. } => {
             (*session, ChangeKind::Content)
         }
-        Command::PinSnapshotBlob { snapshot, .. } => (snapshot.session, ChangeKind::Content),
-        Command::WriteBlob { lease, .. } | Command::ReadyBlob { lease, .. } => {
+        KernelCommand::PinSnapshotBlob { snapshot, .. } => (snapshot.session, ChangeKind::Content),
+        KernelCommand::WriteBlob { lease, .. } | KernelCommand::ReadyBlob { lease, .. } => {
             (lease.session, ChangeKind::Content)
         }
-        Command::PruneContent { session, .. } => (*session, ChangeKind::Content),
-        Command::PrepareStop { scope, .. } | Command::Finish { scope, .. } => {
+        KernelCommand::PruneContent { session, .. } => (*session, ChangeKind::Content),
+        KernelCommand::PrepareStop { scope, .. } | KernelCommand::Finish { scope, .. } => {
             (scope.session, ChangeKind::Execution)
         }
-        Command::Reply { session, .. } => (*session, ChangeKind::Interaction),
+        KernelCommand::Reply { session, .. } => (*session, ChangeKind::Interaction),
     }
 }
 
@@ -2826,11 +2826,11 @@ async fn execute(
     // A changed compaction must validate its sealed summary while atomically
     // installing the checkpoint. Rollback preserves accepted live tails for a
     // retry, just as other failed terminal barriers do.
-    let compaction = matches!(pending.command, Command::CommitCompaction { .. });
-    let forking = matches!(pending.command, Command::Fork { .. });
+    let compaction = matches!(pending.command, KernelCommand::CommitCompaction { .. });
+    let forking = matches!(pending.command, KernelCommand::Fork { .. });
     let mut updates = if compaction {
         live.terminal(pending.request, &pending.command)
-    } else if let Command::Fork { session, .. } = pending.command {
+    } else if let KernelCommand::Fork { session, .. } = pending.command {
         live.branch_snapshot(session)
     } else {
         Vec::new()
@@ -2851,7 +2851,7 @@ async fn execute(
         content::persist(connection, &mut updates).await?;
         content::seal_stored(connection, &pending.command).await?;
     }
-    if let Command::SealContent { content, .. } = pending.command {
+    if let KernelCommand::SealContent { content, .. } = pending.command {
         value = Mutation::Content(content::stored_head(connection, content).await?);
     }
     let session = change_target(&pending.command, &value).0;
@@ -2903,7 +2903,7 @@ struct EntryChanges {
 }
 async fn entry_changes(
     connection: &mut SqliteConnection,
-    command: &Command,
+    command: &KernelCommand,
     value: &Mutation,
 ) -> Result<EntryChanges> {
     let session = change_target(command, value).0;
@@ -2920,13 +2920,13 @@ async fn entry_changes(
         ..Default::default()
     };
     match command {
-        Command::Fork { .. }
-        | Command::ImportExternalAgent { .. }
-        | Command::Withdraw { .. }
-        | Command::Truncate { .. }
-        | Command::Clear { .. }
-        | Command::DeleteSession { .. }
-        | Command::ClearQueued { .. } => {
+        KernelCommand::Fork { .. }
+        | KernelCommand::ImportExternalAgent { .. }
+        | KernelCommand::Withdraw { .. }
+        | KernelCommand::Truncate { .. }
+        | KernelCommand::Clear { .. }
+        | KernelCommand::DeleteSession { .. }
+        | KernelCommand::ClearQueued { .. } => {
             change.requires_snapshot = true;
             return Ok(change);
         }
@@ -2937,7 +2937,7 @@ async fn entry_changes(
         Mutation::Tool(id)=>sqlx::query_scalar("SELECT id FROM agena_entries WHERE tool_id=? ORDER BY id LIMIT 129").bind(id.get()).fetch_all(&mut *connection).await.map_err(sql_error)?,
         Mutation::Interaction(id)=>sqlx::query_scalar("SELECT id FROM agena_entries WHERE interaction_id=? OR tool_id=(SELECT tool_id FROM agena_interactions WHERE id=?) ORDER BY id LIMIT 129").bind(id.get()).bind(id.get()).fetch_all(&mut *connection).await.map_err(sql_error)?,
         Mutation::InteractionView(view)=>sqlx::query_scalar("SELECT id FROM agena_entries WHERE interaction_id=? OR tool_id=? ORDER BY id LIMIT 129").bind(view.id.get()).bind(view.tool_id.get()).fetch_all(&mut *connection).await.map_err(sql_error)?,
-        Mutation::Decision(_)=>if let Command::Reply{interaction,..}=command {sqlx::query_scalar("SELECT id FROM agena_entries WHERE interaction_id=? OR tool_id=(SELECT tool_id FROM agena_interactions WHERE id=?) ORDER BY id LIMIT 129").bind(interaction.get()).bind(interaction.get()).fetch_all(&mut *connection).await.map_err(sql_error)?}else{Vec::new()},
+        Mutation::Decision(_)=>if let KernelCommand::Reply{interaction,..}=command {sqlx::query_scalar("SELECT id FROM agena_entries WHERE interaction_id=? OR tool_id=(SELECT tool_id FROM agena_interactions WHERE id=?) ORDER BY id LIMIT 129").bind(interaction.get()).bind(interaction.get()).fetch_all(&mut *connection).await.map_err(sql_error)?}else{Vec::new()},
         Mutation::Content(head)=>vec![head.entry.get()],
         Mutation::Retention(retention)=>vec![retention.stream.entry.get()],
         Mutation::Checkpoint(id)=>vec![id.get()],

@@ -84,7 +84,7 @@ impl AssistantDocumentTarget {
 /// Serialized command envelope submitted to `KernelBackend::commit` with an
 /// idempotent `RequestId`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Command {
+pub enum KernelCommand {
     RecordCompaction {
         scope: Scope,
         policy_key: String,
@@ -586,7 +586,7 @@ impl KernelMaintenance {
             .0
             .commit(
                 request,
-                Command::PruneContent {
+                KernelCommand::PruneContent {
                     session,
                     content,
                     before,
@@ -995,7 +995,7 @@ pub trait KernelBackend: Send + Sync {
     ) -> Result<Vec<(ExternalAgentForkCursor, String)>>;
     fn watch(&self, session: SessionId, after: Option<WatchCursor>) -> Result<KernelWatch>;
     async fn shutdown(&self) -> Result<()>;
-    async fn commit(&self, request: RequestId, command: Command)
+    async fn commit(&self, request: RequestId, command: KernelCommand)
     -> Result<CommitReceipt<Mutation>>;
     async fn metadata(&self, session: SessionId) -> Result<ReadView<SessionMetadata>>;
     async fn control_version(&self, session: SessionId) -> Result<ReadView<i64>>;

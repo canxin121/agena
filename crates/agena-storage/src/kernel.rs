@@ -13,7 +13,7 @@ use agena_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::backend::kernel::{Command, KernelBackend, Mutation, Scope};
+use crate::backend::kernel::{KernelCommand, KernelBackend, Mutation, Scope};
 
 pub use crate::backend::kernel::KernelPorts as SessionKernel;
 
@@ -703,7 +703,7 @@ impl ToolDraftHandle {
             .inner
             .command(
                 request,
-                Command::FinalizeTool {
+                KernelCommand::FinalizeTool {
                     scope: self.0.round.attempt.scope,
                     tool: self.0.id,
                     input,
@@ -724,7 +724,7 @@ impl KernelInner {
     async fn command(
         &self,
         request_id: RequestId,
-        command: Command,
+        command: KernelCommand,
     ) -> Result<CommitReceipt<Mutation>> {
         self.backend.commit(request_id, command).await
     }
@@ -746,7 +746,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::CreateSession {
+                KernelCommand::CreateSession {
                     workspace_id,
                     title,
                 },
@@ -769,7 +769,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         let result = self
             .0
-            .command(request, Command::Metadata { session, change })
+            .command(request, KernelCommand::Metadata { session, change })
             .await?;
         match result.value {
             Mutation::Session(value) => Ok(CommitReceipt {
@@ -791,7 +791,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::SelectionPatch {
+                    KernelCommand::SelectionPatch {
                         session,
                         expected_version,
                         changes,
@@ -813,7 +813,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::QueueControl {
+                    KernelCommand::QueueControl {
                         session,
                         expected_control_version,
                         change,
@@ -832,7 +832,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         let result = self
             .0
-            .command(request, Command::Selection { session, change })
+            .command(request, KernelCommand::Selection { session, change })
             .await?;
         match result.value {
             Mutation::Session(value) => Ok(CommitReceipt {
@@ -865,7 +865,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::Send {
+                KernelCommand::Send {
                     session,
                     document,
                     blobs: Vec::new(),
@@ -888,7 +888,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Cancel {
+                    KernelCommand::Cancel {
                         session,
                         execution,
                         expected_generation: None,
@@ -911,7 +911,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Cancel {
+                    KernelCommand::Cancel {
                         session,
                         execution,
                         expected_generation: None,
@@ -936,7 +936,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Cancel {
+                    KernelCommand::Cancel {
                         session,
                         execution,
                         expected_generation: Some(generation),
@@ -957,7 +957,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.0
-                .command(request, Command::CancelQueued { session, execution })
+                .command(request, KernelCommand::CancelQueued { session, execution })
                 .await?,
         )
     }
@@ -970,7 +970,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<u64>> {
         let receipt = self
             .0
-            .command(request, Command::ClearQueued { session })
+            .command(request, KernelCommand::ClearQueued { session })
             .await?;
         match receipt.value {
             Mutation::ClearedQueued(value) => Ok(CommitReceipt {
@@ -989,7 +989,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.0
-                .command(request, Command::Retry { session, execution })
+                .command(request, KernelCommand::Retry { session, execution })
                 .await?,
         )
     }
@@ -1006,7 +1006,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::Reply {
+                KernelCommand::Reply {
                     session,
                     interaction,
                     decision,
@@ -1078,14 +1078,14 @@ impl ExecutorCommands {
         expected_generation: Option<AttemptGeneration>,
     ) -> Result<CommitReceipt<AttemptHandle>> {
         let command = if ordered {
-            Command::ClaimNext {
+            KernelCommand::ClaimNext {
                 session,
                 execution,
                 epoch: self.0.epoch,
                 expected_generation,
             }
         } else {
-            Command::Claim {
+            KernelCommand::Claim {
                 session,
                 execution,
                 epoch: self.0.epoch,
@@ -1127,7 +1127,7 @@ impl AttemptHandle {
             .inner
             .command(
                 request,
-                Command::BeginRound {
+                KernelCommand::BeginRound {
                     scope: self.scope,
                     inputs,
                 },
@@ -1153,7 +1153,7 @@ impl AttemptHandle {
     ) -> Result<CommitReceipt<RoundHandle>> {
         self.round_command(
             request,
-            Command::BeginCurrentRound {
+            KernelCommand::BeginCurrentRound {
                 scope: self.scope,
                 take_external_agent_resume: false,
             },
@@ -1171,7 +1171,7 @@ impl AttemptHandle {
             .inner
             .command(
                 request,
-                Command::BeginCurrentRound {
+                KernelCommand::BeginCurrentRound {
                     scope: self.scope,
                     take_external_agent_resume: true,
                 },
@@ -1214,7 +1214,7 @@ impl AttemptHandle {
     ) -> Result<CommitReceipt<RoundHandle>> {
         self.round_command(
             request,
-            Command::BeginCompactionRound {
+            KernelCommand::BeginCompactionRound {
                 scope: self.scope,
                 max_entries,
             },
@@ -1225,7 +1225,7 @@ impl AttemptHandle {
     async fn round_command(
         &self,
         request: RequestId,
-        command: Command,
+        command: KernelCommand,
     ) -> Result<CommitReceipt<RoundHandle>> {
         let receipt = self.inner.command(request, command).await?;
         match receipt.value {
@@ -1250,7 +1250,7 @@ impl AttemptHandle {
             .inner
             .command(
                 request,
-                Command::PrepareStop {
+                KernelCommand::PrepareStop {
                     scope: self.scope,
                     conditions,
                 },
@@ -1293,7 +1293,7 @@ impl AttemptHandle {
             self.inner
                 .command(
                     request,
-                    Command::Finish {
+                    KernelCommand::Finish {
                         scope: self.scope,
                         phase,
                         external_agent_resume,
@@ -1315,7 +1315,7 @@ impl ExecutorCommands {
         self.0
             .command(
                 request,
-                Command::SetExternalAgentInput {
+                KernelCommand::SetExternalAgentInput {
                     session,
                     epoch: self.0.epoch,
                     input,
@@ -1335,7 +1335,7 @@ impl ExecutorCommands {
         self.0
             .command(
                 request,
-                Command::RefreshIdleExternalAgentState {
+                KernelCommand::RefreshIdleExternalAgentState {
                     session: resume.session,
                     round: resume.round,
                     native_id: resume.native_id.clone(),
@@ -1355,7 +1355,7 @@ impl ExecutorCommands {
         self.0
             .command(
                 request,
-                Command::UpdateExternalAgentCursor {
+                KernelCommand::UpdateExternalAgentCursor {
                     session: resume.session,
                     round: resume.round,
                     active: None,
@@ -1379,7 +1379,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::UpdateExternalAgentCursor {
+                KernelCommand::UpdateExternalAgentCursor {
                     session: self.session_id(),
                     round: self.id,
                     active: Some(self.attempt.scope),
@@ -1403,7 +1403,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::BindExternalAgentLink {
+                KernelCommand::BindExternalAgentLink {
                     scope: self.attempt.scope,
                     round: self.id,
                     link,
@@ -1426,7 +1426,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::RecordExternalAgentPromptDelivery {
+                KernelCommand::RecordExternalAgentPromptDelivery {
                     scope: self.attempt.scope,
                     round: self.id,
                     delivery,
@@ -1445,7 +1445,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::RecordExternalAgentState {
+                KernelCommand::RecordExternalAgentState {
                     scope: self.attempt.scope,
                     round: self.id,
                     state,
@@ -1486,7 +1486,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::CommitCompaction {
+                KernelCommand::CommitCompaction {
                     scope: self.attempt.scope,
                     round: self.id,
                     summary,
@@ -1534,7 +1534,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::BeginTool {
+                KernelCommand::BeginTool {
                     scope: self.attempt.scope,
                     round: self.id,
                     tool,
@@ -1590,7 +1590,7 @@ impl RoundHandle {
             .inner
             .command(
                 request,
-                Command::FinishRound {
+                KernelCommand::FinishRound {
                     scope: self.attempt.scope,
                     round: self.id,
                     provider_state,
@@ -1657,7 +1657,7 @@ impl ToolHandle {
             .inner
             .command(
                 request,
-                Command::RequestInteraction {
+                KernelCommand::RequestInteraction {
                     scope: self.round.attempt.scope,
                     tool: self.id,
                     interaction,
@@ -1684,7 +1684,7 @@ impl ToolHandle {
             .inner
             .command(
                 request,
-                Command::CompleteTool {
+                KernelCommand::CompleteTool {
                     scope: self.round.attempt.scope,
                     tool: self.id,
                     result,

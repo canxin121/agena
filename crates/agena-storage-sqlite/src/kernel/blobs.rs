@@ -100,19 +100,19 @@ impl Pins {
     }
 }
 
-pub(super) fn command_bytes(command: &Command) -> Result<Vec<u8>> {
+pub(super) fn command_bytes(command: &KernelCommand) -> Result<Vec<u8>> {
     // Idempotency describes the bytes/reference, independent of a newly issued
     // lifetime pin. Retrying preparation after a lost response can use a new pin.
     match command {
-        Command::WriteBlob {
+        KernelCommand::WriteBlob {
             lease,
             offset,
             bytes,
         } => serde_json::to_vec(&("blob_chunk", lease.session, lease.id, offset, bytes)),
-        Command::ReadyBlob { lease, sha256 } => {
+        KernelCommand::ReadyBlob { lease, sha256 } => {
             serde_json::to_vec(&("blob_ready", lease.session, lease.id, sha256))
         }
-        Command::Send {
+        KernelCommand::Send {
             session,
             document,
             blobs,
@@ -134,7 +134,7 @@ pub(super) fn command_bytes(command: &Command) -> Result<Vec<u8>> {
                 serde_json::to_vec(&(body, model_context))
             }
         }
-        Command::EditQueued {
+        KernelCommand::EditQueued {
             session,
             execution,
             expected_revision,
@@ -156,7 +156,7 @@ pub(super) fn command_bytes(command: &Command) -> Result<Vec<u8>> {
                 serde_json::to_vec(&(body, model_context))
             }
         }
-        Command::CompleteTool {
+        KernelCommand::CompleteTool {
             scope,
             tool,
             result,
@@ -168,7 +168,7 @@ pub(super) fn command_bytes(command: &Command) -> Result<Vec<u8>> {
             result,
             blobs.iter().map(|b| b.id).collect::<Vec<_>>(),
         )),
-        Command::WriteAssistantDocument {
+        KernelCommand::WriteAssistantDocument {
             target,
             update,
             blobs,
@@ -227,10 +227,10 @@ async fn member(
 
 pub(super) async fn apply(
     connection: &mut SqliteConnection,
-    command: &Command,
+    command: &KernelCommand,
 ) -> Result<Mutation> {
     match command {
-        Command::PrepareBlob {
+        KernelCommand::PrepareBlob {
             session,
             expected_bytes,
         } => {
@@ -247,7 +247,7 @@ pub(super) async fn apply(
                 sha256: None,
             }))
         }
-        Command::PinBlob {
+        KernelCommand::PinBlob {
             session,
             blob,
             epoch,
@@ -275,7 +275,7 @@ pub(super) async fn apply(
             }
             pin(connection, *session, *epoch, record(&row)?).await
         }
-        Command::PinSnapshotBlob {
+        KernelCommand::PinSnapshotBlob {
             snapshot,
             position,
             blob,
@@ -303,7 +303,7 @@ pub(super) async fn apply(
                 .ok_or_else(|| KernelError::NotFound("managed blob".into()))?;
             pin(connection, snapshot.session, snapshot.epoch, record(&row)?).await
         }
-        Command::WriteBlob {
+        KernelCommand::WriteBlob {
             lease,
             offset,
             bytes,
@@ -341,7 +341,7 @@ pub(super) async fn apply(
                 .map_err(sql_error)?;
             Ok(Mutation::BlobOffset(end))
         }
-        Command::ReadyBlob { lease, sha256 } => {
+        KernelCommand::ReadyBlob { lease, sha256 } => {
             let row = check_pin(connection, *lease, true).await?;
             if row.try_get::<String, _>("state").map_err(storage)? != "preparing"
                 || row.try_get::<i64, _>("received_bytes").map_err(storage)?

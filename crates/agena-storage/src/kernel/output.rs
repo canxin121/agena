@@ -216,7 +216,7 @@ impl Producer {
             .inner
             .command(
                 request,
-                Command::SealContent {
+                KernelCommand::SealContent {
                     scope: self.scope,
                     content: self.stream.id,
                     epoch: self.stream.epoch,
@@ -317,7 +317,7 @@ async fn begin_text(
     let receipt = inner
         .command(
             request,
-            Command::OpenText {
+            KernelCommand::OpenText {
                 scope,
                 round: round.id,
                 tool,

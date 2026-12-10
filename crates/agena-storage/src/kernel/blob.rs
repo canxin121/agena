@@ -162,7 +162,7 @@ async fn pin_blob(
     let receipt = inner
         .command(
             RequestId::new(),
-            Command::PinBlob {
+            KernelCommand::PinBlob {
                 session,
                 blob,
                 epoch: inner.epoch,
@@ -218,7 +218,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::EditQueued {
+                    KernelCommand::EditQueued {
                         session,
                         execution,
                         expected_revision,
@@ -246,7 +246,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::PrepareBlob {
+                KernelCommand::PrepareBlob {
                     session,
                     expected_bytes,
                 },
@@ -278,7 +278,7 @@ impl SessionCommands {
                 .0
                 .command(
                     request_at(request, b"chunk", offset),
-                    Command::WriteBlob {
+                    KernelCommand::WriteBlob {
                         lease: pin.lease,
                         offset,
                         bytes: buffer[..length].to_vec(),
@@ -304,7 +304,7 @@ impl SessionCommands {
             .0
             .command(
                 request_at(request, b"ready", 0),
-                Command::ReadyBlob {
+                KernelCommand::ReadyBlob {
                     lease: pin.lease,
                     sha256: hash.finalize().into(),
                 },
@@ -363,7 +363,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Send {
+                    KernelCommand::Send {
                         session,
                         document: message.document,
                         blobs,
@@ -430,7 +430,7 @@ async fn write_assistant_document(
     let receipt = inner
         .command(
             request,
-            Command::WriteAssistantDocument {
+            KernelCommand::WriteAssistantDocument {
                 target,
                 update,
                 blobs,
@@ -459,7 +459,7 @@ impl ToolHandle {
         let receipt = inner
             .command(
                 request,
-                Command::CompleteTool {
+                KernelCommand::CompleteTool {
                     scope,
                     tool: self.id,
                     result,

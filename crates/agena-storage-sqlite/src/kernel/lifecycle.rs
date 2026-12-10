@@ -1704,18 +1704,18 @@ async fn ensure_local_bot_session(
 
 pub(super) async fn apply(
     connection: &mut SqliteConnection,
-    command: &Command,
+    command: &KernelCommand,
 ) -> Result<Option<Mutation>> {
     let value = match command {
-        Command::EnsureLocalBotSession { bot, title } => {
+        KernelCommand::EnsureLocalBotSession { bot, title } => {
             ensure_local_bot_session(connection, *bot, title).await?
         }
-        Command::RecordCompaction {
+        KernelCommand::RecordCompaction {
             scope,
             policy_key,
             outcome,
         } => record_compaction(connection, *scope, policy_key, outcome).await?,
-        Command::DeliverAndResume {
+        KernelCommand::DeliverAndResume {
             session,
             business_key,
             payload,
@@ -1729,7 +1729,7 @@ pub(super) async fn apply(
                 publish_delivery(connection, *session, None, business_key, payload).await?;
             Box::pin(commands::apply(
                 connection,
-                &Command::ResumeDelivery {
+                &KernelCommand::ResumeDelivery {
                     session: *session,
                     delivery: delivery.id,
                     message: *message,
@@ -1738,7 +1738,7 @@ pub(super) async fn apply(
             ))
             .await?
         }
-        Command::ResumeDelivery {
+        KernelCommand::ResumeDelivery {
             session,
             delivery: id,
             message,
@@ -1812,7 +1812,7 @@ pub(super) async fn apply(
                 } else {
                     Box::pin(commands::apply(
                         connection,
-                        &Command::Continue {
+                        &KernelCommand::Continue {
                             session: *session,
                             message: message.ok_or_else(|| {
                                 invalid("user continuation requires its original input")
@@ -1830,7 +1830,7 @@ pub(super) async fn apply(
                 Mutation::Execution(execution)
             }
         }
-        Command::PresentInteraction {
+        KernelCommand::PresentInteraction {
             session,
             interaction,
         } => {
@@ -1857,22 +1857,22 @@ pub(super) async fn apply(
             }
             Mutation::InteractionView(Box::new(view))
         }
-        Command::CreateConfigured {
+        KernelCommand::CreateConfigured {
             workspace_id: _,
             title: _,
             configuration: _,
         }
-        | Command::CreateGlobal {
+        | KernelCommand::CreateGlobal {
             title: _,
             configuration: _,
         } => {
             let (workspace_id, title, config) = match command {
-                Command::CreateConfigured {
+                KernelCommand::CreateConfigured {
                     workspace_id,
                     title,
                     configuration,
                 } => (Some(*workspace_id), title, configuration),
-                Command::CreateGlobal {
+                KernelCommand::CreateGlobal {
                     title,
                     configuration,
                 } => (None, title, configuration),
@@ -1923,7 +1923,7 @@ pub(super) async fn apply(
             .await?;
             Mutation::Session(Box::new(reads::metadata(connection, metadata.id).await?))
         }
-        Command::DetachGlobal { session, guard } => {
+        KernelCommand::DetachGlobal { session, guard } => {
             let row = sqlx::query("SELECT metadata_version,control_version,parent_session_id,deleted_at_ms FROM agena_sessions WHERE id=?")
                 .bind(session.get()).fetch_optional(&mut *connection).await.map_err(sql_error)?
                 .ok_or_else(|| KernelError::NotFound("session".into()))?;
@@ -1987,8 +1987,8 @@ pub(super) async fn apply(
                 changed_reminders: reminders,
             })
         }
-        Command::Configure { session, change } => configure(connection, *session, change).await?,
-        Command::RegisterWorkingDirectory {
+        KernelCommand::Configure { session, change } => configure(connection, *session, change).await?,
+        KernelCommand::RegisterWorkingDirectory {
             session,
             metadata_version,
             workspace_root,
@@ -2005,15 +2005,15 @@ pub(super) async fn apply(
             )
             .await?
         }
-        Command::RemoveWorkingDirectory {
+        KernelCommand::RemoveWorkingDirectory {
             session,
             metadata_version,
             directory,
         } => remove_working_directory(connection, *session, *metadata_version, directory).await?,
-        Command::RecoverChannelAuthority { session, recovery } => {
+        KernelCommand::RecoverChannelAuthority { session, recovery } => {
             recover_channel_authority(connection, *session, recovery).await?
         }
-        Command::FinishAgent {
+        KernelCommand::FinishAgent {
             session,
             agent,
             business_key,
@@ -2043,7 +2043,7 @@ pub(super) async fn apply(
             outcome
         }
 
-        Command::Fork {
+        KernelCommand::Fork {
             session,
             through,
             rewind,
@@ -2062,7 +2062,7 @@ pub(super) async fn apply(
             )
             .await?
         }
-        Command::ImportExternalAgent {
+        KernelCommand::ImportExternalAgent {
             workspace_id,
             agent,
             title,
@@ -2083,26 +2083,26 @@ pub(super) async fn apply(
             )
             .await?
         }
-        Command::DetachExternalAgent { session, expected } => {
+        KernelCommand::DetachExternalAgent { session, expected } => {
             super::external_agent::detach(connection, *session, expected).await?
         }
-        Command::Withdraw { session, message } => withdraw(connection, *session, *message).await?,
-        Command::Truncate {
+        KernelCommand::Withdraw { session, message } => withdraw(connection, *session, *message).await?,
+        KernelCommand::Truncate {
             session,
             message,
             external_agent,
         } => truncate(connection, *session, *message, external_agent.as_deref()).await?,
-        Command::Clear { session, mode } => clear(connection, *session, *mode).await?,
-        Command::DeleteSession { session, guard } => {
+        KernelCommand::Clear { session, mode } => clear(connection, *session, *mode).await?,
+        KernelCommand::DeleteSession { session, guard } => {
             if let Some(guard) = guard {
                 check_delete(connection, *session, guard).await?;
             }
             delete(connection, *session).await?
         }
-        Command::StartControlExecution { session, purpose } => {
+        KernelCommand::StartControlExecution { session, purpose } => {
             Mutation::Execution(start_control_execution(connection, *session, *purpose).await?)
         }
-        Command::Continue { session, message } => {
+        KernelCommand::Continue { session, message } => {
             boundary(connection, *session, *message).await?;
             let id: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM agena_executions WHERE session_id=? AND message_id=?",
@@ -2126,7 +2126,7 @@ pub(super) async fn apply(
                 if view.purpose == ExecutionPurpose::Message && !newer_control {
                     Box::pin(commands::apply(
                         connection,
-                        &Command::Retry {
+                        &KernelCommand::Retry {
                             session: *session,
                             execution,
                         },
@@ -2164,18 +2164,18 @@ pub(super) async fn apply(
                 )
             }
         }
-        Command::Notice { scope, text } => {
+        KernelCommand::Notice { scope, text } => {
             let view = commands::check_scope(connection, *scope, true).await?;
             Mutation::Checkpoint(notice(connection, scope.session, view.message_id, text).await?)
         }
-        Command::Deliver {
+        KernelCommand::Deliver {
             session,
             business_key,
             payload,
         } => Mutation::Delivery(
             publish_delivery(connection, *session, None, business_key, payload).await?,
         ),
-        Command::DeliverToExecution {
+        KernelCommand::DeliverToExecution {
             session,
             execution,
             business_key,
@@ -2190,7 +2190,7 @@ pub(super) async fn apply(
             )
             .await?,
         ),
-        Command::ConsumeDelivery {
+        KernelCommand::ConsumeDelivery {
             session,
             delivery: id,
             message,

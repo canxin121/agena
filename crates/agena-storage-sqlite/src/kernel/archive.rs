@@ -1336,7 +1336,7 @@ async fn blob_export(
         .backend
         .commit(
             RequestId::new(),
-            Command::PinSnapshotBlob {
+            KernelCommand::PinSnapshotBlob {
                 snapshot,
                 position,
                 blob: descriptor.id,

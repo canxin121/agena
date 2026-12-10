@@ -6,40 +6,40 @@ use super::*;
 
 pub(super) async fn apply(
     connection: &mut SqliteConnection,
-    command: &Command,
+    command: &KernelCommand,
 ) -> Result<Mutation> {
     if let Some(value) = super::lifecycle::apply(connection, command).await? {
         return Ok(value);
     }
     let now = now_ms();
     match command {
-        Command::RecordCompaction { .. }
-        | Command::PresentInteraction { .. }
-        | Command::CreateConfigured { .. }
-        | Command::CreateGlobal { .. }
-        | Command::ImportExternalAgent { .. }
-        | Command::DetachExternalAgent { .. }
-        | Command::EnsureLocalBotSession { .. }
-        | Command::DetachGlobal { .. }
-        | Command::Configure { .. }
-        | Command::RegisterWorkingDirectory { .. }
-        | Command::RemoveWorkingDirectory { .. }
-        | Command::RecoverChannelAuthority { .. }
-        | Command::FinishAgent { .. }
-        | Command::Fork { .. }
-        | Command::Withdraw { .. }
-        | Command::Truncate { .. }
-        | Command::Clear { .. }
-        | Command::DeleteSession { .. }
-        | Command::Continue { .. }
-        | Command::StartControlExecution { .. }
-        | Command::Notice { .. }
-        | Command::Deliver { .. }
-        | Command::DeliverToExecution { .. }
-        | Command::DeliverAndResume { .. }
-        | Command::ResumeDelivery { .. }
-        | Command::ConsumeDelivery { .. } => unreachable!("lifecycle command handled above"),
-        Command::CreateSession {
+        KernelCommand::RecordCompaction { .. }
+        | KernelCommand::PresentInteraction { .. }
+        | KernelCommand::CreateConfigured { .. }
+        | KernelCommand::CreateGlobal { .. }
+        | KernelCommand::ImportExternalAgent { .. }
+        | KernelCommand::DetachExternalAgent { .. }
+        | KernelCommand::EnsureLocalBotSession { .. }
+        | KernelCommand::DetachGlobal { .. }
+        | KernelCommand::Configure { .. }
+        | KernelCommand::RegisterWorkingDirectory { .. }
+        | KernelCommand::RemoveWorkingDirectory { .. }
+        | KernelCommand::RecoverChannelAuthority { .. }
+        | KernelCommand::FinishAgent { .. }
+        | KernelCommand::Fork { .. }
+        | KernelCommand::Withdraw { .. }
+        | KernelCommand::Truncate { .. }
+        | KernelCommand::Clear { .. }
+        | KernelCommand::DeleteSession { .. }
+        | KernelCommand::Continue { .. }
+        | KernelCommand::StartControlExecution { .. }
+        | KernelCommand::Notice { .. }
+        | KernelCommand::Deliver { .. }
+        | KernelCommand::DeliverToExecution { .. }
+        | KernelCommand::DeliverAndResume { .. }
+        | KernelCommand::ResumeDelivery { .. }
+        | KernelCommand::ConsumeDelivery { .. } => unreachable!("lifecycle command handled above"),
+        KernelCommand::CreateSession {
             workspace_id,
             title,
         } => {
@@ -48,7 +48,7 @@ pub(super) async fn apply(
             }
             create_session(connection, Some(*workspace_id), title, now).await
         }
-        Command::Metadata { session, change } => {
+        KernelCommand::Metadata { session, change } => {
             let mut metadata = reads::metadata(connection, *session).await?;
             if change
                 .expected_version
@@ -173,20 +173,20 @@ pub(super) async fn apply(
             }
             Ok(Mutation::Session(Box::new(metadata)))
         }
-        Command::Selection { session, change } => {
+        KernelCommand::Selection { session, change } => {
             patch_selection(connection, *session, None, std::slice::from_ref(change)).await
         }
-        Command::SelectionPatch {
+        KernelCommand::SelectionPatch {
             session,
             expected_version,
             changes,
         } => patch_selection(connection, *session, Some(*expected_version), changes).await,
-        Command::QueueControl {
+        KernelCommand::QueueControl {
             session,
             expected_control_version,
             change,
         } => control_queue(connection, *session, *expected_control_version, change).await,
-        Command::Send {
+        KernelCommand::Send {
             session,
             document,
             blobs,
@@ -241,7 +241,7 @@ pub(super) async fn apply(
                 reads::execution(connection, *session, execution).await?.0,
             ))
         }
-        Command::EditQueued {
+        KernelCommand::EditQueued {
             session,
             execution,
             expected_revision,
@@ -320,19 +320,19 @@ pub(super) async fn apply(
             .map_err(sql_error)?;
             Ok(Mutation::Execution(view))
         }
-        Command::Claim {
+        KernelCommand::Claim {
             session,
             execution,
             epoch,
         }
-        | Command::ClaimNext {
+        | KernelCommand::ClaimNext {
             session,
             execution,
             epoch,
             ..
         } => {
             let (view, _) = reads::execution(connection, *session, *execution).await?;
-            if let Command::ClaimNext {
+            if let KernelCommand::ClaimNext {
                 expected_generation: Some(expected),
                 ..
             } = command
@@ -348,7 +348,7 @@ pub(super) async fn apply(
             {
                 return Err(KernelError::QueuePaused);
             }
-            if matches!(command, Command::ClaimNext { .. }) {
+            if matches!(command, KernelCommand::ClaimNext { .. }) {
                 let blocked: bool = sqlx::query_scalar(
                     "SELECT EXISTS(
                         SELECT 1 FROM agena_attempts a
@@ -384,7 +384,7 @@ pub(super) async fn apply(
                 reads::execution(connection, *session, *execution).await?.0,
             ))
         }
-        Command::Cancel {
+        KernelCommand::Cancel {
             session,
             execution,
             expected_generation,
@@ -406,7 +406,7 @@ pub(super) async fn apply(
             }
             Ok(Mutation::Execution(finished))
         }
-        Command::CancelQueued { session, execution } => {
+        KernelCommand::CancelQueued { session, execution } => {
             let (view, _) = reads::execution(connection, *session, *execution).await?;
             if view.phase != ExecutionPhase::Queued {
                 return Err(KernelError::Conflict(
@@ -417,7 +417,7 @@ pub(super) async fn apply(
                 .await
                 .map(Mutation::Execution)
         }
-        Command::ClearQueued { session } => {
+        KernelCommand::ClearQueued { session } => {
             reads::metadata(connection, *session).await?;
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT x.id FROM agena_attempts a
@@ -433,7 +433,7 @@ pub(super) async fn apply(
             }
             Ok(Mutation::ClearedQueued(ids.len() as u64))
         }
-        Command::Retry { session, execution } => {
+        KernelCommand::Retry { session, execution } => {
             let (view, _) = reads::execution(connection, *session, *execution).await?;
             let mut state = ExecutionState::from_stored(view.generation, view.phase);
             let next = state.retry()?;
@@ -456,8 +456,8 @@ pub(super) async fn apply(
                 reads::execution(connection, *session, *execution).await?.0,
             ))
         }
-        Command::BeginRound { scope, inputs } => begin_round(connection, *scope, inputs).await,
-        Command::BeginCurrentRound {
+        KernelCommand::BeginRound { scope, inputs } => begin_round(connection, *scope, inputs).await,
+        KernelCommand::BeginCurrentRound {
             scope,
             take_external_agent_resume,
         } => {
@@ -523,7 +523,7 @@ pub(super) async fn apply(
                 continuity: Some(scanned.continuity),
             })
         }
-        Command::RecordExternalAgentState {
+        KernelCommand::RecordExternalAgentState {
             scope,
             round,
             state,
@@ -550,18 +550,18 @@ pub(super) async fn apply(
             sync_external_agent_title(connection, scope.session, state).await?;
             Ok(Mutation::Round(*round))
         }
-        Command::BindExternalAgentLink {
+        KernelCommand::BindExternalAgentLink {
             scope,
             round,
             link,
             pending,
         } => bind_external_agent_link(connection, *scope, *round, link, pending).await,
-        Command::RecordExternalAgentPromptDelivery {
+        KernelCommand::RecordExternalAgentPromptDelivery {
             scope,
             round,
             delivery,
         } => record_external_agent_prompt_delivery(connection, *scope, *round, *delivery).await,
-        Command::RefreshIdleExternalAgentState {
+        KernelCommand::RefreshIdleExternalAgentState {
             session,
             round,
             native_id,
@@ -596,7 +596,7 @@ pub(super) async fn apply(
             sync_external_agent_title(connection, *session, state).await?;
             Ok(Mutation::Round(*round))
         }
-        Command::UpdateExternalAgentCursor {
+        KernelCommand::UpdateExternalAgentCursor {
             session,
             round,
             active,
@@ -626,13 +626,13 @@ pub(super) async fn apply(
             super::external_agent::update_cursor(connection, *session, &link, change).await?;
             Ok(Mutation::Round(*round))
         }
-        Command::SetExternalAgentInput {
+        KernelCommand::SetExternalAgentInput {
             session,
             epoch,
             input,
             scope,
         } => set_external_agent_input(connection, *session, *epoch, *input, scope.as_ref()).await,
-        Command::BeginCompactionRound { scope, max_entries } => {
+        KernelCommand::BeginCompactionRound { scope, max_entries } => {
             let execution = check_scope(connection, *scope, true).await?;
             if !(2..=10000).contains(max_entries) {
                 return Err(invalid("compaction prefix must admit 2-10000 entries"));
@@ -653,7 +653,7 @@ pub(super) async fn apply(
                 .bind(round.get()).bind(window.checkpoint).bind(window.rewrite_epoch).execute(connection).await.map_err(sql_error)?;
             Ok(Mutation::Round(round))
         }
-        Command::CommitCompaction {
+        KernelCommand::CommitCompaction {
             scope,
             round,
             summary,
@@ -669,7 +669,7 @@ pub(super) async fn apply(
         )
         .await
         .map(Mutation::Checkpoint),
-        Command::FinishRound {
+        KernelCommand::FinishRound {
             scope,
             round,
             provider_state,
@@ -709,7 +709,7 @@ pub(super) async fn apply(
             }
             Ok(Mutation::Round(*round))
         }
-        Command::BeginTool {
+        KernelCommand::BeginTool {
             scope,
             round,
             tool,
@@ -753,7 +753,7 @@ pub(super) async fn apply(
             append_history(connection, scope.session, entry).await?;
             Ok(Mutation::Tool(ToolId::try_from(id).map_err(storage)?))
         }
-        Command::FinalizeTool { scope, tool, input } => {
+        KernelCommand::FinalizeTool { scope, tool, input } => {
             check_scope(connection, *scope, true).await?;
             let round: Option<i64>=sqlx::query_scalar("SELECT round_id FROM agena_tool_calls WHERE id=? AND execution_id=? AND generation=? AND execution_kind='runtime' AND phase='preparing'")
                 .bind(tool.get()).bind(scope.execution.to_string()).bind(scope.generation.get()).fetch_optional(&mut *connection).await.map_err(sql_error)?;
@@ -781,7 +781,7 @@ pub(super) async fn apply(
                 .map_err(sql_error)?;
             Ok(Mutation::Tool(*tool))
         }
-        Command::RequestInteraction {
+        KernelCommand::RequestInteraction {
             scope,
             tool,
             interaction,
@@ -830,7 +830,7 @@ pub(super) async fn apply(
                 InteractionId::try_from(id).map_err(storage)?,
             ))
         }
-        Command::Reply {
+        KernelCommand::Reply {
             session,
             interaction,
             decision,
@@ -845,7 +845,7 @@ pub(super) async fn apply(
             )
             .await
         }
-        Command::CompleteTool {
+        KernelCommand::CompleteTool {
             scope,
             tool,
             result,
@@ -888,10 +888,10 @@ pub(super) async fn apply(
             bump_tool_entries(connection, tool.get()).await?;
             Ok(Mutation::Tool(*tool))
         }
-        Command::PrepareStop { scope, conditions } => {
+        KernelCommand::PrepareStop { scope, conditions } => {
             super::stop::prepare(connection, *scope, conditions).await
         }
-        Command::Finish {
+        KernelCommand::Finish {
             scope,
             phase,
             external_agent_resume,
@@ -913,18 +913,18 @@ pub(super) async fn apply(
                 .await
                 .map(Mutation::Execution)
         }
-        Command::BeginActivity {
+        KernelCommand::BeginActivity {
             scope,
             tool,
             activity,
         } => super::activity::begin(connection, *scope, *tool, activity).await,
-        Command::EndActivity { scope, outcome } => {
+        KernelCommand::EndActivity { scope, outcome } => {
             super::activity::end(connection, *scope, outcome).await
         }
-        Command::OpenActivityOutput { scope, kind } => {
+        KernelCommand::OpenActivityOutput { scope, kind } => {
             super::activity::open_output(connection, *scope, *kind).await
         }
-        Command::OpenText {
+        KernelCommand::OpenText {
             scope,
             round,
             tool,
@@ -967,18 +967,18 @@ pub(super) async fn apply(
                 content::stored_head(connection, id).await?
             }))
         }
-        Command::OpenEvents {
+        KernelCommand::OpenEvents {
             scope,
             round,
             tool,
             kind,
         } => content::events::open(connection, *scope, *round, *tool, *kind).await,
-        Command::WriteAssistantDocument {
+        KernelCommand::WriteAssistantDocument {
             target,
             update,
             blobs,
         } => content::events::write_assistant_document(connection, target, update, blobs).await,
-        Command::SealContent {
+        KernelCommand::SealContent {
             scope,
             content,
             epoch,
@@ -1006,12 +1006,12 @@ pub(super) async fn apply(
             }
             Ok(Mutation::Content(head))
         }
-        Command::PrepareBlob { .. }
-        | Command::PinBlob { .. }
-        | Command::PinSnapshotBlob { .. }
-        | Command::WriteBlob { .. }
-        | Command::ReadyBlob { .. } => super::blobs::apply(connection, command).await,
-        Command::PruneContent {
+        KernelCommand::PrepareBlob { .. }
+        | KernelCommand::PinBlob { .. }
+        | KernelCommand::PinSnapshotBlob { .. }
+        | KernelCommand::WriteBlob { .. }
+        | KernelCommand::ReadyBlob { .. } => super::blobs::apply(connection, command).await,
+        KernelCommand::PruneContent {
             session,
             content,
             before,
@@ -1946,7 +1946,7 @@ async fn control_queue(
     match change {
         QueueChange::Pause(paused) => {
             // Delegate to the ordinary configuration writer, in this transaction.
-            let command = Command::Configure {
+            let command = KernelCommand::Configure {
                 session,
                 change: SessionConfigurationChange {
                     message_queue_paused: Some(*paused),

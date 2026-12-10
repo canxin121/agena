@@ -135,7 +135,7 @@ macro_rules! event_output {
                 let receipt = inner
                     .command(
                         request,
-                        Command::OpenEvents {
+                        KernelCommand::OpenEvents {
                             scope,
                             round: self.round.id,
                             tool: self.id,

@@ -96,7 +96,7 @@ impl ToolHandle {
         let receipt = inner
             .command(
                 request,
-                Command::BeginActivity {
+                KernelCommand::BeginActivity {
                     scope: self.round.attempt.scope,
                     tool: self.id,
                     activity,
@@ -139,7 +139,7 @@ impl ActivityHandle {
             .inner
             .command(
                 request,
-                Command::EndActivity {
+                KernelCommand::EndActivity {
                     scope: self.scope,
                     outcome,
                 },
@@ -163,7 +163,7 @@ impl ActivityHandle {
             .inner
             .command(
                 request,
-                Command::OpenActivityOutput {
+                KernelCommand::OpenActivityOutput {
                     scope: self.scope,
                     kind,
                 },

@@ -521,7 +521,7 @@ impl LiveContent {
 
     /// Terminal scopes are selected from the bounded live registry. An
     /// inherited source stays owned by its origin; membership grants reads.
-    pub fn terminal(&self, request: RequestId, command: &Command) -> Vec<StagedSource> {
+    pub fn terminal(&self, request: RequestId, command: &KernelCommand) -> Vec<StagedSource> {
         let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
         registry
             .sources
@@ -529,8 +529,8 @@ impl LiveContent {
             .filter_map(|source| {
                 let mut diagnostic = None;
                 let state = match command {
-                    Command::DeleteSession{session, ..} if source.scope.session()==*session => CaptureState::Interrupted,
-                    Command::SealContent {
+                    KernelCommand::DeleteSession{session, ..} if source.scope.session()==*session => CaptureState::Interrupted,
+                    KernelCommand::SealContent {
                         scope,
                         content,
                         epoch,
@@ -542,12 +542,12 @@ impl LiveContent {
                         diagnostic = ending.diagnostic().map(str::to_owned);
                         ending.state()
                     }
-                    Command::CompleteTool { scope, tool, .. }
+                    KernelCommand::CompleteTool { scope, tool, .. }
                         if source.scope == OutputScope::Attempt(*scope) && source.tool == Some(*tool) =>
                     {
                         CaptureState::Complete
                     }
-                    Command::FinishRound {
+                    KernelCommand::FinishRound {
                         scope,
                         round,
                         succeeded,
@@ -562,28 +562,28 @@ impl LiveContent {
                             CaptureState::Interrupted
                         }
                     }
-                    Command::CommitCompaction { scope, round, .. }
+                    KernelCommand::CommitCompaction { scope, round, .. }
                         if source.scope == OutputScope::Attempt(*scope)
                             && source.round == Some(*round)
                             && source.tool.is_none() =>
                     {
                         CaptureState::Complete
                     }
-                    Command::Cancel { session, execution, expected_generation, .. }
+                    KernelCommand::Cancel { session, execution, expected_generation, .. }
                         if matches!(source.scope, OutputScope::Attempt(scope)
                             if scope.session == *session && scope.execution == *execution
                             && expected_generation.is_none_or(|expected| expected == scope.generation)) =>
                     {
                         CaptureState::Interrupted
                     }
-                    Command::Finish { scope, phase, .. } if source.scope == OutputScope::Attempt(*scope) => {
+                    KernelCommand::Finish { scope, phase, .. } if source.scope == OutputScope::Attempt(*scope) => {
                         if *phase == ExecutionPhase::Succeeded {
                             CaptureState::Complete
                         } else {
                             CaptureState::Interrupted
                         }
                     }
-                    Command::EndActivity { scope, outcome }
+                    KernelCommand::EndActivity { scope, outcome }
                         if source.scope == OutputScope::Activity(*scope) =>
                     {
                         let ending = outcome.capture_end();
@@ -896,25 +896,25 @@ impl TerminalTarget {
 /// open and its owner's completion/cancellation are batched together.
 pub(super) async fn seal_stored(
     connection: &mut SqliteConnection,
-    command: &Command,
+    command: &KernelCommand,
 ) -> Result<()> {
     let (target, ending) = match command {
-        Command::DeleteSession { session, .. } => (
+        KernelCommand::DeleteSession { session, .. } => (
             TerminalTarget::Session(*session),
             CaptureEnd::Interrupted {
                 diagnostic: "origin session deleted".into(),
             },
         ),
-        Command::SealContent {
+        KernelCommand::SealContent {
             content,
             epoch,
             ending,
             ..
         } => (TerminalTarget::Content(*content, *epoch), ending.clone()),
-        Command::CompleteTool { scope, tool, .. } => {
+        KernelCommand::CompleteTool { scope, tool, .. } => {
             (TerminalTarget::Tool(*scope, *tool), CaptureEnd::Complete)
         }
-        Command::FinishRound {
+        KernelCommand::FinishRound {
             scope,
             round,
             succeeded,
@@ -929,10 +929,10 @@ pub(super) async fn seal_stored(
                 }
             },
         ),
-        Command::CommitCompaction { scope, round, .. } => {
+        KernelCommand::CommitCompaction { scope, round, .. } => {
             (TerminalTarget::Round(*scope, *round), CaptureEnd::Complete)
         }
-        Command::Cancel {
+        KernelCommand::Cancel {
             session,
             execution,
             expected_generation,
@@ -943,7 +943,7 @@ pub(super) async fn seal_stored(
                 diagnostic: "execution cancelled".into(),
             },
         ),
-        Command::Finish { scope, phase, .. } => (
+        KernelCommand::Finish { scope, phase, .. } => (
             TerminalTarget::Attempt(scope.session, scope.execution, Some(scope.generation)),
             if *phase == ExecutionPhase::Succeeded {
                 CaptureEnd::Complete
@@ -953,7 +953,7 @@ pub(super) async fn seal_stored(
                 }
             },
         ),
-        Command::EndActivity { scope, outcome } => {
+        KernelCommand::EndActivity { scope, outcome } => {
             (TerminalTarget::Activity(*scope), outcome.capture_end())
         }
         _ => return Ok(()),

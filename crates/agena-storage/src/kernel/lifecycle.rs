@@ -846,7 +846,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         session_receipt(
             self.0
-                .command(request, Command::EnsureLocalBotSession { bot, title })
+                .command(request, KernelCommand::EnsureLocalBotSession { bot, title })
                 .await?,
         )
     }
@@ -861,7 +861,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::CreateGlobal {
+                    KernelCommand::CreateGlobal {
                         title,
                         configuration,
                     },
@@ -878,7 +878,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<DetachGlobalResult>> {
         let receipt = self
             .0
-            .command(request, Command::DetachGlobal { session, guard })
+            .command(request, KernelCommand::DetachGlobal { session, guard })
             .await?;
         match receipt.value {
             Mutation::DetachedGlobal(value) => Ok(CommitReceipt {
@@ -900,7 +900,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::PresentInteraction {
+                KernelCommand::PresentInteraction {
                     session,
                     interaction,
                 },
@@ -925,7 +925,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::CreateConfigured {
+                    KernelCommand::CreateConfigured {
                         workspace_id,
                         title,
                         configuration,
@@ -952,7 +952,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::ImportExternalAgent {
+                    KernelCommand::ImportExternalAgent {
                         workspace_id,
                         agent,
                         title,
@@ -973,7 +973,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         session_receipt(
             self.0
-                .command(request, Command::DetachExternalAgent { session, expected })
+                .command(request, KernelCommand::DetachExternalAgent { session, expected })
                 .await?,
         )
     }
@@ -985,7 +985,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionConfiguration>> {
         let r = self
             .0
-            .command(request, Command::Configure { session, change })
+            .command(request, KernelCommand::Configure { session, change })
             .await?;
         match r.value {
             Mutation::Configuration(value) => Ok(CommitReceipt {
@@ -1008,7 +1008,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::RegisterWorkingDirectory {
+                KernelCommand::RegisterWorkingDirectory {
                     session,
                     metadata_version,
                     workspace_root,
@@ -1036,7 +1036,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::RemoveWorkingDirectory {
+                KernelCommand::RemoveWorkingDirectory {
                     session,
                     metadata_version,
                     directory,
@@ -1064,7 +1064,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::RecoverChannelAuthority {
+                KernelCommand::RecoverChannelAuthority {
                     session,
                     recovery: Box::new(recovery),
                 },
@@ -1091,7 +1091,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::FinishAgent {
+                KernelCommand::FinishAgent {
                     session,
                     agent,
                     business_key,
@@ -1117,7 +1117,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Fork {
+                    KernelCommand::Fork {
                         session,
                         through,
                         rewind: false,
@@ -1141,7 +1141,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Fork {
+                    KernelCommand::Fork {
                         session,
                         through,
                         rewind: false,
@@ -1164,7 +1164,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Fork {
+                    KernelCommand::Fork {
                         session,
                         through,
                         rewind: false,
@@ -1186,7 +1186,7 @@ impl SessionCommands {
         self.0
             .command(
                 request,
-                Command::Truncate {
+                KernelCommand::Truncate {
                     session,
                     message: rewind.before.message_id,
                     external_agent: Some(Box::new(rewind)),
@@ -1206,7 +1206,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::DeleteSession {
+                    KernelCommand::DeleteSession {
                         session,
                         guard: Some(guard),
                     },
@@ -1227,7 +1227,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::Fork {
+                    KernelCommand::Fork {
                         session,
                         through,
                         rewind: false,
@@ -1251,7 +1251,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::Fork {
+                KernelCommand::Fork {
                     session,
                     through: message,
                     rewind: true,
@@ -1281,7 +1281,7 @@ impl SessionCommands {
             .0
             .command(
                 request,
-                Command::Truncate {
+                KernelCommand::Truncate {
                     session,
                     message,
                     external_agent: None,
@@ -1310,7 +1310,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         session_receipt(
             self.0
-                .command(request, Command::Clear { session, mode })
+                .command(request, KernelCommand::Clear { session, mode })
                 .await?,
         )
     }
@@ -1322,7 +1322,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         session_receipt(
             self.0
-                .command(request, Command::Withdraw { session, message })
+                .command(request, KernelCommand::Withdraw { session, message })
                 .await?,
         )
     }
@@ -1335,7 +1335,7 @@ impl SessionCommands {
             self.0
                 .command(
                     request,
-                    Command::DeleteSession {
+                    KernelCommand::DeleteSession {
                         session,
                         guard: None,
                     },
@@ -1353,7 +1353,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.0
-                .command(request, Command::Continue { session, message })
+                .command(request, KernelCommand::Continue { session, message })
                 .await?,
         )
     }
@@ -1368,7 +1368,7 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.0
-                .command(request, Command::StartControlExecution { session, purpose })
+                .command(request, KernelCommand::StartControlExecution { session, purpose })
                 .await?,
         )
     }
@@ -1602,7 +1602,7 @@ impl ExecutorCommands {
             self.0
                 .command(
                     request,
-                    Command::DeliverAndResume {
+                    KernelCommand::DeliverAndResume {
                         session,
                         business_key,
                         payload,
@@ -1628,7 +1628,7 @@ impl ExecutorCommands {
             .0
             .command(
                 request,
-                Command::DeliverToExecution {
+                KernelCommand::DeliverToExecution {
                     session,
                     execution,
                     business_key,
@@ -1659,7 +1659,7 @@ impl ExecutorCommands {
             self.0
                 .command(
                     request,
-                    Command::ResumeDelivery {
+                    KernelCommand::ResumeDelivery {
                         session,
                         delivery,
                         message: Some(message),
@@ -1683,7 +1683,7 @@ impl ExecutorCommands {
             .0
             .command(
                 request,
-                Command::Deliver {
+                KernelCommand::Deliver {
                     session,
                     business_key,
                     payload,
@@ -1710,7 +1710,7 @@ impl ExecutorCommands {
             .0
             .command(
                 request,
-                Command::ConsumeDelivery {
+                KernelCommand::ConsumeDelivery {
                     session,
                     delivery,
                     message,
@@ -1740,7 +1740,7 @@ impl AttemptHandle {
             .inner
             .command(
                 request,
-                Command::RecordCompaction {
+                KernelCommand::RecordCompaction {
                     scope: self.scope,
                     policy_key,
                     outcome,
@@ -1761,7 +1761,7 @@ impl AttemptHandle {
             .inner
             .command(
                 request,
-                Command::Notice {
+                KernelCommand::Notice {
                     scope: self.scope,
                     text,
                 },

@@ -5,10 +5,12 @@
 //! catalog projection; only `tools_call` produces an execution request.
 
 mod catalog;
+mod compact_schema;
 mod dispatch;
 mod registry;
 
 pub use catalog::{CatalogPlugin, CatalogTool, ToolApiCatalog};
+pub use compact_schema::render_compact_idl;
 pub use dispatch::{
     ExecutionRequest, ToolApiAction, ToolApiError, ToolApiResponse, normalize_tool_call_input,
 };

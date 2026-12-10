@@ -2321,268 +2321,9 @@ pub fn format_tool_help_text(tools: &[BridgeToolDetail]) -> String {
     out
 }
 
-const MAX_SCHEMA_DEPTH: usize = 4;
-const MAX_DOC_COMMENT_CHARS: usize = 100;
-
-/// Render a JSON Schema into a compact TypeScript-like type expression.
+/// Render a JSON Schema into Agena's unified compact IDL representation.
 pub fn render_compact_schema(schema: &Value) -> String {
-    let mut visiting = HashSet::new();
-    render_schema_node(schema, schema, 0, &mut visiting)
-}
-
-fn render_schema_node(
-    node: &Value,
-    root: &Value,
-    indent: usize,
-    visiting: &mut HashSet<String>,
-) -> String {
-    if let Some(boolean) = node.as_bool() {
-        return if boolean { "unknown" } else { "never" }.to_owned();
-    }
-    let Some(obj) = node.as_object() else {
-        return "unknown".to_owned();
-    };
-
-    if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
-        if let Some(pointer) = reference.strip_prefix('#') {
-            let short_name = pointer.rsplit('/').next().unwrap_or("unknown");
-            if !visiting.insert(reference.to_owned()) {
-                return short_name.to_owned();
-            }
-            let rendered = root
-                .pointer(pointer)
-                .map(|target| render_schema_node(target, root, indent, visiting))
-                .unwrap_or_else(|| short_name.to_owned());
-            visiting.remove(reference);
-            return rendered;
-        }
-        return "unknown".to_owned();
-    }
-
-    if let Some(const_val) = obj.get("const") {
-        return serde_json::to_string(const_val).unwrap_or_else(|_| "unknown".to_owned());
-    }
-
-    if let Some(variants) = obj.get("enum").and_then(Value::as_array)
-        && !variants.is_empty()
-    {
-        return variants
-            .iter()
-            .filter_map(|v| serde_json::to_string(v).ok())
-            .collect::<Vec<_>>()
-            .join(" | ");
-    }
-
-    if let Some(variants) = obj
-        .get("oneOf")
-        .or_else(|| obj.get("anyOf"))
-        .and_then(Value::as_array)
-        && !variants.is_empty()
-    {
-        let mut parts = Vec::with_capacity(variants.len());
-        for variant in variants {
-            let rendered = render_schema_node(variant, root, indent, visiting);
-            if !parts.contains(&rendered) {
-                parts.push(rendered);
-            }
-        }
-        return parts.join(" | ");
-    }
-
-    if let Some(members) = obj.get("allOf").and_then(Value::as_array)
-        && !members.is_empty()
-    {
-        let mut parts = Vec::with_capacity(members.len());
-        for member in members {
-            let rendered = render_schema_node(member, root, indent, visiting);
-            if !parts.contains(&rendered) {
-                parts.push(rendered);
-            }
-        }
-        return parts.join(" & ");
-    }
-
-    if let Some(ty) = obj.get("type") {
-        match ty {
-            Value::String(name) => {
-                return render_typed_node(name, obj, root, indent, visiting);
-            }
-            Value::Array(types) => {
-                let mut nullable = false;
-                let mut parts = Vec::new();
-                for item in types {
-                    let Some(name) = item.as_str() else {
-                        continue;
-                    };
-                    if name == "null" {
-                        nullable = true;
-                        continue;
-                    }
-                    let rendered = render_typed_node(name, obj, root, indent, visiting);
-                    if !parts.contains(&rendered) {
-                        parts.push(rendered);
-                    }
-                }
-                if nullable {
-                    parts.push("null".to_owned());
-                }
-                if !parts.is_empty() {
-                    return parts.join(" | ");
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if obj.contains_key("properties") || obj.contains_key("additionalProperties") {
-        return render_object_node(obj, root, indent, visiting);
-    }
-    if obj.contains_key("items") {
-        return render_array_node(obj, root, indent, visiting);
-    }
-
-    "unknown".to_owned()
-}
-
-fn render_typed_node(
-    type_name: &str,
-    obj: &serde_json::Map<String, Value>,
-    root: &Value,
-    indent: usize,
-    visiting: &mut HashSet<String>,
-) -> String {
-    match type_name {
-        "object" => render_object_node(obj, root, indent, visiting),
-        "array" => render_array_node(obj, root, indent, visiting),
-        "string" | "integer" | "number" | "boolean" | "null" => type_name.to_owned(),
-        other => other.to_owned(),
-    }
-}
-
-fn render_array_node(
-    obj: &serde_json::Map<String, Value>,
-    root: &Value,
-    indent: usize,
-    visiting: &mut HashSet<String>,
-) -> String {
-    let Some(items) = obj.get("items") else {
-        return "unknown[]".to_owned();
-    };
-    let elem = render_schema_node(items, root, indent, visiting);
-    if (elem.contains(" | ") || elem.contains(" & "))
-        && !elem.starts_with('{')
-        && !elem.starts_with('(')
-    {
-        format!("({elem})[]")
-    } else {
-        format!("{elem}[]")
-    }
-}
-
-fn render_object_node(
-    obj: &serde_json::Map<String, Value>,
-    root: &Value,
-    indent: usize,
-    visiting: &mut HashSet<String>,
-) -> String {
-    let props = obj.get("properties").and_then(Value::as_object);
-    let has_props = props.is_some_and(|map| !map.is_empty());
-
-    if !has_props {
-        return match obj.get("additionalProperties") {
-            Some(Value::Bool(true)) => "Record<string, unknown>".to_owned(),
-            Some(schema @ Value::Object(_)) => {
-                let value_ty = render_schema_node(schema, root, indent, visiting);
-                format!("Record<string, {value_ty}>")
-            }
-            _ => "{}".to_owned(),
-        };
-    }
-
-    if indent >= MAX_SCHEMA_DEPTH {
-        return "{ ... }".to_owned();
-    }
-
-    let props = props.expect("checked non-empty");
-    let required: HashSet<&str> = obj
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-
-    // Put required properties first so callers immediately see mandatory fields.
-    let mut keys: Vec<&String> = props.keys().collect();
-    keys.sort_by(|left, right| {
-        let left_req = required.contains(left.as_str());
-        let right_req = required.contains(right.as_str());
-        right_req.cmp(&left_req).then_with(|| left.cmp(right))
-    });
-
-    let pad = "  ".repeat(indent + 1);
-    let close_pad = "  ".repeat(indent);
-    let mut lines = Vec::with_capacity(keys.len() + 1);
-    for key in keys {
-        let field_schema = &props[key];
-        let opt = if required.contains(key.as_str()) {
-            ""
-        } else {
-            "?"
-        };
-        let ty = render_schema_node(field_schema, root, indent + 1, visiting);
-        let key_repr = format_ts_property_key(key);
-        let doc = if indent <= 1 {
-            short_doc_comment(field_schema)
-        } else {
-            None
-        };
-        match doc {
-            Some(comment) if !ty.contains('\n') => {
-                lines.push(format!("{pad}{key_repr}{opt}: {ty}; // {comment}"));
-            }
-            Some(comment) => {
-                lines.push(format!("{pad}// {comment}"));
-                lines.push(format!("{pad}{key_repr}{opt}: {ty};"));
-            }
-            None => {
-                lines.push(format!("{pad}{key_repr}{opt}: {ty};"));
-            }
-        }
-    }
-
-    if let Some(extra @ Value::Object(_)) = obj.get("additionalProperties") {
-        let value_ty = render_schema_node(extra, root, indent + 1, visiting);
-        lines.push(format!("{pad}[key: string]: {value_ty};"));
-    }
-
-    format!("{{\n{}\n{close_pad}}}", lines.join("\n"))
-}
-
-fn format_ts_property_key(key: &str) -> String {
-    let mut chars = key.chars();
-    let valid_ident = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-    if valid_ident {
-        key.to_owned()
-    } else {
-        serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""))
-    }
-}
-
-fn short_doc_comment(schema: &Value) -> Option<String> {
-    let raw = schema.get("description").and_then(Value::as_str)?;
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
-    let mut chars = collapsed.chars();
-    let truncated: String = chars.by_ref().take(MAX_DOC_COMMENT_CHARS).collect();
-    if chars.next().is_some() {
-        Some(format!("{truncated}…"))
-    } else {
-        Some(truncated)
-    }
+    agena_tool_api::render_compact_idl(schema)
 }
 
 /// Formats and prints a bridged tool call's output in the requested `CallOutputFormat`.
@@ -2764,20 +2505,20 @@ mod tests {
         });
         let rendered = render_compact_schema(&schema);
         // Required field comes first.
-        let path_pos = rendered.find("path: string; // Target file path.").unwrap();
+        let path_pos = rendered.find("path: str # Target file path.").unwrap();
         let mode_pos = rendered
-            .find("mode?: \"text\" | \"bytes\"; // Read mode.")
+            .find("mode?: text|bytes # Read mode.")
             .unwrap();
         assert!(
             path_pos < mode_pos,
             "expected required fields first:\n{rendered}"
         );
-        assert!(rendered.contains("limit?: integer | null;"), "{rendered}");
+        assert!(rendered.contains("limit?: int"), "{rendered}");
         assert!(
-            rendered.contains("headers?: Record<string, string>;"),
+            rendered.contains("headers?: map<str, str>"),
             "{rendered}"
         );
-        assert!(rendered.contains("next?: Node;"), "{rendered}");
+        assert!(rendered.contains("next?: Node"), "{rendered}");
 
         let text = format_tool_help_text(&[BridgeToolDetail {
             name: "fs.read".to_owned(),
@@ -2797,8 +2538,8 @@ mod tests {
         }]);
         assert!(text.contains("fs.read (agena.fs.read) [agena.fs]"));
         assert!(text.contains("Usage: agena tool fs.read --path <string>"));
-        assert!(text.contains("\nInput: {\n"));
-        assert!(text.contains("\nOutput: {\n"));
+        assert!(text.contains("\nInput: "));
+        assert!(text.contains("\nOutput: "));
         // Duplicate summary == help should only appear once.
         assert_eq!(text.matches("Read a file.").count(), 1);
     }

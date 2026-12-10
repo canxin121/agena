@@ -1568,6 +1568,7 @@ dependencies = [
  "agena-storage-layout",
  "agena-storage-sqlite",
  "agena-tool",
+ "agena-tool-api",
  "base64 0.22.1",
  "blake3",
  "cap-fs-ext",

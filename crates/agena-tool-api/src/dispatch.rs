@@ -1,9 +1,9 @@
 use agena_domain::{StructuredObject, ToolApiCall, ToolApiFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::{CatalogTool, ToolApiCatalog};
+use crate::{CatalogTool, ToolApiCatalog, render_compact_idl};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolApiResponse {
@@ -319,13 +319,19 @@ impl ToolApiCatalog {
                 }
                 helped.sort();
                 helped.dedup();
+                let mut output_text = outputs.join("\n\n---\n\n");
+                if !helped.is_empty() {
+                    output_text.push_str(
+                        "\n\nCall via tools_call(tool, input: object | JSON string); contracts are reusable.",
+                    );
+                }
                 Ok(ToolApiAction::Respond(ToolApiResponse {
                     title: format!("Inspect {} tools", outputs.len()),
                     summary: format!(
                         "{} tool contracts returned · {failures} unavailable",
                         resolved.len()
                     ),
-                    output_text: outputs.join("\n\n---\n\n"),
+                    output_text,
                     helped_tools: helped,
                 }))
             }
@@ -333,28 +339,29 @@ impl ToolApiCatalog {
     }
 
     fn render_help(&self, tool: &CatalogTool) -> String {
-        let mut text = format!(
-            "Tool: {}\n{}\nTags: {}",
-            tool.name,
-            tool.summary,
-            tool.tags.join(", ")
-        );
+        let mut text = if tool.tags.is_empty() {
+            format!("Tool: {}", tool.name)
+        } else {
+            format!("Tool: {} [{}]", tool.name, tool.tags.join(", "))
+        };
+        let summary = tool.summary.trim();
+        if !summary.is_empty() {
+            text.push('\n');
+            text.push_str(summary);
+        }
         if tool.plugin_id == "agena.shell" {
             let shell_tools = [
-                ("exec", "wait for command completion"),
-                ("spawn", "background command and completion notification"),
-                ("watch", "service readiness and background process watch"),
-                ("open", "interactive shell/terminal/PTY"),
-                ("read", "job/terminal output without input"),
-                (
-                    "wait",
-                    "wait for job/terminal exit or periodic progress snapshot",
-                ),
-                ("write", "terminal input"),
-                ("stop", "process-tree cleanup"),
-                ("signal", "terminal interruption/control"),
-                ("list", "owned jobs/terminals"),
-                ("resize", "terminal dimensions"),
+                ("exec", "wait"),
+                ("spawn", "background"),
+                ("watch", "monitor"),
+                ("open", "interactive PTY"),
+                ("read", "read output"),
+                ("wait", "wait/progress"),
+                ("write", "stdin"),
+                ("stop", "kill tree"),
+                ("signal", "signal"),
+                ("list", "list jobs"),
+                ("resize", "resize PTY"),
             ]
             .into_iter()
             .filter_map(|(action, purpose)| {
@@ -366,22 +373,40 @@ impl ToolApiCatalog {
             })
             .collect::<Vec<_>>();
             if !shell_tools.is_empty() {
-                text.push_str(&format!("\nAvailable Shell tools: {}. Read detailed contracts with tools_help (batch supported).", shell_tools.join("; ")));
+                text.push_str(&format!(
+                    "\nAvailable Shell tools: {}.",
+                    shell_tools.join(", ")
+                ));
             }
         }
-        if let Some(usage) = &tool.input_usage {
-            text.push_str(&format!("\nUsage:\n{usage}"));
+
+        let input_contract = if has_meaningful_schema(&tool.input_schema) {
+            Some(render_compact_idl(&tool.input_schema))
+        } else {
+            tool.input_usage
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(input_idl) = input_contract {
+            text.push_str("\nInput:\n");
+            text.push_str(&indent_block(&input_idl, "  "));
         }
-        if !tool.input_examples.is_empty() {
-            text.push_str("\nExamples:");
-            for example in &tool.input_examples {
-                text.push_str(&format!("\n- {example}"));
+
+        if !tool.output_schema.is_null() && has_meaningful_schema(&tool.output_schema) {
+            let output_idl = render_compact_idl(&tool.output_schema);
+            if output_idl != "{}" {
+                text.push_str("\nOutput:\n");
+                text.push_str(&indent_block(&output_idl, "  "));
             }
         }
-        text.push_str(&format!(
-            "\nHelp:\n{}\nInput schema:\n{}\nOutput schema:\n{}\nTo run this execution tool, call tools_call with tool={} and input set to one complete JSON object or a JSON string encoding that object. The decoded object must match the input schema. Supply all required fields with the user's exact task values; never run an empty or default-input probe. This contract is reusable.",
-            tool.help, tool.input_schema, tool.output_schema, json!(tool.name),
-        ));
+
+        let help = tool.help.trim();
+        if !help.is_empty() && help != summary {
+            text.push_str("\nNotes:\n");
+            text.push_str(help);
+        }
         text
     }
 }
@@ -393,4 +418,25 @@ fn compact(text: &str) -> String {
     } else {
         text
     }
+}
+
+fn has_meaningful_schema(schema: &Value) -> bool {
+    match schema {
+        Value::Null => false,
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    }
+}
+
+fn indent_block(text: &str, prefix: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

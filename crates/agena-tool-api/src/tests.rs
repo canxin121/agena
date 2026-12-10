@@ -264,16 +264,14 @@ fn help_returns_live_contracts_and_batch_failures_without_executing() {
     let ToolApiAction::Respond(response) = action else {
         panic!();
     };
-    assert!(response.output_text.contains("file_path"));
-    assert!(response.output_text.contains("line numbers start at 1"));
-    assert!(response.output_text.contains("file_path: required string"));
-    assert!(response.output_text.contains(r#"{"file_path":"a.txt"}"#));
-    assert!(response.output_text.contains("missing.tool"));
-    assert!(
-        response
-            .output_text
-            .contains("JSON string encoding that object")
-    );
+    assert!(response.output_text.contains("Tool: fs.read [read_only]"), "{}", response.output_text);
+    assert!(response.output_text.contains("file_path: str"), "{}", response.output_text);
+    assert!(response.output_text.contains("line numbers start at 1"), "{}", response.output_text);
+    assert!(response.output_text.contains("missing.tool"), "{}", response.output_text);
+    assert!(response.output_text.contains("tools_call(tool, input: object | JSON string)"), "{}", response.output_text);
+    // Compact IDL must not emit redundant raw JSON schema or null output sections.
+    assert!(!response.output_text.contains("Input schema:"), "{}", response.output_text);
+    assert!(!response.output_text.contains("Output schema:"), "{}", response.output_text);
     assert!(response.summary.contains("1 unavailable"));
     // The session records the taught contracts from this list alone, so an
     // unavailable name must never appear as if it had been explained.
@@ -283,6 +281,30 @@ fn help_returns_live_contracts_and_batch_failures_without_executing() {
             .dispatch(&call(ToolApiFunction::Help, json!({"tool":"tools_list"})))
             .is_err()
     );
+}
+
+#[test]
+fn batch_help_emits_call_footer_once_and_omits_null_output() {
+    let ToolApiAction::Respond(response) = catalog()
+        .dispatch(&call(
+            ToolApiFunction::Help,
+            json!({"tool":["fs.read","shell.exec"]}),
+        ))
+        .unwrap()
+    else {
+        panic!("expected help response");
+    };
+    assert_eq!(
+        response
+            .output_text
+            .matches("Call via tools_call(tool, input: object | JSON string)")
+            .count(),
+        1,
+        "{}",
+        response.output_text
+    );
+    assert!(!response.output_text.contains("Output:
+"), "{}", response.output_text);
 }
 
 #[test]

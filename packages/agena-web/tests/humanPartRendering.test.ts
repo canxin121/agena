@@ -391,30 +391,53 @@ describe('human part rendering', () => {
     expect(renderedCode(control.root)).toEqual([])
   })
 
-  test('standalone retry parts present the reason and attempt count once alongside distinct recovery facts', () => {
+  test('standalone retry parts present the reason and attempt count once alongside localized guidance and collapsible technical details', async () => {
     const reason = 'The provider rejected the request.'
+    const localizedReason = t('chat.failure.messages.providerInvalidRequest')
     const part = projectLocalPart(
       {
         id: '51',
         agenaKind: 'error',
         partState: 'failed',
         agenaContent: {
-          problem: { user: { fallback: reason }, retry: 'correct_input', recovery: 'choose_alternative' },
+          problem: {
+            code: 'provider.invalid_request',
+            category: 'invalid_input',
+            user: { fallback: reason },
+            retry: 'correct_input',
+            recovery: 'choose_alternative',
+          },
           retry: { outcome: 'failed', attempt: 1, max_retries: 3 },
         },
       },
       'assistant',
     )
     const progress = t('chat.errorPart.retryCount', { attempt: formatNumber(1), max: formatNumber(3) })
-    for (const expanded of [false, true]) {
-      const { root } = mount('AgenaTranscriptPart', { part, expanded, collapseSignal: 0 })
-      const text = textContent(root)
-      expect(text.split(reason)).toHaveLength(2)
-      expect(text.split(progress)).toHaveLength(2)
-      expect(nodes(root, (node) => node.tag === 'dd').map(textContent)).toEqual(
-        expanded ? ['choose_alternative', 'correct_input'] : [],
-      )
-    }
+    const collapsed = mount('AgenaTranscriptPart', { part, expanded: false, collapseSignal: 0 })
+    const collapsedText = textContent(collapsed.root)
+    expect(collapsedText.split(localizedReason)).toHaveLength(2)
+    expect(collapsedText.split(progress)).toHaveLength(2)
+    expect(nodes(collapsed.root, (node) => node.tag === 'dd')).toEqual([])
+
+    const expanded = mount('AgenaTranscriptPart', { part, expanded: true, collapseSignal: 0 })
+    const expandedText = textContent(expanded.root)
+    expect(expandedText.split(localizedReason)).toHaveLength(2)
+    expect(expandedText.split(progress)).toHaveLength(2)
+    expect(expandedText).toContain(t('chat.failure.recovery.choose_alternative'))
+    expect(expandedText).toContain(t('chat.failure.retry.correct_input'))
+    // Technical details stay collapsed by default and never dump raw snake_case enum tokens.
+    expect(nodes(expanded.root, (node) => node.tag === 'dd')).toEqual([])
+    expect(expandedText).not.toContain('choose_alternative')
+    expect(expandedText).not.toContain('correct_input')
+
+    await click(button(expanded.root, t('chat.failure.detailsLabel')))
+    const ddValues = nodes(expanded.root, (node) => node.tag === 'dd').map(textContent)
+    expect(ddValues).toEqual([
+      t('chat.failure.category.invalid_input'),
+      t('chat.failure.recovery.choose_alternative'),
+      t('chat.failure.retry.correct_input'),
+      'provider.invalid_request',
+    ])
   })
 
   test('charts automatically display their data when labels cannot fit', async () => {

@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n'
 import { formatNumber, formatTimeHMS } from '@/i18n/intl'
+import { localizeFailureMessage } from '@/lib/failurePresentation'
 import type { TranscriptDisplayPart } from '@/components/chat/messageList.types'
 import { errorPresentation, jsonRecord, partStatusPresentation } from './transcriptPartPresentation'
 
@@ -26,7 +27,8 @@ export function retryDuration(seconds: number): string {
 export function errorPartHeadline(part: TranscriptDisplayPart, nowMs: number) {
   const t = i18n.global.t
   const retry = jsonRecord(jsonRecord(part.source.agenaContent).retry)
-  const message = errorPresentation(part).message
+  const error = errorPresentation(part)
+  const message = Object.keys(error.details).length ? localizeFailureMessage(error.details, error.message) : error.message
   const outcome = retry.outcome
   const attempt = Math.floor(positiveNumber(retry.attempt) ?? 0)
   const max = Math.floor(positiveNumber(retry.max_retries) ?? 0)

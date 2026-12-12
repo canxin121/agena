@@ -2,6 +2,7 @@ import type { JsonValue as JsonLike } from '@/types/json'
 
 import { emitAuthRequired } from './authEvents.ts'
 import { isBackendUrl, readActiveBackendBaseUrl, resolveBackendUrl } from './backend'
+import { localizeFailureMessage } from './failurePresentation'
 import { buildActiveServerAuthHeaders, readServerAuthTokenVersion } from './serverAuthToken'
 
 export class ApiError extends Error {
@@ -39,6 +40,11 @@ function apiErrorDetails(bodyJson: JsonLike, fallbackMessage: string): { message
   const errorRecord = asRecord(errorValue)
   const problem = asRecord(body.problem)
   const user = asRecord(problem?.user)
+  const problemFallback = nonEmptyString(user?.fallback)
+  const localizedProblemMessage =
+    problem && problemFallback
+      ? localizeFailureMessage(problem as Record<string, JsonLike>, problemFallback)
+      : problemFallback
 
   // Workbench endpoints return { error, code, hint }; resource endpoints use
   // { problem: { code, user: { fallback } } }.
@@ -46,7 +52,7 @@ function apiErrorDetails(bodyJson: JsonLike, fallbackMessage: string): { message
     nonEmptyString(errorValue) ||
     nonEmptyString(body.message) ||
     nonEmptyString(errorRecord?.message) ||
-    nonEmptyString(user?.fallback) ||
+    localizedProblemMessage ||
     fallbackMessage
   const code = nonEmptyString(body.code) || nonEmptyString(problem?.code)
   const hint = nonEmptyString(body.hint) || nonEmptyString(problem?.hint)

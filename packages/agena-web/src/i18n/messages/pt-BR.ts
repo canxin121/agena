@@ -2176,6 +2176,118 @@ export default {
       minutes: '{minutes} min {seconds} s',
       hours: '{hours} h {minutes} min',
     },
+    failure: {
+      detailsLabel: 'Detalhes técnicos',
+      copyDetails: 'Copiar detalhes',
+      copiedDetails: 'Copiado',
+      suggestedAction: 'Ação recomendada',
+      retryGuidance: 'Política de repetição',
+      referenceLabel: 'ID de referência',
+      labels: {
+        code: 'Código do erro',
+        category: 'Categoria',
+        responsibility: 'Origem',
+        impact: 'Impacto',
+        recovery: 'Ação recomendada',
+        retry: 'Repetição',
+        correlation: 'ID de referência',
+      },
+      category: {
+        invalid_input: 'Entrada inválida',
+        permission_required: 'Permissão necessária',
+        permission_denied: 'Permissão negada',
+        authentication_required: 'Autenticação necessária',
+        not_found: 'Não encontrado',
+        conflict: 'Conflito de estado',
+        rate_limited: 'Limite de taxa atingido',
+        quota_exceeded: 'Cota excedida',
+        timeout: 'Tempo esgotado',
+        dependency_unavailable: 'Serviço indisponível',
+        protocol_failure: 'Erro de protocolo',
+        data_corruption: 'Erro de dados',
+        internal: 'Erro interno',
+      },
+      responsibility: {
+        caller: 'Solicitação ou configurações',
+        policy: 'Política de permissão',
+        dependency: 'Provedor ou serviço externo',
+        system: 'Runtime do Agena',
+      },
+      impact: {
+        request_rejected: 'Solicitação rejeitada',
+        operation_failed: 'Operação falhou',
+        partial_success: 'Concluído parcialmente',
+        state_reconciled: 'Estado reconciliado',
+        runtime_degraded: 'Runtime degradado',
+        background_task_failed: 'Tarefa em segundo plano falhou',
+        system_degraded: 'Sistema degradado',
+      },
+      recovery: {
+        none: 'Sem recuperação automática',
+        retry: 'Tentar novamente a solicitação',
+        refresh: 'Atualizar e tentar novamente',
+        reauthenticate: 'Entrar novamente ou atualizar credenciais',
+        open_settings: 'Revisar configurações do provedor',
+        ask_user: 'Confirmar como prosseguir',
+        choose_alternative: 'Escolher outro modelo ou provedor',
+        reconcile_state: 'Recarregar estado da sessão',
+        inspect_logs: 'Inspecionar logs de diagnóstico',
+        restart_runtime: 'Reiniciar o serviço do Agena',
+      },
+      retry: {
+        never: 'Não repetir como está',
+        immediate: 'Pode repetir imediatamente',
+        backoff: 'Tentar novamente após breve pausa',
+        after_refresh: 'Atualizar antes de tentar novamente',
+        after_user_action: 'Tentar novamente após corrigir o problema',
+        correct_input: 'Ajustar entrada ou configuração e tentar novamente',
+        use_alternative: 'Usar outro modelo ou provedor',
+        unknown: 'Desconhecido',
+      },
+      messages: {
+        providerModelNotAvailable:
+          'O modelo selecionado não está disponível neste provedor. Atualize os modelos ou escolha outro.',
+        providerMediaRejected: 'O provedor rejeitou um anexo de mídia incompatível ou inválido.',
+        providerContentFiltered: 'O provedor bloqueou esta solicitação pela política de conteúdo ou segurança.',
+        providerToolsUnsupported: 'O modelo ou provedor selecionado não oferece suporte a ferramentas.',
+        providerUnsupportedOperation: 'Este endpoint do provedor não oferece suporte à operação solicitada.',
+        providerBillingRequired:
+          'O saldo ou faturamento do provedor é insuficiente. Verifique o faturamento ou escolha outro provedor.',
+        providerQuotaExceeded:
+          'A cota do provedor foi atingida. Revise seu plano ou escolha outro provedor.',
+        providerRateLimited: 'O provedor está limitando as solicitações. Tente novamente em instantes.',
+        providerAuthenticationRequired:
+          'Falha na autenticação do provedor. Entre novamente ou revise as configurações.',
+        providerContextOverflow:
+          'A conversa excede a janela de contexto do modelo selecionado. Compacte a conversa ou escolha um modelo maior.',
+        providerRequestTooLarge:
+          'A solicitação excede o limite de tamanho do provedor. Reduza os anexos ou encurte a mensagem.',
+        providerTimeout:
+          'O provedor excedeu o tempo limite antes de concluir a resposta. Verifique a conexão e tente novamente.',
+        providerConnectionFailed:
+          'Não foi possível conectar ao provedor. Verifique a URL do endpoint e a conexão de rede.',
+        providerStreamInterrupted:
+          'A conexão com o provedor foi interrompida antes de concluir a resposta. Tente novamente.',
+        providerTlsError:
+          'Não foi possível verificar o certificado TLS do provedor. Verifique a URL e os certificados.',
+        providerServiceUnavailable:
+          'O serviço do provedor está temporariamente indisponível. Tente mais tarde ou escolha outro modelo.',
+        providerInvalidRequest:
+          'O provedor rejeitou a solicitação. Revise as configurações do modelo ou escolha outro.',
+        providerInvalidResponse:
+          'O provedor retornou uma resposta inválida ou inesperada. Tente novamente ou escolha outro modelo.',
+        providerRequestFailed:
+          'O provedor não conseguiu concluir a resposta. Tente novamente ou escolha outro modelo.',
+        providerRefused: 'O provedor recusou ou filtrou a resposta.',
+        providerMisconfigured: 'O provedor não está configurado corretamente. Revise as configurações.',
+        providerEmptyResponse:
+          'O modelo retornou uma resposta vazia. Tente novamente ou escolha outro modelo.',
+        databaseBusy: 'O banco de dados está ocupado. Tente novamente em instantes.',
+        sessionBusy: 'Esta sessão está aplicando outra alteração. Tente novamente em breve.',
+        sessionConflict: 'A sessão mudou durante a solicitação. Atualize e tente novamente.',
+        internalUnexpected: 'Ocorreu um erro interno. Consulte os logs para mais detalhes.',
+      },
+    },
     partTitles: {
       agentMessage: 'Mensagem de agente',
       answer: 'Resposta',

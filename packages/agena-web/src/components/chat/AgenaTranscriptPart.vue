@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
-import { RiArrowRightSLine, RiTerminalBoxLine } from '@remixicon/vue'
+import { computed, ref, toRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RiArrowRightSLine, RiCheckLine, RiFileCopyLine, RiTerminalBoxLine } from '@remixicon/vue'
 
 import MarkdownRenderer from '@/components/markdown/MarkdownRenderer.vue'
 import CodeBlock from '@/components/ui/CodeBlock.vue'
@@ -33,6 +34,7 @@ import { useChatStore } from '@/stores/chat'
 import { useDirectoryStore } from '@/stores/directory'
 import { useUiStore } from '@/stores/ui'
 import { useErrorPartHeadline } from '@/composables/useErrorPartHeadline'
+import { formatFailureDisplay } from '@/lib/failurePresentation'
 
 const props = defineProps<{
   part: TranscriptDisplayPart
@@ -54,6 +56,7 @@ const emit = defineEmits<{
   (event: 'select'): void
 }>()
 
+const { t } = useI18n()
 const directory = useDirectoryStore()
 const ui = useUiStore()
 const chat = useChatStore()
@@ -96,17 +99,77 @@ const resources = computed(() =>
 const attachments = computed(() => attachmentPresentations(props.part))
 const skills = computed(() => skillPresentations(props.part))
 const failure = computed(() => errorPresentation(props.part))
-const failureFacts = computed(() =>
-  Object.entries({
-    code: failure.value.code,
-    category: failure.value.category,
-    responsibility: failure.value.responsibility,
-    impact: failure.value.impact,
-    recovery: failure.value.recovery,
-    retry: failure.value.retry,
-    correlation: failure.value.correlationId,
-  }).filter(([, value]) => value),
+const failureDisplay = computed(() => formatFailureDisplay(failure.value.details))
+const errorDetailsExpanded = ref(false)
+const errorDetailsCopied = ref(false)
+let errorCopyResetTimer: ReturnType<typeof setTimeout> | null = null
+
+watch(
+  () => props.collapseSignal,
+  () => {
+    errorDetailsExpanded.value = false
+  },
 )
+
+const errorSurfaceClass = computed(() => {
+  switch (status.value.tone) {
+    case 'success':
+      return 'border-emerald-500/25 bg-emerald-500/[0.05] text-emerald-900 dark:text-emerald-100'
+    case 'warning':
+      return 'border-amber-500/25 bg-amber-500/[0.06] text-amber-900 dark:text-amber-100'
+    case 'pending':
+      return 'border-primary/25 bg-primary/[0.05] text-foreground'
+    case 'muted':
+      return 'border-border/70 bg-muted/25 text-muted-foreground'
+    default:
+      return 'border-rose-500/25 bg-rose-500/[0.05] text-rose-900 dark:text-rose-100'
+  }
+})
+
+const errorMetaToneClass = computed(() => {
+  switch (status.value.tone) {
+    case 'success':
+      return 'text-emerald-700/80 dark:text-emerald-300/80'
+    case 'warning':
+      return 'text-amber-700/80 dark:text-amber-300/80'
+    case 'pending':
+      return 'text-muted-foreground'
+    case 'muted':
+      return 'text-muted-foreground/80'
+    default:
+      return 'text-rose-700/80 dark:text-rose-300/80'
+  }
+})
+
+const errorPillClass = computed(() => {
+  switch (status.value.tone) {
+    case 'success':
+      return 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+    case 'warning':
+      return 'border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+    case 'pending':
+      return 'border-primary/25 bg-primary/10 text-primary'
+    case 'muted':
+      return 'border-border/70 bg-muted/40 text-muted-foreground'
+    default:
+      return 'border-rose-500/25 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+  }
+})
+
+async function copyErrorDetails() {
+  const payload = failureDisplay.value.copyText
+  if (!payload) return
+  try {
+    await navigator.clipboard?.writeText(payload)
+    errorDetailsCopied.value = true
+    if (errorCopyResetTimer) clearTimeout(errorCopyResetTimer)
+    errorCopyResetTimer = setTimeout(() => {
+      errorDetailsCopied.value = false
+    }, 1800)
+  } catch {
+    // Ignore clipboard rejection in restricted browser contexts.
+  }
+}
 
 function toggle() {
   emit('select')
@@ -375,17 +438,96 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
         </section>
       </div>
 
-      <div v-else-if="part.kind === 'error'" class="space-y-2 py-1 text-sm text-rose-800 dark:text-rose-200">
-        <div v-if="errorHeadline?.message" class="whitespace-pre-wrap break-words">{{ errorHeadline.message }}</div>
-        <dl
-          v-if="failureFacts.length"
-          class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[11px]"
+      <div
+        v-else-if="part.kind === 'error'"
+        class="my-1 space-y-2.5 rounded-md border px-3 py-2.5 text-[13px] leading-relaxed"
+        :class="errorSurfaceClass"
+        data-error-part-card
+      >
+        <div v-if="errorHeadline?.message" class="whitespace-pre-wrap break-words font-medium">
+          {{ errorHeadline.message }}
+        </div>
+
+        <div
+          v-if="failureDisplay.suggestedAction || failureDisplay.retryHint || (failureDisplay.isUnexpected && failureDisplay.referenceId)"
+          class="flex flex-wrap items-center gap-1.5 text-xs"
+          data-error-part-guidance
         >
-          <template v-for="[key, value] in failureFacts" :key="key">
-            <dt class="text-rose-700/70 dark:text-rose-300/70">{{ key }}</dt>
-            <dd class="min-w-0 break-words">{{ value }}</dd>
-          </template>
-        </dl>
+          <span
+            v-if="failureDisplay.suggestedAction"
+            class="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 font-medium"
+            :class="errorPillClass"
+            data-error-part-recovery
+          >
+            <span class="opacity-75">{{ t('chat.failure.suggestedAction') }}:</span>
+            <span class="break-words">{{ failureDisplay.suggestedAction }}</span>
+          </span>
+          <span
+            v-if="failureDisplay.retryHint"
+            class="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-0.5 text-muted-foreground"
+            data-error-part-retry
+          >
+            <span class="opacity-80">{{ t('chat.failure.retryGuidance') }}:</span>
+            <span class="break-words text-foreground/85">{{ failureDisplay.retryHint }}</span>
+          </span>
+          <span
+            v-if="failureDisplay.isUnexpected && failureDisplay.referenceId"
+            class="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+            data-error-part-reference
+          >
+            <span class="font-sans">{{ t('chat.failure.referenceLabel') }}:</span>
+            <span class="break-all">{{ failureDisplay.referenceId }}</span>
+          </span>
+        </div>
+
+        <div
+          v-if="failureDisplay.technicalFacts.length"
+          class="border-t border-current/10 pt-1.5"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button
+              tabindex="0"
+              type="button"
+              class="part-disclosure !py-0.5 text-xs"
+              :class="errorMetaToneClass"
+              :aria-expanded="errorDetailsExpanded"
+              data-error-details-toggle
+              @click="errorDetailsExpanded = !errorDetailsExpanded"
+            >
+              <RiArrowRightSLine
+                class="h-4 w-4 shrink-0 transition-transform"
+                :class="errorDetailsExpanded ? 'rotate-90' : ''"
+                aria-hidden="true"
+              />
+              {{ t('chat.failure.detailsLabel') }}
+            </button>
+            <button
+              tabindex="0"
+              type="button"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-background/60"
+              :class="errorMetaToneClass"
+              data-error-details-copy
+              @click="copyErrorDetails"
+            >
+              <RiCheckLine v-if="errorDetailsCopied" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <RiFileCopyLine v-else class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t(errorDetailsCopied ? 'chat.failure.copiedDetails' : 'chat.failure.copyDetails') }}</span>
+            </button>
+          </div>
+          <dl
+            v-if="errorDetailsExpanded"
+            class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 rounded bg-background/55 px-2.5 py-2 text-xs"
+            data-error-details
+          >
+            <template v-for="fact in failureDisplay.technicalFacts" :key="fact.key">
+              <dt class="text-[11px]" :class="errorMetaToneClass">{{ fact.label }}</dt>
+              <dd
+                class="min-w-0 break-words text-[11px]"
+                :class="fact.mono ? 'font-mono' : ''"
+              >{{ fact.value }}</dd>
+            </template>
+          </dl>
+        </div>
       </div>
 
       <div v-else-if="part.kind === 'compaction'" class="space-y-1.5 py-1 text-sm">

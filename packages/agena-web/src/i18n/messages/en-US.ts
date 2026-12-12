@@ -1762,6 +1762,118 @@ export default {
       minutes: '{minutes}m {seconds}s',
       hours: '{hours}h {minutes}m',
     },
+    failure: {
+      detailsLabel: 'Technical details',
+      copyDetails: 'Copy details',
+      copiedDetails: 'Copied',
+      suggestedAction: 'Suggested action',
+      retryGuidance: 'Retry policy',
+      referenceLabel: 'Reference ID',
+      labels: {
+        code: 'Error code',
+        category: 'Category',
+        responsibility: 'Source',
+        impact: 'Impact',
+        recovery: 'Suggested action',
+        retry: 'Retry policy',
+        correlation: 'Reference ID',
+      },
+      category: {
+        invalid_input: 'Invalid input',
+        permission_required: 'Permission required',
+        permission_denied: 'Permission denied',
+        authentication_required: 'Authentication required',
+        not_found: 'Not found',
+        conflict: 'State conflict',
+        rate_limited: 'Rate limited',
+        quota_exceeded: 'Quota exceeded',
+        timeout: 'Timed out',
+        dependency_unavailable: 'Service unavailable',
+        protocol_failure: 'Protocol error',
+        data_corruption: 'Data error',
+        internal: 'Internal error',
+      },
+      responsibility: {
+        caller: 'Request / settings',
+        policy: 'Permission policy',
+        dependency: 'External provider or service',
+        system: 'Agena runtime',
+      },
+      impact: {
+        request_rejected: 'Request rejected',
+        operation_failed: 'Operation failed',
+        partial_success: 'Partially completed',
+        state_reconciled: 'State reconciled',
+        runtime_degraded: 'Runtime degraded',
+        background_task_failed: 'Background task failed',
+        system_degraded: 'System degraded',
+      },
+      recovery: {
+        none: 'No automatic recovery',
+        retry: 'Retry the request',
+        refresh: 'Refresh and try again',
+        reauthenticate: 'Sign in again or update credentials',
+        open_settings: 'Review provider or runtime settings',
+        ask_user: 'Confirm how to proceed',
+        choose_alternative: 'Switch to another model or provider',
+        reconcile_state: 'Reload session state',
+        inspect_logs: 'Inspect diagnostic logs',
+        restart_runtime: 'Restart Agena runtime',
+      },
+      retry: {
+        never: 'Do not retry as-is',
+        immediate: 'Safe to retry immediately',
+        backoff: 'Retry after a short delay',
+        after_refresh: 'Refresh first, then retry',
+        after_user_action: 'Retry after resolving the issue',
+        correct_input: 'Adjust input or settings, then retry',
+        use_alternative: 'Try another model or provider',
+        unknown: 'Unknown',
+      },
+      messages: {
+        providerModelNotAvailable:
+          'The selected model is not available on this provider. Refresh models or choose another model.',
+        providerMediaRejected: 'The provider rejected an unsupported or invalid media attachment.',
+        providerContentFiltered: 'The provider blocked this request under its content or safety policy.',
+        providerToolsUnsupported: 'The selected model or provider does not support tool calling.',
+        providerUnsupportedOperation: 'This provider endpoint does not support the requested operation.',
+        providerBillingRequired:
+          'Provider account balance or billing is insufficient. Check your billing settings or choose another provider.',
+        providerQuotaExceeded:
+          'The provider quota has been reached. Review the provider plan or choose another provider.',
+        providerRateLimited: 'The provider is rate-limiting requests. Try again shortly.',
+        providerAuthenticationRequired:
+          'Provider authentication failed. Sign in again or review the provider settings.',
+        providerContextOverflow:
+          'The conversation is too large for the selected model. Compact the conversation or choose a model with a larger context window.',
+        providerRequestTooLarge:
+          "The request exceeds the provider's payload size limit. Remove or reduce large attachments, or shorten the request.",
+        providerTimeout:
+          'The provider timed out before completing the response. Check the connection and try again.',
+        providerConnectionFailed:
+          'Could not connect to the provider. Check the endpoint URL and network connection.',
+        providerStreamInterrupted:
+          'The connection to the provider was interrupted before the response completed. Try again.',
+        providerTlsError:
+          "Could not verify the provider's TLS certificate. Check the endpoint URL and certificate settings.",
+        providerServiceUnavailable:
+          'The provider service is temporarily unavailable. Try again shortly or choose another model.',
+        providerInvalidRequest:
+          'The provider rejected the request. Review the model settings or choose another model.',
+        providerInvalidResponse:
+          'The provider returned an invalid or unexpected response. Try again or choose another model.',
+        providerRequestFailed:
+          'The provider could not complete the response. Try again or choose another model.',
+        providerRefused: 'The provider refused or filtered the response.',
+        providerMisconfigured: 'The provider is not configured correctly. Review the provider settings.',
+        providerEmptyResponse:
+          'The model returned an empty response. Try again or choose another model.',
+        databaseBusy: 'The database is busy. Try again in a moment.',
+        sessionBusy: 'This session is busy applying another change. Try again shortly.',
+        sessionConflict: 'The session changed while the request was running. Refresh and try again.',
+        internalUnexpected: 'An internal error occurred. Review the logs for details.',
+      },
+    },
     partTitles: {
       agentMessage: 'Agent message',
       answer: 'Answer',

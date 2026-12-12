@@ -475,7 +475,7 @@ pub(crate) fn part_headline(part: &TranscriptEntryPart, i18n: &I18n) -> Transcri
             ),
             Activity::Error(error) => (
                 ui_text::localized_activity_title(i18n, "Error"),
-                error.problem.user.fallback.clone(),
+                ui_text::localize_problem_message(&error.problem, i18n),
             ),
             Activity::Operation(tool) => return operation_headline(part, tool, i18n),
             Activity::Notice(notice) => {

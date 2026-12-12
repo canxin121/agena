@@ -16,7 +16,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 mod columns;
@@ -1196,10 +1196,17 @@ pub fn render_session_hub(
         );
     }
     if let Some(error) = error {
+        let error_height = hub_error_height(area, true);
         frame.render_widget(
             Paragraph::new(sanitize_terminal_text(error))
-                .style(Style::default().fg(danger_color())),
-            Rect::new(content.x, content.y.saturating_sub(1), content.width, 1),
+                .style(Style::default().fg(danger_color()))
+                .wrap(Wrap { trim: true }),
+            Rect::new(
+                content.x,
+                content.y.saturating_sub(error_height),
+                content.width,
+                error_height,
+            ),
         );
     }
     if presentation.rows().is_empty() {
@@ -1231,6 +1238,14 @@ pub fn render_session_hub(
     footer::Footer::new(presentation.view(), selected, search_visible, i18n).render(frame, footer);
 }
 
+fn hub_error_height(area: Rect, has_error: bool) -> u16 {
+    if !has_error {
+        return 0;
+    }
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    if inner.height >= 12 { 2 } else { 1 }
+}
+
 fn hub_layout(
     area: Rect,
     has_error: bool,
@@ -1240,6 +1255,7 @@ fn hub_layout(
 ) -> [Rect; 6] {
     let inner = Block::default().borders(Borders::ALL).inner(area);
     let details_height = if inner.height >= 12 { 2 } else { 0 };
+    let error_height = hub_error_height(area, has_error);
     let footer_height = footer::Footer::new(view, None, search_visible, i18n)
         .height(inner.width)
         .min((inner.height / 2).max(1));
@@ -1247,7 +1263,7 @@ fn hub_layout(
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(u16::from(search_visible)),
-        Constraint::Length(u16::from(has_error)),
+        Constraint::Length(error_height),
         Constraint::Min(1),
         Constraint::Length(details_height),
         Constraint::Length(footer_height),

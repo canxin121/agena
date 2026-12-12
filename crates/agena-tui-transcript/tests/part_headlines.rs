@@ -605,7 +605,19 @@ fn errors_keep_the_public_reason_when_their_details_are_expanded() {
                 rendered
                     .lines
                     .iter()
-                    .any(|line| line.text.contains("› Error") || line.text.contains("▾ Error"))
+                    .any(|line| line.text.contains("Recovery: Retry"))
+            );
+            assert!(
+                rendered
+                    .lines
+                    .iter()
+                    .any(|line| line.text.contains("▸ Error details"))
+            );
+            assert!(
+                !rendered
+                    .lines
+                    .iter()
+                    .any(|line| line.text.contains("test.connection"))
             );
         }
     }

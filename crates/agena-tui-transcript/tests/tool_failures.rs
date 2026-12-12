@@ -406,7 +406,7 @@ fn denial_and_unavailability_reasons_have_a_body_and_a_narrow_preview() {
         assert_eq!(activity.copy_text.matches(reason).count(), 1, "{state}");
         assert!(
             rendered.lines[activity.end_line..].windows(2).any(|pair| {
-                pair[0].text.contains("› Error") && pair[1].text.contains(reason)
+                pair[0].text.contains("› Outcome") && pair[1].text.contains(reason)
             }),
             "{state}"
         );

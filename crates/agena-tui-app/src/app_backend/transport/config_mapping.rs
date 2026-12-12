@@ -246,16 +246,11 @@ pub(super) fn provider_studio_transport_error(
 ) -> ProviderStudioSaveFailure {
     let diagnostic = error.to_string();
     tracing::error!(diagnostic = %diagnostic, "Provider Studio transport failed");
-    let mut presentation = agena_failure::UserPresentation::validated_with_context(
+    let presentation = agena_failure::UserPresentation::validated_with_context_and_fallback(
         "tui.provider_studio_transport_failed",
         diagnostic.as_str(),
+        "The Provider Studio transport diagnostic contained no safely displayable details; review the diagnostic log for the recorded failure id.",
     );
-    if presentation.fallback == "The request is invalid. Review the input and try again." {
-        presentation = agena_failure::UserPresentation::new(
-            "tui.provider_studio_transport_failed",
-            "The Provider Studio transport diagnostic contained no safely displayable details; review the diagnostic log for the recorded failure id.",
-        );
-    }
     let failure = agena_failure::Failure::new(
         agena_failure::FailureCode::new("tui.provider_studio_transport_failed"),
         agena_failure::FailureCategory::DependencyUnavailable,

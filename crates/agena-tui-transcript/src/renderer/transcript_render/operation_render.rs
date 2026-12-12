@@ -219,7 +219,12 @@ fn render_tool_detail_sections(
     let permission_copy = render_resolved_permissions(tool, out, width, i18n, outcome);
     visible_copy_sections.push(permission_copy);
     if let Some(reason) = outcome {
-        let title = ui_text::t(i18n, "activity-section-error");
+        let title_key = if part.status == PartExecutionStatusResource::Failed {
+            "activity-section-error"
+        } else {
+            "activity-section-outcome"
+        };
+        let title = ui_text::t(i18n, title_key);
         let style = Style::default().fg(tool_status_color(part.status));
         push_section_heading(
             out,

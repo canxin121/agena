@@ -330,8 +330,196 @@ pub fn session_workflow_state_label(i18n: &I18n, execution: &SessionExecutionRes
             t(i18n, "session-awaiting-user-input")
         }
         None if execution.session.state.active_execution().is_some() => t(i18n, "session-running"),
+        None if matches!(execution.session.state, SessionState::Failed { .. }) => {
+            t(i18n, "session-state-interrupted")
+        }
         None => t(i18n, "session-idle"),
     }
+}
+
+fn strip_request_id_tags(message: &str) -> &str {
+    let mut current = message.trim();
+    while let Some(without_bracket) = current.strip_suffix(']') {
+        let Some(open) = without_bracket.rfind(" [") else {
+            break;
+        };
+        let tag = &without_bracket[open + 2..];
+        let Some((name, _)) = tag.split_once('=') else {
+            break;
+        };
+        if matches!(
+            name,
+            "x-request-id"
+                | "request-id"
+                | "openai-request-id"
+                | "x-goog-request-id"
+                | "x-amzn-requestid"
+                | "x-amz-request-id"
+                | "cf-ray"
+        ) {
+            current = without_bracket[..open].trim_end();
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+fn fluent_key_for_static_problem_key(key: &str) -> Option<&'static str> {
+    match key {
+        "provider.model_not_available" => Some("failure-msg-provider-model-not-available"),
+        "provider.media_rejected" => Some("failure-msg-provider-media-rejected"),
+        "provider.content_filtered" => Some("failure-msg-provider-content-filtered"),
+        "provider.tools_unsupported" => Some("failure-msg-provider-tools-unsupported"),
+        "provider.unsupported_operation" => Some("failure-msg-provider-unsupported-operation"),
+        "provider.billing_required" => Some("failure-msg-provider-billing-required"),
+        "provider.quota_exceeded" => Some("failure-msg-provider-quota-exceeded"),
+        "provider.rate_limited" => Some("failure-msg-provider-rate-limited"),
+        "provider.authentication_required" => Some("failure-msg-provider-authentication-required"),
+        "provider.context_overflow" => Some("failure-msg-provider-context-overflow"),
+        "provider.request_too_large" => Some("failure-msg-provider-request-too-large"),
+        "provider.timeout" => Some("failure-msg-provider-timeout"),
+        "provider.stream_interrupted" => Some("failure-msg-provider-stream-interrupted"),
+        "provider.tls_error" => Some("failure-msg-provider-tls-error"),
+        "provider.service_unavailable" => Some("failure-msg-provider-service-unavailable"),
+        "provider.refused" => Some("failure-msg-provider-refused"),
+        "provider.misconfigured" => Some("failure-msg-provider-misconfigured"),
+        "provider.empty_response" => Some("failure-msg-provider-empty-response"),
+        "database.busy" => Some("failure-msg-database-busy"),
+        "session.busy" => Some("failure-msg-session-busy"),
+        "session.conflict" => Some("failure-msg-session-conflict"),
+        _ => None,
+    }
+}
+
+fn fluent_key_for_stock_fallback(cleaned_lower: &str) -> Option<&'static str> {
+    match cleaned_lower {
+        "the selected model is not available on this provider. refresh models or choose another model." => {
+            Some("failure-msg-provider-model-not-available")
+        }
+        "the provider rejected an unsupported or invalid media attachment." => {
+            Some("failure-msg-provider-media-rejected")
+        }
+        "the provider blocked this request under its content or safety policy." => {
+            Some("failure-msg-provider-content-filtered")
+        }
+        "the selected model or provider does not support tool calling." => {
+            Some("failure-msg-provider-tools-unsupported")
+        }
+        "this provider endpoint does not support the requested operation." => {
+            Some("failure-msg-provider-unsupported-operation")
+        }
+        "provider account balance or billing is insufficient. check your billing settings or choose another provider." => {
+            Some("failure-msg-provider-billing-required")
+        }
+        "provider quota exceeded. check the plan and billing settings."
+        | "provider quota exceeded. check the quota settings."
+        | "the provider quota has been reached. review the provider plan or choose another provider." => {
+            Some("failure-msg-provider-quota-exceeded")
+        }
+        "provider rate limit exceeded."
+        | "provider is temporarily enforcing a quota."
+        | "the provider is rate-limiting requests. try again shortly." => {
+            Some("failure-msg-provider-rate-limited")
+        }
+        "provider rejected authentication."
+        | "provider authentication failed. sign in again or review the provider settings."
+        | "provider authentication failed. review the provider settings." => {
+            Some("failure-msg-provider-authentication-required")
+        }
+        "input exceeds the model context window."
+        | "the conversation is too large for the selected model. compact the conversation or choose a model with a larger context window." => {
+            Some("failure-msg-provider-context-overflow")
+        }
+        "the request exceeds the provider's payload size limit. remove or reduce large attachments, or shorten the request."
+        | "http request payload exceeds the provider's size limit." => {
+            Some("failure-msg-provider-request-too-large")
+        }
+        "provider request timed out."
+        | "the provider timed out before completing the response. check the connection and try again."
+        | "the provider could not be reached in time. check the connection and try again."
+        | "error decoding response body: operation timed out" => {
+            Some("failure-msg-provider-timeout")
+        }
+        "provider connection failed."
+        | "could not connect to the provider. check the endpoint url and network connection." => {
+            Some("failure-msg-provider-connection-failed")
+        }
+        "the connection to the provider was interrupted before the response completed. try again."
+        | "provider reported a stream error." => Some("failure-msg-provider-stream-interrupted"),
+        "could not verify the provider's tls certificate. check the endpoint url and certificate settings." => {
+            Some("failure-msg-provider-tls-error")
+        }
+        "provider service is unavailable." => Some("failure-msg-provider-service-unavailable"),
+        "provider rejected the request."
+        | "the provider rejected the request."
+        | "the provider rejected the request. review the model settings or choose another model." => {
+            Some("failure-msg-provider-invalid-request")
+        }
+        "the provider returned an invalid or unexpected response. try again or choose another model."
+        | "the provider returned an incomplete or unreadable response. try again." => {
+            Some("failure-msg-provider-invalid-response")
+        }
+        "the provider could not complete the response. try again or choose another model." => {
+            Some("failure-msg-provider-request-failed")
+        }
+        "the provider refused or filtered the response." => Some("failure-msg-provider-refused"),
+        "the provider is not configured correctly. review the provider settings." => {
+            Some("failure-msg-provider-misconfigured")
+        }
+        "the model returned an empty response. it may be temporarily unavailable or misconfigured; try again or choose another model." => {
+            Some("failure-msg-provider-empty-response")
+        }
+        "the database is busy. try again in a moment." => Some("failure-msg-database-busy"),
+        "this session is busy applying another change. try again shortly." => {
+            Some("failure-msg-session-busy")
+        }
+        "the session changed while the request was running. refresh and try again." => {
+            Some("failure-msg-session-conflict")
+        }
+        "an internal error occurred. review the logs for details."
+        | "the operation failed. review the logs for details." => {
+            Some("failure-msg-internal-unexpected")
+        }
+        _ => None,
+    }
+}
+
+/// Resolves a localized message for a public [`agena_failure::UserProblem`].
+///
+/// Known self-contained semantic keys and legacy stock English fallbacks are
+/// translated into the active locale while specific per-instance messages
+/// (tool parameter errors, permission reasons, model-specific quotas, etc.)
+/// remain intact.
+pub fn localize_problem_message(problem: &agena_failure::UserProblem, i18n: &I18n) -> String {
+    let cleaned = strip_request_id_tags(&problem.user.fallback);
+    let lowered = cleaned.to_ascii_lowercase();
+    if let Some(fluent_key) = fluent_key_for_stock_fallback(&lowered)
+        && let Some(localized) = i18n.try_text(fluent_key)
+    {
+        return localized;
+    }
+    if (lowered.contains("operation timed out") || lowered.contains("timed out"))
+        && (lowered.starts_with("error decoding response body")
+            || lowered.starts_with("error sending request"))
+        && let Some(localized) = i18n.try_text("failure-msg-provider-timeout")
+    {
+        return localized;
+    }
+    if let Some(fluent_key) = fluent_key_for_static_problem_key(problem.user.key.as_str())
+        && let Some(localized) = i18n.try_text(fluent_key)
+    {
+        return localized;
+    }
+    if !cleaned.is_empty() {
+        return cleaned.to_owned();
+    }
+    if let Some(fluent_key) = fluent_key_for_static_problem_key(problem.code.as_str())
+        && let Some(localized) = i18n.try_text(fluent_key)
+    {
+        return localized;
+    }
+    t(i18n, "activity-title-error")
 }
 
 /// Formats the heading for a search tool operation.
@@ -652,5 +840,71 @@ fn snapshot_action_label(i18n: &I18n, action: Option<&str>) -> String {
         "keep" => t(i18n, "snapshot-action-keep"),
         "remove" => t(i18n, "snapshot-action-remove"),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod problem_localization_tests {
+    use super::*;
+    use agena_failure::{
+        Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility,
+        RecoveryDirective, RetryDirective, UserPresentation, UserProblem,
+    };
+
+    fn make_problem(code: &str, key: &str, fallback: &str) -> UserProblem {
+        Failure::new(
+            FailureCode::new(code),
+            FailureCategory::InvalidInput,
+            FailureResponsibility::Caller,
+            RetryDirective::AfterUserAction,
+            RecoveryDirective::ChooseAlternative,
+            FailureImpact::RequestRejected,
+            UserPresentation {
+                key: key.to_owned(),
+                fallback: fallback.to_owned(),
+                detail_key: None,
+            },
+        )
+        .into()
+    }
+
+    #[test]
+    fn localizes_semantic_and_legacy_provider_errors_in_zh_cn_and_preserves_custom_text() {
+        let zh = I18n::resolve(Some("zh-CN"), None);
+        let en = I18n::english();
+
+        let missing_model = make_problem(
+            "provider.invalid_request",
+            "provider.model_not_available",
+            "The selected model is not available on this provider. Refresh models or choose another model.",
+        );
+        assert_eq!(
+            localize_problem_message(&missing_model, &zh),
+            "当前服务商不支持所选模型，请刷新模型列表或切换其他模型。"
+        );
+        assert_eq!(
+            localize_problem_message(&missing_model, &en),
+            "The selected model is not available on this provider. Refresh models or choose another model."
+        );
+
+        let legacy_timeout = make_problem(
+            "provider.connection_failed",
+            "provider.connection_failed",
+            "error decoding response body: operation timed out",
+        );
+        assert_eq!(
+            localize_problem_message(&legacy_timeout, &zh),
+            "服务商响应超时，请检查网络连接后重试。"
+        );
+
+        let custom = make_problem(
+            "tool.invalid_input",
+            "tool.invalid_input",
+            "The required file_path argument is missing.",
+        );
+        assert_eq!(
+            localize_problem_message(&custom, &zh),
+            "The required file_path argument is missing."
+        );
     }
 }

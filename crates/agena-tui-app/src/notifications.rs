@@ -183,18 +183,49 @@ pub fn notice_notification(
 ///
 /// The recovery directive becomes a single `Recovery` action the dispatcher
 /// translates through the command registry.
+#[cfg(test)]
 #[must_use]
 pub fn failure_notification(
     failure: &agena_failure::Failure,
     scope: NotificationScope,
 ) -> Notification {
+    build_failure_notification(failure, scope, None)
+}
+
+/// Like [`failure_notification`], localizing stock error copy into the active
+/// TUI locale and appending the failure reference ID for unexpected faults.
+#[must_use]
+pub fn failure_notification_localized(
+    failure: &agena_failure::Failure,
+    scope: NotificationScope,
+    i18n: &agena_tui::i18n::I18n,
+) -> Notification {
+    build_failure_notification(failure, scope, Some(i18n))
+}
+
+fn build_failure_notification(
+    failure: &agena_failure::Failure,
+    scope: NotificationScope,
+    i18n: Option<&agena_tui::i18n::I18n>,
+) -> Notification {
     let problem = agena_failure::UserProblem::from(failure);
+    let mut message = match i18n {
+        Some(i18n) => agena_tui_transcript::text::localize_problem_message(&problem, i18n),
+        None => problem.user.fallback.clone(),
+    };
+    if problem.is_unexpected() {
+        let label = i18n.map_or_else(
+            || "Reference ID".to_owned(),
+            |i18n| i18n.text("failure-detail-reference"),
+        );
+        message = format!("{message} ({label}: {})", problem.id);
+    }
     let mut notification = notice_notification(
         NotificationSeverity::Error,
-        problem.user.fallback.clone(),
+        message.clone(),
         scope,
         NotificationSurface::Banner,
-        Some(problem.user.fallback.clone()),
+        Some(message),
         10,
     );
     if let Some((label, _)) = recovery_command(problem.recovery) {

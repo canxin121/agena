@@ -260,7 +260,9 @@ impl App {
             self.seen_failure_ids.insert(failure.id);
         }
         self.notifications
-            .push(crate::notifications::failure_notification(failure, scope));
+            .push(crate::notifications::failure_notification_localized(
+                failure, scope, &self.i18n,
+            ));
     }
 
     pub(crate) fn notify_ui_failure(&mut self, error: crate::UiFailure, scope: NoticeScope) {

@@ -956,16 +956,11 @@ impl UiFailure {
 
     pub(super) fn internal(diagnostic: impl std::fmt::Display) -> Self {
         let diagnostic = diagnostic.to_string();
-        let mut presentation = agena_failure::UserPresentation::validated_with_context(
+        let presentation = agena_failure::UserPresentation::validated_with_context_and_fallback(
             "ui-operation-failed",
             &diagnostic,
+            "The terminal diagnostic contained no safely displayable details; review the diagnostic log for the recorded failure id.",
         );
-        if presentation.fallback == "The request is invalid. Review the input and try again." {
-            presentation = agena_failure::UserPresentation::new(
-                "ui-operation-failed",
-                "The terminal diagnostic contained no safely displayable details; review the diagnostic log for the recorded failure id.",
-            );
-        }
         let failure = agena_failure::Failure::new(
             agena_failure::FailureCode::new("ui.operation_failed"),
             agena_failure::FailureCategory::Internal,

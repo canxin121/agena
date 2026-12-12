@@ -178,7 +178,7 @@ impl App {
         if line_count == 0 {
             0
         } else {
-            min(2, line_count as u16)
+            min(4, line_count as u16)
         }
     }
 
@@ -678,7 +678,12 @@ impl App {
                 .launch
                 .terminal_context
                 .as_ref()
-                .is_some_and(|context| context.capabilities.keyboard_disambiguation.is_operational());
+                .is_some_and(|context| {
+                    context
+                        .capabilities
+                        .keyboard_disambiguation
+                        .is_operational()
+                });
             if !enhanced_keyboard {
                 hint = hint.replace("Alt+Enter", "Ctrl+S");
             }
@@ -795,7 +800,7 @@ impl App {
         if line_count == 0 {
             0
         } else {
-            min(2, line_count as u16)
+            min(4, line_count as u16)
         }
     }
 

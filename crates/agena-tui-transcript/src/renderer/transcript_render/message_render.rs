@@ -11,7 +11,7 @@ use super::super::{
     push_literal_activity_headline, push_markdown_document, push_markdown_rule,
     push_section_heading, push_wrapped_line, push_wrapped_rich_line, render_entry_detailed,
     render_expanded_tool_text_block, render_markdown_block, sanitize_terminal_text,
-    should_suppress_markdown_block, style_for_role, transcript_message_parts,
+    should_suppress_markdown_block, style_for_role, tool_status_color, transcript_message_parts,
     transcript_part_content, transcript_spinner_placeholder, trim_empty_line_edges,
     truncate_display_width,
 };
@@ -372,6 +372,19 @@ impl CanonicalActivityDetail {
         }
     }
 
+    fn collapsed_section(
+        title: impl Into<String>,
+        body: impl Into<String>,
+        format: CanonicalActivityDetailFormat,
+    ) -> Self {
+        Self {
+            title: Some(title.into()),
+            body: body.into(),
+            format,
+            default_expanded: Some(false),
+        }
+    }
+
     fn copy_text(&self) -> String {
         self.title.as_ref().map_or_else(
             || self.body.clone(),
@@ -410,47 +423,52 @@ fn canonical_activity_details(
                 )]
             })
             .unwrap_or_default(),
-        // The problem is rendered once by the shared red Error section.
+        // Technical metadata stays collapsed by default under "Error details"
+        // so the user first sees the readable error message and recovery hint.
         agena_domain::ActivityPayload::Error(error) => {
             let problem = &error.problem;
-            let lines = [
-                format!(
-                    "{}: {}",
-                    ui_text::t(i18n, "failure-detail-code"),
-                    problem.code
-                ),
-                format!(
-                    "{}: {}",
-                    ui_text::t(i18n, "failure-detail-category"),
-                    failure_category_label(problem.category, i18n)
-                ),
-                format!(
-                    "{}: {}",
-                    ui_text::t(i18n, "failure-detail-responsibility"),
-                    failure_responsibility_label(problem.responsibility, i18n)
-                ),
-                format!(
-                    "{}: {}",
-                    ui_text::t(i18n, "failure-detail-impact"),
-                    failure_impact_label(problem.impact, i18n)
-                ),
-                format!(
+            let mut lines = vec![format!(
+                "{}: {}",
+                ui_text::t(i18n, "failure-detail-category"),
+                failure_category_label(problem.category, i18n)
+            )];
+            if problem.recovery != agena_failure::RecoveryDirective::None {
+                lines.push(format!(
                     "{}: {}",
                     ui_text::t(i18n, "failure-detail-recovery"),
                     recovery_directive_label(problem.recovery, i18n)
-                ),
-                format!(
+                ));
+            }
+            if problem.retry != agena_failure::RetryDirective::Unknown {
+                lines.push(format!(
                     "{}: {}",
                     ui_text::t(i18n, "failure-detail-retry"),
                     retry_directive_label(problem.retry, i18n)
-                ),
-            ];
-            vec![CanonicalActivityDetail::section(
+                ));
+            }
+            lines.push(format!(
+                "{}: {}",
+                ui_text::t(i18n, "failure-detail-responsibility"),
+                failure_responsibility_label(problem.responsibility, i18n)
+            ));
+            lines.push(format!(
+                "{}: {}",
+                ui_text::t(i18n, "failure-detail-impact"),
+                failure_impact_label(problem.impact, i18n)
+            ));
+            lines.push(format!(
+                "{}: {}",
+                ui_text::t(i18n, "failure-detail-code"),
+                problem.code
+            ));
+            lines.push(format!(
+                "{}: {}",
+                ui_text::t(i18n, "failure-detail-reference"),
+                problem.id
+            ));
+            vec![CanonicalActivityDetail::collapsed_section(
                 ui_text::t(i18n, "failure-detail-section-title").as_str(),
-                lines.join(
-                    "
-",
-                ),
+                lines.join("\n"),
                 CanonicalActivityDetailFormat::Plain,
             )]
         }
@@ -2743,7 +2761,9 @@ fn render_activity_canonical(
         }
         _ => headline.summary.clone(),
     };
-    let error_text = error.as_ref().map(|e| e.user.fallback.clone());
+    let error_text = error
+        .as_ref()
+        .map(|e| ui_text::localize_problem_message(e, i18n));
     let details = canonical_activity_details(i18n, payload, summary.as_str());
     let toggleable = !summary.trim().is_empty() || error.is_some() || !details.is_empty();
     let status = retry_headline
@@ -2824,38 +2844,96 @@ fn render_activity_canonical(
         copy_sections.push(summary.clone());
     }
     if expanded && let Some(ref error_str) = error_text {
+        let error_style = Style::default().fg(tool_status_color(status));
         let section_key = TranscriptNodeKey::ActivitySection {
             entry_id: message.id,
             content_id: part.id,
             section: TranscriptActivitySection::Error,
         };
-        let section_expanded = expansions.get(&section_key).copied().unwrap_or(true);
+        let is_error_part = matches!(payload, agena_domain::ActivityPayload::Error(_));
         let section_start = out.len();
-        render_canonical_activity_detail(
-            out,
-            &CanonicalActivityDetail::section(
-                ui_text::t(i18n, "activity-title-error").as_str(),
-                error_str,
-                CanonicalActivityDetailFormat::Plain,
-            ),
-            width,
-            Some(Style::default().fg(agena_tui_components::theme::danger_color())),
-            section_expanded,
-            i18n,
-        );
-        if let Some(child) = rendered_activity_section_node(
-            section_key,
-            section_start,
-            out.len(),
-            error_str.clone(),
-            true,
-            section_expanded,
-            out,
-        ) {
-            children.push(child);
-        }
-        if section_expanded {
-            copy_sections.push(error_str.clone());
+        if is_error_part {
+            // Standalone error parts already carry their own title row; avoid
+            // rendering a duplicate nested "Error" heading underneath it.
+            let prefix = if usize::from(width) > BODY_PREFIX.len() {
+                BODY_PREFIX
+            } else {
+                ""
+            };
+            push_expanded_tool_text(out, prefix, error_str, error_style, width);
+            let mut copy_block = error_str.clone();
+            if let Some(problem) = error.as_ref() {
+                let mut guidance_parts = Vec::new();
+                if problem.recovery != agena_failure::RecoveryDirective::None {
+                    guidance_parts.push(format!(
+                        "{}: {}",
+                        ui_text::t(i18n, "failure-detail-recovery"),
+                        recovery_directive_label(problem.recovery, i18n)
+                    ));
+                }
+                if problem.is_unexpected() {
+                    guidance_parts.push(format!(
+                        "{}: {}",
+                        ui_text::t(i18n, "failure-detail-reference"),
+                        problem.id
+                    ));
+                }
+                if !guidance_parts.is_empty() {
+                    let guidance_line = guidance_parts.join(" · ");
+                    push_wrapped_rich_line(
+                        out,
+                        prefix,
+                        prefix,
+                        Line::from(vec![Span::styled(
+                            sanitize_terminal_text(&guidance_line),
+                            Style::default().fg(agena_tui_components::theme::muted_color()),
+                        )]),
+                        width,
+                    );
+                    copy_block.push('\n');
+                    copy_block.push_str(&guidance_line);
+                }
+            }
+            if let Some(child) = rendered_activity_section_node(
+                section_key,
+                section_start,
+                out.len(),
+                copy_block.clone(),
+                false,
+                true,
+                out,
+            ) {
+                children.push(child);
+            }
+            copy_sections.push(copy_block);
+        } else {
+            let section_expanded = expansions.get(&section_key).copied().unwrap_or(true);
+            render_canonical_activity_detail(
+                out,
+                &CanonicalActivityDetail::section(
+                    ui_text::t(i18n, "activity-title-error").as_str(),
+                    error_str,
+                    CanonicalActivityDetailFormat::Plain,
+                ),
+                width,
+                Some(error_style),
+                section_expanded,
+                i18n,
+            );
+            if let Some(child) = rendered_activity_section_node(
+                section_key,
+                section_start,
+                out.len(),
+                error_str.clone(),
+                true,
+                section_expanded,
+                out,
+            ) {
+                children.push(child);
+            }
+            if section_expanded {
+                copy_sections.push(error_str.clone());
+            }
         }
     }
     if expanded {

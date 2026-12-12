@@ -10,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 static REPO_DISCOVERY_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const MAX_REPO_DISCOVERY_ENTRIES: usize = 1_000_000;
@@ -163,6 +162,9 @@ fn discover_current_repos(base: &Path) -> RepoDiscoveryResult {
                 continue;
             };
             let root = child.path();
+            if !agena_process::macos_privacy_boundary::may_descend(base, &root) {
+                continue;
+            }
             if root.join(".git").exists() {
                 repos.push(repo_info(base, &root));
             }
@@ -178,22 +180,28 @@ fn discover_current_repos(base: &Path) -> RepoDiscoveryResult {
 }
 
 fn discover_nested_repos(base: &Path) -> (Vec<GitRepoInfo>, bool) {
+    discover_nested_repos_with_filter(base, agena_process::macos_privacy_boundary::may_descend)
+}
+
+fn discover_nested_repos_with_filter(
+    base: &Path,
+    may_descend: impl Fn(&Path, &Path) -> bool,
+) -> (Vec<GitRepoInfo>, bool) {
     let mut roots = HashSet::new();
     let mut truncated = false;
     let mut entries = 0_usize;
-    let mut it = WalkDir::new(base).follow_links(false).into_iter();
+    let mut pending = vec![base.to_path_buf()];
 
-    while let Some(next) = it.next() {
-        entries = entries.saturating_add(1);
-        if entries > MAX_REPO_DISCOVERY_ENTRIES {
-            truncated = true;
-            break;
-        }
-        let entry = match next {
-            Ok(entry) => entry,
+    // Walk with an explicit stack so skipped directories and macOS TCC privacy
+    // domains are pruned BEFORE calling fs::read_dir(). WalkDir opens child
+    // directories eagerly before returning entries to callers or filter_entry.
+    while let Some(dir) = pending.pop() {
+        let children = match std::fs::read_dir(&dir) {
+            Ok(children) => children,
             Err(error) => {
                 truncated = true;
                 tracing::warn!(
+                    path = %dir.display(),
                     diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
                         "repository discovery skipped an unreadable workspace entry",
                         &error,
@@ -204,30 +212,68 @@ fn discover_nested_repos(base: &Path) -> (Vec<GitRepoInfo>, bool) {
             }
         };
 
-        let name = entry.file_name().to_string_lossy();
-        if entry.file_type().is_dir() {
-            if matches!(
-                name.as_ref(),
-                "node_modules" | "target" | "dist" | "build" | ".next" | ".agena"
-            ) {
-                it.skip_current_dir();
-                continue;
+        for next in children {
+            entries = entries.saturating_add(1);
+            if entries > MAX_REPO_DISCOVERY_ENTRIES {
+                truncated = true;
+                pending.clear();
+                break;
             }
-
-            if name == ".git" {
-                if let Some(parent) = entry.path().parent() {
-                    roots.insert(parent.to_path_buf());
+            let entry = match next {
+                Ok(entry) => entry,
+                Err(error) => {
+                    truncated = true;
+                    tracing::warn!(
+                        diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                            "repository discovery skipped an unreadable workspace entry",
+                            &error,
+                        ),
+                        "repository discovery result is partial"
+                    );
+                    continue;
                 }
-                it.skip_current_dir();
+            };
+
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) => {
+                    truncated = true;
+                    tracing::warn!(
+                        path = %entry.path().display(),
+                        diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                            "repository discovery skipped an unreadable workspace entry",
+                            &error,
+                        ),
+                        "repository discovery result is partial"
+                    );
+                    continue;
+                }
+            };
+
+            if file_type.is_symlink() {
                 continue;
             }
-        }
 
-        if entry.file_type().is_file()
-            && name == ".git"
-            && let Some(parent) = entry.path().parent()
-        {
-            roots.insert(parent.to_path_buf());
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == ".git" && (file_type.is_dir() || file_type.is_file()) {
+                roots.insert(dir.clone());
+                continue;
+            }
+
+            if file_type.is_dir() {
+                if matches!(
+                    name_str.as_ref(),
+                    "node_modules" | "target" | "dist" | "build" | ".next" | ".agena"
+                ) {
+                    continue;
+                }
+                let path = entry.path();
+                if !may_descend(base, &path) {
+                    continue;
+                }
+                pending.push(path);
+            }
         }
     }
     let mut repos: Vec<GitRepoInfo> = roots
@@ -792,4 +838,41 @@ pub async fn git_clone(
         "relative": rel_path_slash(&base, &target),
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn nested_repo_discovery_prunes_blocked_directories_before_opening_them() {
+        let root = tempfile::tempdir().unwrap();
+        let allowed_repo = root.path().join("projects/app");
+        let blocked = root.path().join("Downloads");
+        let blocked_repo = blocked.join("nested");
+        std::fs::create_dir_all(allowed_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(blocked_repo.join(".git")).unwrap();
+
+        #[cfg(unix)]
+        let blocked_locked = {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).is_ok()
+        };
+
+        let (repos, truncated) =
+            discover_nested_repos_with_filter(root.path(), |_, path| path != blocked);
+
+        #[cfg(unix)]
+        if blocked_locked {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700));
+        }
+
+        assert!(
+            !truncated,
+            "blocked directories must never be opened during nested repo discovery"
+        );
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].relative, "projects/app");
+    }
 }

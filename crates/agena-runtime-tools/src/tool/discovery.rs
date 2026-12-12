@@ -22,19 +22,22 @@ pub(super) fn walk_builder_with_filter(
     include_ignored: bool,
     access: Option<agena_tool::path_filter::PathPredicate>,
 ) -> WalkBuilder {
+    let base_root = base_path.to_path_buf();
     let mut builder = WalkBuilder::new(base_path);
     builder
         .follow_links(false)
         .standard_filters(!include_ignored)
         .sort_by_file_path(|left, right| left.cmp(right));
     builder.filter_entry(move |entry| {
-        (include_ignored
-            || entry.depth() == 0
-            || !entry.file_type().is_some_and(|kind| kind.is_dir())
-            || !entry
-                .file_name()
-                .to_str()
-                .is_some_and(is_common_ignored_directory))
+        (entry.depth() == 0
+            || agena_process::macos_privacy_boundary::may_descend(&base_root, entry.path()))
+            && (include_ignored
+                || entry.depth() == 0
+                || !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_common_ignored_directory))
             && access.as_ref().is_none_or(|check| {
                 !entry.file_type().is_some_and(|kind| kind.is_dir()) || check.allows(entry.path())
             })

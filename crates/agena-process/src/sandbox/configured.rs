@@ -157,9 +157,11 @@ fn expand(
             .iter()
             .any(|cut| identity_within(cut, &canonical) || identity_within(cut, &path));
         if write && derived && !super::host_access::can_delegate(&path, true)? {
-            // A read-only parent such as /home can contain a user-owned writable
-            // subtree. Descend to those subtrees without granting the parent.
-            if !path.is_dir() {
+            // A read-only parent such as /home or /Users can contain a user-owned
+            // writable subtree. Descend to those subtrees without granting the
+            // parent, but never cross into macOS TCC privacy or system boundaries
+            // during broad `/` or `$HOME` expansion.
+            if !path.is_dir() || !crate::macos_privacy_boundary::may_descend(root, &path) {
                 continue;
             }
             split = true;

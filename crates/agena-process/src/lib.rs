@@ -10,6 +10,7 @@ use std::time::Duration;
 
 pub mod blocking;
 pub mod bounded_io;
+pub mod macos_privacy_boundary;
 pub mod pinned_dns;
 pub mod pty;
 pub mod sandbox;

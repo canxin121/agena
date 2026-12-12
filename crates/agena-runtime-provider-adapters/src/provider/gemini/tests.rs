@@ -560,3 +560,66 @@ async fn live_times_out_when_the_setup_acknowledgement_never_arrives() {
     release.send(()).unwrap();
     peer.await.unwrap();
 }
+
+#[tokio::test]
+async fn realtime_websocket_allows_active_frames_past_per_frame_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let setup = socket.next().await.unwrap().unwrap();
+        assert!(setup.into_text().unwrap().contains("setup"));
+        socket
+            .send(Message::Text(r#"{"setupComplete":{}}"#.into()))
+            .await
+            .unwrap();
+        let content = socket.next().await.unwrap().unwrap();
+        assert!(content.into_text().unwrap().contains("clientContent"));
+        for (index, part) in ["one-", "two-", "three-", "four"].iter().enumerate() {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let turn_complete = index == 3;
+            socket
+                .send(Message::Text(
+                    json!({
+                        "serverContent": {
+                            "modelTurn": {"parts": [{"text": part}]},
+                            "turnComplete": turn_complete,
+                        }
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        }
+        let _ = socket.close(None).await;
+    });
+    let adapter = adapter(
+        format!("http://{address}/v1beta"),
+        GeminiAdapterOptions {
+            stream_mode: GeminiStreamMode::RealtimeWebSocket,
+            ..Default::default()
+        },
+    )
+    .with_live_timeout_policy(ProviderHttpClientConfig {
+        timeout: std::time::Duration::from_millis(300),
+        connect_timeout: std::time::Duration::from_secs(2),
+    });
+    let mut stream = adapter
+        .complete_stream(request("gemini-3.8-live"))
+        .await
+        .unwrap();
+    let mut text = String::new();
+    let mut completed = false;
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            CompletionStreamEvent::TextDelta { delta, .. } => text.push_str(&delta),
+            CompletionStreamEvent::Completed { .. } => completed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(text, "one-two-three-four");
+    assert!(completed);
+    peer.await.unwrap();
+}

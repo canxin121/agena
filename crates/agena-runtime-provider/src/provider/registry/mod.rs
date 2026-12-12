@@ -528,17 +528,20 @@ fn dependency_failure(error: &ProviderError) -> bool {
     };
     match error {
         ProviderError::Http(error) => {
-            error.is_timeout()
-                || error.is_connect()
-                || error.is_body()
-                || error.is_request() && !error.is_builder() && !error.is_redirect()
-                || error
-                    .status()
-                    .is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
+            let classified = crate::provider::utils::classify_reqwest_error(error);
+            (classified.retryable
+                && matches!(
+                    classified.kind,
+                    Connection | RateLimited | Timeout | Unavailable
+                ))
+                || error.status().is_some_and(|status| {
+                    (status.is_server_error() && !matches!(status.as_u16(), 501 | 505))
+                        || status.as_u16() == 429
+                })
         }
         ProviderError::HttpStatus { status, kind, .. } => {
             !matches!(kind, Authentication | QuotaExceeded)
-                && (status.is_server_error()
+                && ((status.is_server_error() && !matches!(status.as_u16(), 501 | 505))
                     || matches!(status.as_u16(), 408 | 429)
                     || (status.is_success()
                         && matches!(kind, Connection | RateLimited | Timeout | Unavailable)))
@@ -606,7 +609,9 @@ mod performance;
 mod rejected_media_retry;
 mod reply_loop_guard;
 mod resolution;
-mod stream_watchdog;
+pub(crate) mod stream_watchdog;
+
+pub use stream_watchdog::record_stream_activity;
 
 impl Default for ProviderRegistry {
     fn default() -> Self {
@@ -628,6 +633,11 @@ impl ProviderRegistry {
     }
 
     /// Builds a `reqwest::Client` configured with Agena's user agent, same-origin redirect policy, and timeouts.
+    ///
+    /// `config.timeout` is applied via `read_timeout` (response headers and
+    /// inter-chunk body reads) rather than a total wall-clock cap so healthy
+    /// long-running streaming completions (SSE/NDJSON/event-stream) are never
+    /// aborted mid-response while actively transferring bytes.
     pub fn build_http_client(
         config: agena_provider::ProviderHttpClientConfig,
     ) -> Result<reqwest::Client, ProviderError> {
@@ -644,7 +654,7 @@ impl ProviderRegistry {
         reqwest::Client::builder()
             .user_agent(agena_domain::AGENA_USER_AGENT)
             .redirect(utils::same_origin_redirect_policy())
-            .timeout(config.timeout)
+            .read_timeout(config.timeout)
             .connect_timeout(config.connect_timeout)
             .build()
             .map_err(ProviderError::from)
@@ -660,7 +670,13 @@ impl ProviderRegistry {
 
     /// Registers a shared `ModelRuntime` with the default logical request timeout.
     pub fn register_arc(&mut self, provider: Arc<dyn ModelRuntime>) {
-        self.register_arc_with_timeout(provider, DEFAULT_LOGICAL_REQUEST_TIMEOUT);
+        let provider_id = provider.id().to_owned();
+        self.inventory
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&provider_id);
+        self.request_timeouts.remove(&provider_id);
+        self.providers.insert(provider_id, provider);
     }
 
     /// Register a provider and retain the configured transport timeout as a floor
@@ -1303,5 +1319,94 @@ mod circuit_breaker_tests {
                 .unwrap()
                 .allows_retry()
         );
+    }
+
+    #[tokio::test]
+    async fn build_http_client_allows_active_stream_past_timeout_and_rejects_stalls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req = [0u8; 1024];
+                    let n = socket.read(&mut req).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&req[..n]);
+                    if head.starts_with("GET /active ") {
+                        // Active stream: 6 chunks spaced 100ms apart (600ms > 250ms read_timeout).
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n")
+                            .await;
+                        for index in 0..6 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            let payload = format!("chunk-{index}\n");
+                            let frame = format!("{:x}\r\n{}\r\n", payload.len(), payload);
+                            if socket.write_all(frame.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let _ = socket.flush().await;
+                        }
+                        let _ = socket.write_all(b"0\r\n\r\n").await;
+                        let _ = socket.flush().await;
+                    } else if head.starts_with("GET /hung-headers ") {
+                        // Hung headers: keep connection open until client disconnects.
+                        let _ = socket.read(&mut req).await;
+                    } else if head.starts_with("GET /stalled-body ") {
+                        // Stalled body: send headers + first chunk, then stall until client disconnects.
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                            .await;
+                        let _ = socket.flush().await;
+                        let _ = socket.read(&mut req).await;
+                    }
+                });
+            }
+        });
+
+        let client =
+            ProviderRegistry::build_http_client(agena_provider::ProviderHttpClientConfig {
+                timeout: Duration::from_millis(250),
+                connect_timeout: Duration::from_secs(2),
+            })
+            .unwrap();
+
+        let response = client
+            .get(format!("http://{addr}/active"))
+            .send()
+            .await
+            .unwrap();
+        let body = response.text().await.unwrap();
+        assert_eq!(
+            body,
+            "chunk-0\nchunk-1\nchunk-2\nchunk-3\nchunk-4\nchunk-5\n"
+        );
+
+        let header_err = client
+            .get(format!("http://{addr}/hung-headers"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            header_err.is_timeout(),
+            "expected header timeout, got {header_err}"
+        );
+
+        let response = client
+            .get(format!("http://{addr}/stalled-body"))
+            .send()
+            .await
+            .unwrap();
+        let body_err = response.text().await.unwrap_err();
+        assert!(
+            body_err.is_timeout(),
+            "expected stalled body timeout, got {body_err}"
+        );
+
+        server.abort();
     }
 }

@@ -1537,6 +1537,20 @@ async fn handle_request(
             {
                 return;
             }
+            if index > 0
+                && let Some(delay) = prepared.chunk_delay
+            {
+                let keep_going = tokio::select! {
+                    biased;
+                    _ = producer_state.shutdown.cancelled() => false,
+                    _ = producer_state.fatal.cancelled() => false,
+                    _ = tx.closed() => false,
+                    _ = tokio::time::sleep(delay) => true,
+                };
+                if !keep_going {
+                    return;
+                }
+            }
             let sent = tokio::select! {
                 biased;
                 _ = producer_state.shutdown.cancelled() => false,

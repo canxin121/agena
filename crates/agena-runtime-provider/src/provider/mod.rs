@@ -9,7 +9,7 @@ pub mod chat_wire;
 pub mod core;
 pub mod media_input;
 mod multi_adapter;
-mod registry;
+pub(crate) mod registry;
 mod tool_mode;
 pub mod utils;
 pub mod wire_message;
@@ -30,5 +30,5 @@ pub use credential::{
 };
 pub use multi_adapter::MultiAdapterProvider;
 pub use multi_adapter::ProviderModelRoute;
-pub use registry::ProviderRegistry;
+pub use registry::{ProviderRegistry, record_stream_activity};
 pub use wire_message::project_classifier_input_run_text;

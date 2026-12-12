@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Default provider request timeout in seconds.
+/// Default provider request/read inactivity timeout in seconds.
 pub const DEFAULT_PROVIDER_REQUEST_TIMEOUT_SECS: u64 = 120;
 /// Default provider connect timeout in seconds.
 pub const DEFAULT_PROVIDER_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -13,7 +13,10 @@ pub const DEFAULT_PROVIDER_CONNECT_TIMEOUT_SECS: u64 = 15;
 #[serde(default, deny_unknown_fields)]
 /// Network configuration for provider requests.
 pub struct ProviderNetworkConfig {
+    /// Response header and per-read/idle inactivity timeout in seconds.
+    /// Active streaming responses reset this timer as data arrives.
     pub request_timeout_secs: u64,
+    /// TCP/TLS connection timeout in seconds.
     pub connect_timeout_secs: u64,
 }
 

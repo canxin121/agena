@@ -611,7 +611,15 @@ impl GeminiAdapter {
 
             let mut output = GeminiOutput::default();
             loop {
-                let mut frame = read_live(&mut socket, request_deadline, "turnComplete").await?;
+                let frame_deadline = Instant::now()
+                    .checked_add(timeouts.timeout)
+                    .ok_or_else(|| {
+                        ProviderError::Config(
+                            "Gemini Live frame timeout exceeds the clock range".to_owned(),
+                        )
+                    })?;
+                let mut frame = read_live(&mut socket, frame_deadline, "turnComplete").await?;
+                agena_runtime_provider::record_stream_activity();
                 frame.check_for_errors(model.as_ref())?;
                 if let Some(usage) = frame.usage_metadata.as_mut() {
                     usage.candidates_token_count = usage.response_token_count.or(usage.candidates_token_count);
@@ -645,7 +653,11 @@ impl GeminiAdapter {
                 provider_metadata,
                 end_turn: None,
             };
-            let _ = timeout_at(request_deadline, socket.close(None)).await;
+            if let Some(close_deadline) = Instant::now()
+                .checked_add(timeouts.connect_timeout.min(timeouts.timeout))
+            {
+                let _ = timeout_at(close_deadline, socket.close(None)).await;
+            }
         };
         Ok(Box::pin(stream))
     }
@@ -1152,37 +1164,81 @@ fn live_timeout(phase: &str) -> ProviderError {
 }
 
 fn live_socket_error(phase: &str, error: &tungstenite::Error) -> ProviderError {
-    let (kind, retryable) = match error {
-        tungstenite::Error::Capacity(_) => (ProviderErrorKind::MalformedResponse, false),
-        tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_) => {
-            (ProviderErrorKind::MalformedResponse, true)
-        }
-        _ => (ProviderErrorKind::Connection, true),
+    let (kind, retryable, summary) = match error {
+        tungstenite::Error::Capacity(_) => (
+            ProviderErrorKind::MalformedResponse,
+            false,
+            format!("Gemini Live response exceeded the websocket message limit during {phase}."),
+        ),
+        tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_) => (
+            ProviderErrorKind::MalformedResponse,
+            true,
+            format!("Gemini Live websocket protocol error during {phase}."),
+        ),
+        tungstenite::Error::Url(_) | tungstenite::Error::HttpFormat(_) => (
+            ProviderErrorKind::Misconfiguration,
+            false,
+            format!("Gemini Live websocket request is misconfigured during {phase}."),
+        ),
+        tungstenite::Error::Tls(_) => (
+            ProviderErrorKind::Connection,
+            false,
+            format!(
+                "Could not establish a secure Gemini Live websocket connection during {phase}."
+            ),
+        ),
+        _ => (
+            ProviderErrorKind::Connection,
+            true,
+            format!("Gemini Live websocket connection failed during {phase}."),
+        ),
     };
-    ProviderError::classified(
-        PROVIDER_ID,
-        kind,
-        format!("Gemini Live websocket failed during {phase}: {error}"),
-        retryable,
-    )
+    tracing::warn!(provider = PROVIDER_ID, phase, %error, ?kind, retryable, "Gemini Live websocket error");
+    ProviderError::classified(PROVIDER_ID, kind, summary, retryable)
 }
 
 fn live_closed(
     waiting_for: &str,
     frame: Option<tungstenite::protocol::CloseFrame>,
 ) -> ProviderError {
-    let mut message = format!("Gemini Live websocket closed before {waiting_for}");
     if let Some(frame) = frame {
-        message.push_str(&format!(
-            " (code={}, reason={:?})",
-            u16::from(frame.code),
-            frame.reason
-        ));
+        let code = u16::from(frame.code);
+        let safe_reason = agena_failure::diagnostic::scrubbed_preserve(frame.reason.as_str(), 120);
+        tracing::warn!(
+            provider = PROVIDER_ID,
+            waiting_for,
+            close_code = code,
+            reason = %frame.reason,
+            "Gemini Live websocket closed with frame"
+        );
+        let (kind, retryable, base) = match code {
+            1008 => (
+                ProviderErrorKind::Authentication,
+                false,
+                format!("Gemini Live rejected the session before {waiting_for}"),
+            ),
+            1003 | 1007 | 4000..=4999 => (
+                ProviderErrorKind::InvalidRequest,
+                false,
+                format!("Gemini Live rejected the request before {waiting_for}"),
+            ),
+            _ => (
+                ProviderErrorKind::MalformedResponse,
+                true,
+                format!("Gemini Live websocket closed before {waiting_for}"),
+            ),
+        };
+        let message = if safe_reason.is_empty() {
+            format!("{base} (code={code})")
+        } else {
+            format!("{base} (code={code}, reason={safe_reason:?})")
+        };
+        return ProviderError::classified(PROVIDER_ID, kind, message, retryable);
     }
     ProviderError::classified(
         PROVIDER_ID,
         ProviderErrorKind::MalformedResponse,
-        message,
+        format!("Gemini Live websocket closed before {waiting_for}."),
         true,
     )
 }

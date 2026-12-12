@@ -73,7 +73,7 @@ pub use provider::{
     CatalogedModelsProvider, ManagedCredential, ModelRuntime, MultiAdapterProvider,
     ProviderModelRoute, ProviderRegistry, ProviderRequestHeaderHook, ResolvedAuthMaterial,
     catalog_decoration_source, parse_sap_ai_core_service_key, project_classifier_input_run_text,
-    with_request_cancellation, with_request_header_hook,
+    record_stream_activity, with_request_cancellation, with_request_header_hook,
 };
 pub use provider_model_selection::*;
 pub use provider_priorities::*;
@@ -184,8 +184,10 @@ impl ProviderError {
                         ProviderErrorKind::Authentication
                             | ProviderErrorKind::QuotaExceeded
                             | ProviderErrorKind::ContextOverflow
+                            | ProviderErrorKind::InvalidRequest
                             | ProviderErrorKind::Misconfiguration
                             | ProviderErrorKind::ToolProtocolViolation
+                            | ProviderErrorKind::Internal
                     ),
                 );
         }
@@ -193,17 +195,7 @@ impl ProviderError {
             Self::HttpStatus { retryable, .. } | Self::ProviderClassified { retryable, .. } => {
                 *retryable
             }
-            Self::Http(error) => {
-                // Body/decode failures (connection dropped mid-response, invalid
-                // chunk encoding) are transient transport conditions exactly like
-                // timeouts and connect failures: they must enter the retry loop
-                // instead of failing the run immediately.
-                error.is_timeout()
-                    || error.is_connect()
-                    || error.is_body()
-                    || error.is_decode()
-                    || (error.is_request() && !error.is_builder() && !error.is_redirect())
-            }
+            Self::Http(error) => provider::utils::classify_reqwest_error(error).retryable,
             _ => false,
         }
     }
@@ -212,13 +204,11 @@ impl ProviderError {
     pub fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         match self {
             Self::HttpStatus { kind, .. } | Self::ProviderClassified { kind, .. } => Some(*kind),
-            Self::Http(error) if error.is_timeout() => Some(ProviderErrorKind::Timeout),
-            Self::Http(error) if error.is_decode() && !error.is_body() => {
-                Some(ProviderErrorKind::MalformedResponse)
-            }
-            Self::Http(_) => Some(ProviderErrorKind::Unavailable),
+            Self::Http(error) => Some(provider::utils::classify_reqwest_error(error).kind),
             Self::SerdeJson(_) => Some(ProviderErrorKind::MalformedResponse),
             Self::MediaBudgetExceeded { .. } => Some(ProviderErrorKind::InvalidRequest),
+            Self::Config(_) => Some(ProviderErrorKind::Misconfiguration),
+            Self::Internal(_) => Some(ProviderErrorKind::Internal),
             _ => None,
         }
     }
@@ -242,13 +232,23 @@ pub(crate) fn sanitize_reqwest_error(mut error: reqwest::Error) -> reqwest::Erro
 
 impl From<agena_provider::ToolStreamError> for ProviderError {
     fn from(error: agena_provider::ToolStreamError) -> Self {
-        Self::Provider(agena_failure::diagnostic::format_error_chain(&error))
+        Self::classified(
+            "provider",
+            ProviderErrorKind::ToolProtocolViolation,
+            agena_failure::diagnostic::format_error_chain(&error),
+            false,
+        )
     }
 }
 
 impl From<agena_provider::ProviderToolModeViolation> for ProviderError {
     fn from(error: agena_provider::ProviderToolModeViolation) -> Self {
-        Self::Provider(agena_failure::diagnostic::format_error_chain(&error))
+        Self::classified(
+            "provider",
+            ProviderErrorKind::ToolProtocolViolation,
+            agena_failure::diagnostic::format_error_chain(&error),
+            false,
+        )
     }
 }
 

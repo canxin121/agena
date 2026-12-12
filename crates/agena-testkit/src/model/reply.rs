@@ -150,6 +150,7 @@ pub struct Reply {
     hold_after: Option<usize>,
     hold_after_text: Option<usize>,
     fragment_bytes: Option<usize>,
+    chunk_delay: Option<std::time::Duration>,
     invalid: Option<String>,
     /// This reply is a `tools_call` that needs its tool's help in the current
     /// context. The scripted model answers the gate itself instead of making
@@ -203,6 +204,7 @@ impl Reply {
             hold_after: None,
             hold_after_text: None,
             fragment_bytes: None,
+            chunk_delay: None,
             invalid: None,
             read_required_help: false,
         }
@@ -412,6 +414,12 @@ impl Reply {
         self
     }
 
+    /// Delay between consecutive HTTP body chunks (for streaming timeout tests).
+    pub fn chunk_delay(mut self, delay: std::time::Duration) -> Self {
+        self.chunk_delay = Some(delay);
+        self
+    }
+
     pub fn status(mut self, status: u16) -> Self {
         self.status = status;
         self
@@ -603,6 +611,7 @@ impl Reply {
             headers,
             chunks,
             hold_after,
+            chunk_delay: self.chunk_delay,
         })
     }
 }
@@ -612,6 +621,7 @@ pub(super) struct PreparedReply {
     pub headers: HeaderMap,
     pub chunks: Vec<Bytes>,
     pub hold_after: Option<usize>,
+    pub chunk_delay: Option<std::time::Duration>,
 }
 
 pub(super) fn encode_completion(

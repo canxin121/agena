@@ -1767,7 +1767,13 @@ fn responses_event_type(event: &serde_json::Value) -> Option<&str> {
 mod error_classification;
 pub(crate) use error_classification::provider_error_diagnostic;
 use error_classification::stream_error_from_event;
-pub use error_classification::{classify_http_response_error, retry_after_from_headers};
+pub use error_classification::{
+    BILLING_REQUIRED_SUMMARY, CONTENT_FILTERED_SUMMARY, FIELD_TOO_LONG_SUMMARY,
+    MEDIA_REJECTED_SUMMARY, MODEL_NOT_AVAILABLE_SUMMARY, PAYLOAD_TOO_LARGE_SUMMARY,
+    REASONING_CONTENT_TOO_LONG_SUMMARY, ReqwestErrorClassification, TOOLS_UNSUPPORTED_SUMMARY,
+    UNSUPPORTED_OPERATION_SUMMARY, classify_http_response_error, classify_reqwest_error,
+    retry_after_from_headers, strip_request_id_tags, user_presentation_key_for_provider_summary,
+};
 
 // ─── Wire deserialization helpers ─────────────────────────────────────────────
 

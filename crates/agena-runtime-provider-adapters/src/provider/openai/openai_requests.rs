@@ -37,6 +37,7 @@ struct OpenAiChatStreamChunk {
     #[serde(rename = "type")]
     kind: Option<String>,
     code: Option<Value>,
+    param: Option<String>,
     message: Option<String>,
     status: Option<Value>,
     should_retry: Option<Value>,
@@ -460,7 +461,7 @@ impl OpenAiTransport {
                 };
                 if (chunk.error.is_some() || matches!(chunk.kind.as_deref(), Some("error" | "response.failed")))
                     && let Some(error) = utils::chat_stream_error(&provider_name, &json!({
-                        "type": chunk.kind, "error": chunk.error, "code": chunk.code,
+                        "type": chunk.kind, "error": chunk.error, "code": chunk.code, "param": chunk.param,
                         "message": chunk.message, "status": chunk.status, "should_retry": chunk.should_retry,
                     }))
                 {

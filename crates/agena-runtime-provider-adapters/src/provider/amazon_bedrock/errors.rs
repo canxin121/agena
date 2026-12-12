@@ -140,6 +140,11 @@ impl AwsError {
                         false,
                         "The upstream Amazon Bedrock model denied access.",
                     ),
+                    Some(400..=499) if context_overflow(message) => (
+                        ContextOverflow,
+                        false,
+                        "Input exceeds the Amazon Bedrock model's context window.",
+                    ),
                     Some(400..=499) => (
                         InvalidRequest,
                         false,
@@ -170,7 +175,8 @@ pub(super) async fn classify_http_error(
         utils::MAX_PROVIDER_ERROR_RESPONSE_BYTES,
         "Bedrock error response",
     )
-    .await?;
+    .await
+    .unwrap_or_default();
     utils::adapter_log_http_response_open(PROVIDER_ID, ADAPTER_KIND, operation, status, &headers);
     Ok(http_error(status, &headers, &body, static_credentials))
 }
@@ -215,12 +221,34 @@ pub(super) fn http_error(
         {
             *kind = aws.kind;
             *retryable = aws.retryable;
-            // Retain the bounded request identifiers from the shared HTTP diagnostic.
+            // Retain the bounded request identifiers from the shared HTTP diagnostic,
+            // and keep a more specific safe summary (e.g. model-not-available or
+            // media-rejection) instead of replacing it with a generic Bedrock rejection.
             let request_ids = body
                 .find(" [")
                 .map(|start| &body[start..])
                 .unwrap_or_default();
-            *body = format!("{}{request_ids}", aws.summary);
+            let base_summary = utils::strip_request_id_tags(body);
+            let keep_specific = aws.kind == Kind::InvalidRequest
+                && matches!(
+                    aws.summary,
+                    "Amazon Bedrock rejected the request."
+                        | "The upstream Amazon Bedrock model rejected the request."
+                )
+                && matches!(
+                    base_summary,
+                    utils::MODEL_NOT_AVAILABLE_SUMMARY
+                        | utils::MEDIA_REJECTED_SUMMARY
+                        | utils::CONTENT_FILTERED_SUMMARY
+                        | utils::TOOLS_UNSUPPORTED_SUMMARY
+                        | utils::PAYLOAD_TOO_LARGE_SUMMARY
+                );
+            let chosen = if keep_specific {
+                base_summary
+            } else {
+                aws.summary
+            };
+            *body = format!("{chosen}{request_ids}");
         }
         return (classified, aws.credential_rejected);
     }
@@ -328,6 +356,11 @@ fn context_overflow(message: &str) -> bool {
         "context length",
         "too many tokens",
         "input is too long",
+        "prompt is too long",
+        "maximum number of tokens",
+        "maximum context length",
+        "exceeds the context window",
+        "token limit exceeded",
     ]
     .iter()
     .any(|phrase| message.contains(phrase))

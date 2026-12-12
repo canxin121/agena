@@ -117,6 +117,9 @@ impl AmazonBedrockAdapter {
             let mut fallback_request = Some(request);
             let mut reducer = ConverseStream::new(model);
             while let Some(item) = receiver.next().await {
+                if item.is_ok() {
+                    agena_runtime_provider::record_stream_activity();
+                }
                 let result = item.map_err(|error| aws_stream_error(error, static_credentials))
                     .and_then(|event| reducer.apply(event, static_credentials));
                 match result {

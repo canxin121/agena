@@ -186,24 +186,39 @@ pub(super) fn classify_google_rpc_error(
         ),
         StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN => {
             let google = classify_google_interactions_error(status.as_u16(), None, body, model);
-            let message = match google.kind {
-                ProviderErrorKind::QuotaExceeded => {
-                    format!("Daily limit reached for {model}. Check your Gemini API quota.")
-                }
-                ProviderErrorKind::RateLimited => "Google rate limit exceeded.".to_owned(),
-                ProviderErrorKind::Unavailable => {
-                    "The Google API is disabled for this project.".to_owned()
-                }
+            let (kind, retryable, message) = match google.kind {
+                ProviderErrorKind::QuotaExceeded => (
+                    ProviderErrorKind::QuotaExceeded,
+                    false,
+                    format!("Daily limit reached for {model}. Check your Gemini API quota."),
+                ),
+                ProviderErrorKind::RateLimited => (
+                    ProviderErrorKind::RateLimited,
+                    true,
+                    "Google rate limit exceeded.".to_owned(),
+                ),
+                ProviderErrorKind::Unavailable => (
+                    ProviderErrorKind::Misconfiguration,
+                    false,
+                    "The Google API is disabled for this project.".to_owned(),
+                ),
                 _ => return generic,
             };
-            (google.kind, google.retryable, message)
+            (kind, retryable, message)
         }
         _ => return generic,
+    };
+    let request_ids = match &generic {
+        ProviderError::HttpStatus { body, .. } => body
+            .find(" [")
+            .map(|start| &body[start..])
+            .unwrap_or_default(),
+        _ => "",
     };
     ProviderError::HttpStatus {
         provider: provider.to_owned(),
         status,
-        body: message,
+        body: format!("{message}{request_ids}"),
         kind,
         retryable,
         retry_after: generic.retry_after(),
@@ -248,6 +263,7 @@ impl GoogleRpcCode {
                 "permission_denied" | "forbidden" => 403,
                 "resource_exhausted" | "rate_limit_exceeded" | "too_many_requests" => 429,
                 "not_found" => 404,
+                "unimplemented" => 501,
                 "invalid_argument" | "failed_precondition" | "invalid_request" => 400,
                 numeric => numeric
                     .parse::<u16>()

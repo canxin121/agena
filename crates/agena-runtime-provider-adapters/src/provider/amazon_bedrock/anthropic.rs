@@ -678,6 +678,7 @@ impl AmazonBedrockAdapter {
             let mut reducer = AnthropicStream::new(model, include_thinking);
             while let Some(item) = receiver.next().await {
                 let event = item.map_err(|error| aws_stream_error(error, static_credentials))?;
+                agena_runtime_provider::record_stream_activity();
                 utils::adapter_log_stream_event(PROVIDER_ID, ADAPTER_KIND, OPERATION, &event);
                 if let Some(error) = utils::chat_stream_error(PROVIDER_ID, &event) {
                     Err(error)?;
@@ -1159,12 +1160,10 @@ fn validate_image_size(base64: &str) -> Result<(), ProviderError> {
     // The AWS limit applies to the binary image, before its base64 expansion.
     let bytes = base64.trim_end_matches('=').len().saturating_mul(3) / 4;
     if bytes > INVOKE_IMAGE_LIMIT {
-        return Err(ProviderError::classified(
-            PROVIDER_ID,
-            agena_provider::ProviderErrorKind::InvalidRequest,
-            format!("Bedrock Anthropic image exceeds the {INVOKE_IMAGE_LIMIT}-byte limit"),
-            false,
-        ));
+        return Err(ProviderError::MediaBudgetExceeded {
+            protocol: "Bedrock Anthropic image",
+            limit: INVOKE_IMAGE_LIMIT,
+        });
     }
     Ok(())
 }
@@ -1193,12 +1192,10 @@ fn validate_invoke_image_blocks(
 
 fn validate_invoke_body_size(bytes: usize) -> Result<(), ProviderError> {
     if bytes > INVOKE_BODY_LIMIT {
-        return Err(ProviderError::classified(
-            PROVIDER_ID,
-            agena_provider::ProviderErrorKind::InvalidRequest,
-            format!("Bedrock Invoke request body exceeds the {INVOKE_BODY_LIMIT}-byte limit"),
-            false,
-        ));
+        return Err(ProviderError::MediaBudgetExceeded {
+            protocol: "Bedrock Invoke request body",
+            limit: INVOKE_BODY_LIMIT,
+        });
     }
     Ok(())
 }

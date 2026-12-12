@@ -451,9 +451,10 @@ impl OpenAiTransport {
             ProviderError::ProviderClassified { message, .. } => message,
             _ => return false,
         };
-        message.contains("array_above_max_length")
-            && message.contains("input[")
-            && message.contains(".content")
+        message.contains(utils::REASONING_CONTENT_TOO_LONG_SUMMARY)
+            || (message.contains("array_above_max_length")
+                && message.contains("input[")
+                && message.contains(".content"))
     }
 
     fn append_responses_items_for_message<'a>(

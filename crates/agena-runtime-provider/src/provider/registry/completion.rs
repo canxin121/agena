@@ -997,10 +997,8 @@ impl ProviderRegistry {
         let replay_safe = replay_policy.enabled(provider_resume_policy);
 
         let model_media_key = format!("{}/{}", model.provider_id, model.model_id);
-        let proactive_omitted = super::rejected_media_retry::sanitize_remembered_media(
-            &model_media_key,
-            &mut request,
-        );
+        let proactive_omitted =
+            super::rejected_media_retry::sanitize_remembered_media(&model_media_key, &mut request);
         if proactive_omitted > 0 {
             tracing::info!(
                 provider_id = %model.provider_id,
@@ -1009,7 +1007,9 @@ impl ProviderRegistry {
                 "omitted previously rejected media attachments from outbound request"
             );
         }
-        let watchdog_cfg = super::stream_watchdog::resolve_stream_watchdog_config();
+        let watchdog_cfg = super::stream_watchdog::resolve_stream_watchdog_config(
+            self.request_timeouts.get(&key.provider_id).copied(),
+        );
 
         let stream = async_stream::try_stream! {
             let provider_id = model.provider_id.as_ref();
@@ -1054,13 +1054,18 @@ impl ProviderRegistry {
                 let mut saw_first_event = false;
                 let mut resume_tracker = super::stream_watchdog::SystemResumeTracker::now();
                 let mut loop_guard = super::reply_loop_guard::ReplyLoopGuard::default();
+                let activity = super::stream_watchdog::StreamActivity::new();
 
                 let startup = within_request_deadline(provider_id, deadline,
-                    super::stream_watchdog::await_with_watchdog(
-                        provider_id,
-                        false,
-                        watchdog_cfg.timeout_for(false),
-                        provider.complete_stream_for_adapter(key.adapter_id.as_ref(), request.clone()),
+                    super::stream_watchdog::scope_stream_activity(
+                        activity.clone(),
+                        super::stream_watchdog::await_with_watchdog(
+                            provider_id,
+                            false,
+                            watchdog_cfg.timeout_for(false),
+                            Some(activity.as_ref()),
+                            provider.complete_stream_for_adapter(key.adapter_id.as_ref(), request.clone()),
+                        ),
                     )
                 ).await.and_then(|res| res);
                 let error = match startup {
@@ -1072,14 +1077,20 @@ impl ProviderRegistry {
                             let resumed = resume_tracker.detect_resume();
                             let (event_timeout, _) =
                                 watchdog_cfg.timeout_with_resume(saw_first_event, resumed);
-                            let item = within_request_deadline(provider_id, deadline, async {
+                            // Once the HTTP stream is open, per-read/idle timeouts (reqwest
+                            // `read_timeout` + `stream_watchdog` with wire activity tracking)
+                            // guard against stalls without imposing a total wall-clock cap on
+                            // healthy long-running reasoning or code-generation streams.
+                            let item = super::stream_watchdog::scope_stream_activity(
+                                activity.clone(),
                                 super::stream_watchdog::await_with_watchdog(
                                     provider_id,
                                     saw_first_event,
                                     event_timeout,
+                                    Some(activity.as_ref()),
                                     upstream.next(),
-                                ).await
-                            }).await;
+                                ),
+                            ).await;
                             let mut event = match item {
                                 Ok(Some(Ok(event))) => event,
                                 Ok(Some(Err(error))) | Err(error) => break error,

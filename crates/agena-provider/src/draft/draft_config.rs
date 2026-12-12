@@ -73,7 +73,7 @@ impl From<ProviderConfiguredAuth> for ProviderDraftAuth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderNetworkDraft {
-    /// Overall HTTP request timeout in seconds.
+    /// Response header and per-read/idle inactivity timeout in seconds.
     pub request_timeout_secs: u64,
     /// TCP/TLS connection timeout in seconds.
     pub connect_timeout_secs: u64,

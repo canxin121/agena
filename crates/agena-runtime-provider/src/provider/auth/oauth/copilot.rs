@@ -88,9 +88,27 @@ impl PollResult {
 
         match self.error.as_deref() {
             Some("authorization_pending") | Some("slow_down") => Ok(None),
-            Some(error) => Err(ProviderError::Provider(format!(
-                "github copilot device oauth failed: {error}"
-            ))),
+            Some("expired_token") => Err(ProviderError::classified(
+                "github-copilot",
+                agena_provider::ProviderErrorKind::Authentication,
+                "GitHub Copilot device authorization expired. Start sign-in again.",
+                false,
+            )),
+            Some("access_denied") => Err(ProviderError::classified(
+                "github-copilot",
+                agena_provider::ProviderErrorKind::Authentication,
+                "GitHub Copilot sign-in was cancelled or denied.",
+                false,
+            )),
+            Some(error) => {
+                tracing::warn!(oauth_error = error, "GitHub Copilot device OAuth failed");
+                Err(ProviderError::classified(
+                    "github-copilot",
+                    agena_provider::ProviderErrorKind::Authentication,
+                    "GitHub Copilot sign-in failed. Start sign-in again.",
+                    false,
+                ))
+            }
             None => Ok(None),
         }
     }

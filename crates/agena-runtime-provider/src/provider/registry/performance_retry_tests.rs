@@ -211,3 +211,176 @@ fn replay_holds_new_content_until_all_prefixes_match() {
     assert!(prefix.aligned());
     assert_eq!(prefix.matched_events, 3);
 }
+
+struct LongActiveStream {
+    model: ModelId,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for LongActiveStream {
+    fn id(&self) -> &str {
+        "long-active-fixture"
+    }
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+    async fn complete(&self, _: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+        unreachable!("streaming fixture")
+    }
+    async fn complete_stream(
+        &self,
+        _: CompletionRequest,
+    ) -> Result<CompletionEventStream, ProviderError> {
+        let provider_id = ProviderId::new(self.id());
+        let model = self.model.clone();
+        Ok(Box::pin(async_stream::try_stream! {
+            // 5 reasoning chunks * 60ms = 300ms (> 150ms configured provider timeout).
+            for index in 0..5 {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                yield CompletionStreamEvent::ThinkingDelta {
+                    provider_id: provider_id.clone(),
+                    model: model.clone(),
+                    delta: format!("thought-{index};"),
+                };
+            }
+            // Simulate 300ms of buffered OpenAI Responses `function_call_arguments.delta`
+            // frames (no semantic CompletionStreamEvent emitted yet, but wire activity arrives).
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                super::super::stream_watchdog::record_stream_activity();
+            }
+            yield CompletionStreamEvent::ToolCallSnapshot {
+                provider_id: provider_id.clone(),
+                model: model.clone(),
+                stream_key: "idx:1".to_owned(),
+                id: Some("call_1".to_owned()),
+                name: Some("tools_list".to_owned()),
+                arguments_json: "{}".to_owned(),
+                authoritative: true,
+            };
+            yield CompletionStreamEvent::Completed {
+                provider_id,
+                model,
+                finish_reason: Some(agena_provider::CompletionFinishReason::ToolCalls),
+                usage: None,
+                provider_metadata: None,
+                end_turn: None,
+            };
+        }))
+    }
+}
+
+struct StalledStream {
+    model: ModelId,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for StalledStream {
+    fn id(&self) -> &str {
+        "stalled-fixture"
+    }
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+    async fn complete(&self, _: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+        unreachable!("streaming fixture")
+    }
+    async fn complete_stream(
+        &self,
+        _: CompletionRequest,
+    ) -> Result<CompletionEventStream, ProviderError> {
+        let provider_id = ProviderId::new(self.id());
+        let model = self.model.clone();
+        Ok(Box::pin(async_stream::try_stream! {
+            yield CompletionStreamEvent::ThinkingDelta {
+                provider_id,
+                model,
+                delta: "started".to_owned(),
+            };
+            std::future::pending::<()>().await;
+        }))
+    }
+}
+
+#[tokio::test]
+async fn active_stream_outlives_configured_timeout_and_buffered_tool_streaming() {
+    let mut registry = ProviderRegistry::new();
+    registry.register_arc_with_timeout(
+        Arc::new(LongActiveStream {
+            model: ModelId::new("test-model"),
+        }),
+        Duration::from_millis(150),
+    );
+    let request: CompletionRequest = serde_json::from_value(serde_json::json!({
+        "model": "test-model",
+        "messages": [],
+        "tools": [{
+            "name": "tools_list",
+            "description": "List tools",
+            "input_schema": {"type": "object", "properties": {}},
+            "output_schema": {"type": "object"}
+        }]
+    }))
+    .unwrap();
+    let mut stream = registry
+        .complete_stream(&ModelRef::new("long-active-fixture", "test-model"), request)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.unwrap());
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, CompletionStreamEvent::ToolCallSnapshot { name: Some(n), .. } if n == "tools_list")),
+        "expected buffered tool call snapshot after 600ms of active streaming: {events:?}"
+    );
+    assert!(matches!(
+        events.last(),
+        Some(CompletionStreamEvent::Completed { .. })
+    ));
+}
+
+#[tokio::test]
+async fn stalled_stream_honors_configured_provider_request_timeout() {
+    let mut registry = ProviderRegistry::new();
+    registry.retry_policy = super::super::RequestRetryPolicy {
+        max_retries: 0,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+    };
+    registry.register_arc_with_timeout(
+        Arc::new(StalledStream {
+            model: ModelId::new("test-model"),
+        }),
+        Duration::from_millis(180),
+    );
+    let request: CompletionRequest = serde_json::from_value(serde_json::json!({
+        "model": "test-model",
+        "messages": [],
+    }))
+    .unwrap();
+    let started = tokio::time::Instant::now();
+    let mut stream = registry
+        .complete_stream(&ModelRef::new("stalled-fixture", "test-model"), request)
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        CompletionStreamEvent::ThinkingDelta { .. }
+    ));
+    let err = stream.next().await.unwrap().unwrap_err();
+    let elapsed = started.elapsed();
+    assert_eq!(err.provider_error_kind(), Some(ProviderErrorKind::Timeout));
+    assert!(
+        elapsed >= Duration::from_millis(150) && elapsed < Duration::from_secs(2),
+        "watchdog did not match configured 180ms provider timeout: {elapsed:?}"
+    );
+}

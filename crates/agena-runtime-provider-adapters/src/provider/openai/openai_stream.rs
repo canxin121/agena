@@ -79,6 +79,7 @@ pub(super) struct ResponsesStreamEvent {
     status: Option<Value>,
     error: Option<Value>,
     code: Option<Value>,
+    param: Option<String>,
     message: Option<String>,
     should_retry: Option<Value>,
 }
@@ -124,6 +125,7 @@ impl ResponsesStreamEvent {
                     "error": self.error,
                     "response": { "error": nested_error },
                     "code": self.code,
+                    "param": self.param,
                     "message": self.message,
                     "status": self.status,
                     "should_retry": self.should_retry,

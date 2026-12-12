@@ -293,6 +293,14 @@ fn adapter_models_failure(
             RecoveryDirective::Retry,
             "The provider is rate-limiting model discovery. Try again shortly.",
         ),
+        Some(ProviderErrorKind::QuotaExceeded) => (
+            "provider.quota_exceeded",
+            FailureCategory::QuotaExceeded,
+            FailureResponsibility::Caller,
+            RetryDirective::AfterUserAction,
+            RecoveryDirective::ChooseAlternative,
+            "The provider quota has been reached while listing models. Check your plan or billing settings.",
+        ),
         Some(ProviderErrorKind::Timeout | ProviderErrorKind::Connection) => (
             "provider.connection_failed",
             FailureCategory::Timeout,
@@ -300,6 +308,14 @@ fn adapter_models_failure(
             RetryDirective::Backoff,
             RecoveryDirective::Retry,
             "The provider could not be reached in time. Check the connection and try again.",
+        ),
+        Some(ProviderErrorKind::MalformedResponse | ProviderErrorKind::ToolProtocolViolation) => (
+            "provider.invalid_response",
+            FailureCategory::ProtocolFailure,
+            FailureResponsibility::Dependency,
+            RetryDirective::AfterRefresh,
+            RecoveryDirective::Retry,
+            "The provider returned an invalid model catalog response.",
         ),
         Some(ProviderErrorKind::Misconfiguration | ProviderErrorKind::InvalidRequest) => (
             "provider.misconfigured",

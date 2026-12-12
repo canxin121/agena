@@ -326,12 +326,23 @@ fn framed_stream<T: Send + 'static>(
     decode: impl Fn(RawFrame) -> Result<Option<T>, ProviderJsonStreamError> + Send + Sync + 'static,
 ) -> ProviderStream<T> {
     let decode = Arc::new(decode);
+    let activity = crate::provider::registry::stream_watchdog::current_stream_activity();
     Box::pin(try_stream! {
         let mut decoder = FrameDecoder::new(framing);
         let mut stream = response.bytes_stream();
         loop {
             let (chunk, eof) = match stream.next().await {
-                Some(chunk) => (chunk.map_err(ProviderJsonStreamError::from)?, false),
+                Some(chunk) => {
+                    let chunk = chunk.map_err(ProviderJsonStreamError::from)?;
+                    if !chunk.is_empty() {
+                        if let Some(activity) = activity.as_ref() {
+                            activity.record();
+                        } else {
+                            crate::record_stream_activity();
+                        }
+                    }
+                    (chunk, false)
+                }
                 None => (bytes::Bytes::new(), true),
             };
             tokio::task::consume_budget().await;

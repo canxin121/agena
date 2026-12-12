@@ -182,6 +182,134 @@ async fn builtin_api_key_stages_promotes_survives_provider_rename_and_deletes() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_studio_saves_custom_api_with_zero_models_and_manual_model_after_failed_discovery()
+-> TestResult {
+    const KEY: &str = "custom-api-zero-models-key";
+    const PROVIDER: &str = "custom-relay";
+    const CHAT_ADAPTER: &str = "openai_chat_completions";
+    const MANUAL_MODEL: &str = "manual-relay-model";
+    fixture()
+        .run(|case| async move {
+            let http = case.http().await;
+
+            // Single-step inline API key staging used by the rewritten Provider Studio.
+            let completed: ProviderAuthFlowResponse = http
+                .start_provider_auth_flow(&json!({
+                    "method_id": API_KEY_METHOD,
+                    "flow_id": "api_key",
+                    "config": {},
+                    "form_values": {"api_key": KEY},
+                    "staged": true,
+                }))
+                .await?
+                .require_success()?
+                .json()?;
+            let flow_id = completed.flow_id.clone();
+            let staged = staged_credential(completed, &flow_id, API_KEY_METHOD, None)?;
+            let id = &staged.credential_id;
+
+            // Save the custom API provider with zero models listed.
+            let draft = provider_draft(&http, PROVIDER, case.model().base_url(), &staged).await?;
+            let saved: ProviderStudioSaveResult = http
+                .send_json(
+                    Method::POST,
+                    STUDIO_SAVE,
+                    &json!({
+                        "draft": draft,
+                        "adapter_models": [],
+                        "selected_adapter_ids": [CHAT_ADAPTER],
+                        "selected_model_keys": [],
+                        "model_config_values": {},
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert!(matches!(
+                saved,
+                ProviderStudioSaveResult::ProviderDraftSaved {
+                    ref provider_id,
+                    ref promoted_credential_id,
+                } if provider_id == PROVIDER && promoted_credential_id.as_ref() == Some(id)
+            ));
+
+            let config = saved_config(&case, &[KEY]).await?;
+            assert_eq!(config["providers"][PROVIDER]["auth"]["credential_id"], json!(id));
+            assert_eq!(
+                config["providers"][PROVIDER]["adapters"][CHAT_ADAPTER]["enabled"],
+                json!(true)
+            );
+            assert!(
+                config["providers"][PROVIDER]["adapters"][CHAT_ADAPTER]["models"]
+                    .as_object()
+                    .is_none_or(|models| models.is_empty())
+            );
+
+            // Re-saving with a failed live discovery listing AND a manually selected model
+            // must persist the manually added model instead of dropping the adapter's models.
+            let reloaded: ProviderConfigDraft = http
+                .get(&format!("{STUDIO_DRAFT}?provider_id={PROVIDER}"))
+                .await?
+                .require_success()?
+                .json()?;
+            let manual_key = format!("{CHAT_ADAPTER}\u{1f}{MANUAL_MODEL}");
+            let saved_manual: ProviderStudioSaveResult = http
+                .send_json(
+                    Method::POST,
+                    STUDIO_SAVE,
+                    &json!({
+                        "draft": reloaded,
+                        "adapter_models": [{
+                            "adapter_id": CHAT_ADAPTER,
+                            "enabled": true,
+                            "models": [{
+                                "id": MANUAL_MODEL,
+                                "provider_id": PROVIDER,
+                                "adapter_id": CHAT_ADAPTER,
+                                "capabilities": {},
+                                "metadata": {},
+                                "thinking_modes": [],
+                                "speed_modes": {},
+                                "native_compaction": true,
+                            }],
+                            "failure": {
+                                "id": "00000000-0000-0000-0000-000000000001",
+                                "code": "provider.unavailable",
+                                "category": "dependency_unavailable",
+                                "responsibility": "dependency",
+                                "retry": "backoff",
+                                "recovery": "retry",
+                                "impact": "request_rejected",
+                                "user": { "key": "provider-unavailable", "fallback": "404 Not Found" },
+                            },
+                        }],
+                        "selected_adapter_ids": [CHAT_ADAPTER],
+                        "selected_model_keys": [manual_key],
+                        "model_config_values": {},
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert!(matches!(
+                saved_manual,
+                ProviderStudioSaveResult::ProviderDraftSaved { ref provider_id, .. }
+                if provider_id == PROVIDER
+            ));
+
+            let config = saved_config(&case, &[KEY]).await?;
+            assert!(
+                config["providers"][PROVIDER]["adapters"][CHAT_ADAPTER]["models"]
+                    .get(MANUAL_MODEL)
+                    .is_some(),
+                "manual model should be persisted even when adapter discovery reported a failure: {config}"
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stdio_auth_discovers_signs_and_rotates_the_vault_before_replay() -> TestResult {
     stdio_fixture()
         .expect_plugin(SPOOFER)

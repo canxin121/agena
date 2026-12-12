@@ -414,11 +414,26 @@ pub(crate) async fn save_provider_draft(
     let catalog_entries = catalog_entries_for_models(app, &adapter_models);
     for listing in &adapter_models {
         let adapter_id = &listing.adapter_id;
-        if listing.failure.is_some() || !selected.contains(adapter_id.as_str()) {
+        if !selected.contains(adapter_id.as_str()) {
+            continue;
+        }
+        let has_selected_models = listing.models.iter().any(|model| {
+            let selection_key = format!("{}\u{1f}{}", adapter_id, model.id);
+            selected_model_keys.contains(&selection_key)
+        });
+        if listing.failure.is_some() && !has_selected_models {
             continue;
         }
         let adapter = edit_adapter(&mut adapters, adapter_id, None)?;
-        let mut configured = JsonObject::new();
+        let mut configured = if listing.failure.is_some() {
+            adapter
+                .get("models")
+                .and_then(JsonValue::as_object)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            JsonObject::new()
+        };
         for model in &listing.models {
             let selection_key = format!("{}\u{1f}{}", adapter_id, model.id);
             if !selected_model_keys.contains(&selection_key) {

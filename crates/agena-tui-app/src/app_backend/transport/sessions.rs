@@ -792,13 +792,18 @@ impl TuiBackend {
                             }
                             continue;
                         }
-                        let incremental = if signal.kind == "external_agent_state_changed"
-                            || (signal.kind == "plugin"
-                                && signal
-                                    .payload
-                                    .get("kind")
-                                    .and_then(serde_json::Value::as_str)
-                                    == Some("plan.changed"))
+                        let incremental = if signal.kind == "external_agent_state_changed" {
+                            Some(LiveEvent {
+                                plan_changed: true,
+                                state_changed: true,
+                                ..LiveEvent::default()
+                            })
+                        } else if signal.kind == "plugin"
+                            && signal
+                                .payload
+                                .get("kind")
+                                .and_then(serde_json::Value::as_str)
+                                == Some("plan.changed")
                         {
                             Some(LiveEvent {
                                 plan_changed: true,

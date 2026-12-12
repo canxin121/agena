@@ -484,7 +484,7 @@ impl App {
             self.mark_session_schedules_changed(session_id);
             return;
         }
-        if live.plan_changed {
+        if live.plan_changed && !live.state_changed && !live.force_refresh {
             return;
         }
         if let Some((origin, part)) = live.part_update {

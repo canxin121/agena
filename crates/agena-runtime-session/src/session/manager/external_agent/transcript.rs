@@ -44,6 +44,7 @@ pub(super) struct Transcript {
     emitted_visible_output: bool,
     observed_compactions: Vec<String>,
     emitted_compactions: BTreeSet<String>,
+    observed_non_compacted_compaction: bool,
     turn_session_messages: Vec<String>,
     emitted_notices: BTreeSet<(String, String, Option<String>, Option<String>)>,
 }
@@ -89,6 +90,7 @@ impl Transcript {
         self.emitted_visible_output = false;
         self.observed_compactions.clear();
         self.emitted_compactions.clear();
+        self.observed_non_compacted_compaction = false;
         self.turn_session_messages.clear();
         self.emitted_notices.clear();
     }
@@ -498,6 +500,11 @@ impl Transcript {
             && let Some(cmd) = self.routed_command.take()
         {
             self.emit_silent_command_feedback(turn, &cmd).await?;
+        } else if let Some(cmd) = self.routed_command.take()
+            && cmd.eq_ignore_ascii_case("compact")
+            && !self.observed_non_compacted_compaction
+        {
+            self.refresh_context_after_compaction(&turn.round).await?;
         }
         Ok(())
     }
@@ -570,6 +577,14 @@ impl Transcript {
             self.pre_turn_context.as_ref(),
             self.state.context.as_ref(),
         );
+        if content.outcome.as_deref() == Some("compacted") {
+            self.refresh_context_after_compaction(&turn.round).await?;
+        } else if matches!(
+            content.outcome.as_deref(),
+            Some("unchanged" | "failed" | "cancelled")
+        ) {
+            self.observed_non_compacted_compaction = true;
+        }
         let encoded = compaction_notice_text(&content)?;
         let command = RequestId::new();
         persist(|| turn.attempt.notice(command, encoded.clone()))
@@ -610,6 +625,7 @@ impl Transcript {
                 self.pre_turn_context.as_ref(),
                 self.state.context.as_ref(),
             );
+            self.refresh_context_after_compaction(&turn.round).await?;
             let encoded = compaction_notice_text(&content)?;
             let command = RequestId::new();
             persist(|| turn.attempt.notice(command, encoded.clone()))
@@ -664,6 +680,19 @@ impl Transcript {
 
     pub(super) fn snapshot_state(&self) -> ExternalAgentState {
         self.state.clone()
+    }
+
+    async fn refresh_context_after_compaction(
+        &mut self,
+        round: &RoundHandle,
+    ) -> Result<(), AppError> {
+        let Some(reset) = post_compaction_context_reset(self.pre_turn_context, self.state.context)
+        else {
+            return Ok(());
+        };
+        self.state.context = Some(reset);
+        self.pre_turn_context = Some(reset);
+        self.persist_state(round).await
     }
 
     pub(super) fn cursor_tail(&self) -> Option<ExternalAgentCursorEntity> {
@@ -1263,6 +1292,31 @@ fn compaction_token_checkpoint(
     }))
 }
 
+fn post_compaction_context_reset(
+    before: Option<ExternalAgentContextUsage>,
+    after: Option<ExternalAgentContextUsage>,
+) -> Option<ExternalAgentContextUsage> {
+    let after = after?;
+    if after.used_tokens == 0 {
+        return None;
+    }
+    let stale_or_inflated = match before {
+        // Peers such as Antigravity emit `usage_update` for the compaction
+        // summarization request itself (`after >= before`) or omit a post-compact
+        // `usage_update` (`after == before`). Only retain `after` when the peer
+        // explicitly reported a strictly lower post-compaction token count.
+        Some(before) => after.used_tokens >= before.used_tokens,
+        // Without a pre-turn baseline, any non-zero usage observed during a
+        // compaction turn reflects the compaction request rather than the new
+        // compacted context.
+        None => true,
+    };
+    stale_or_inflated.then_some(ExternalAgentContextUsage {
+        used_tokens: 0,
+        window_tokens: after.window_tokens,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn silent_command_summary(
     agent_label: &str,
@@ -1746,6 +1800,48 @@ mod tests {
             reduced_content.checkpoint,
             Some(json!({"before_tokens": 9_767, "after_tokens": 3_200}))
         );
+    }
+
+    #[test]
+    fn post_compaction_context_reset_clears_stale_or_inflated_usage_only() {
+        let before = ExternalAgentContextUsage {
+            used_tokens: 9_767,
+            window_tokens: 1_048_576,
+        };
+        let inflated = ExternalAgentContextUsage {
+            used_tokens: 10_912,
+            window_tokens: 1_048_576,
+        };
+        let reduced = ExternalAgentContextUsage {
+            used_tokens: 3_200,
+            window_tokens: 1_048_576,
+        };
+        let zero = ExternalAgentContextUsage {
+            used_tokens: 0,
+            window_tokens: 1_048_576,
+        };
+
+        assert_eq!(
+            post_compaction_context_reset(Some(before), Some(inflated)),
+            Some(zero)
+        );
+        assert_eq!(
+            post_compaction_context_reset(Some(before), Some(before)),
+            Some(zero)
+        );
+        assert_eq!(
+            post_compaction_context_reset(None, Some(inflated)),
+            Some(zero)
+        );
+        assert_eq!(
+            post_compaction_context_reset(Some(before), Some(reduced)),
+            None
+        );
+        assert_eq!(
+            post_compaction_context_reset(Some(before), Some(zero)),
+            None
+        );
+        assert_eq!(post_compaction_context_reset(Some(before), None), None);
     }
 
     #[test]

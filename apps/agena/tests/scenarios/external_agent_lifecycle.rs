@@ -1441,8 +1441,20 @@ async fn exercise_native_antigravity_history(supports_resume: bool) -> TestResul
             let run = native_session.send("Continue the native conversation").await?.wait_settled().await?;
             run.assert_succeeded()?;
             run.assert_assistant_text("Native Antigravity")?;
+            let before_compact = native_session.snapshot().await?.usage;
+            ensure!(
+                before_compact.current_tokens == 9_767
+                    && before_compact.limit_tokens == Some(1_048_576),
+                "expected pre-compaction context usage from Antigravity, got {before_compact:?}"
+            );
             native_session.send("/agent:compact Keep API context")
                 .await?.wait_settled().await?.assert_succeeded()?;
+            let after_compact = native_session.snapshot().await?.usage;
+            ensure!(
+                after_compact.current_tokens == 0
+                    && after_compact.limit_tokens == Some(1_048_576),
+                "expected post-compaction context usage to reset to 0 while keeping window size, got {after_compact:?}"
+            );
             let wire = tokio::fs::read_to_string(case.workspace().join(".archive-wire")).await?;
             ensure!(wire.matches("native-continuation ready").count() == 2, "{wire}");
             ensure!(wire.matches("session/prompt ready").count() == 2, "{wire}");

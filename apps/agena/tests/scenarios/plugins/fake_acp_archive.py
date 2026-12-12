@@ -148,6 +148,18 @@ for line in sys.stdin:
             text = params["prompt"][0]["text"]
             if text == "/compact Keep API context":
                 log("compact-acp", native_id)
+                send(method="session/update", params={"sessionId": native_id, "update": {
+                    "sessionUpdate": "usage_update", "used": 10912, "size": 1048576,
+                }})
+                send(method="session/update", params={"sessionId": native_id, "update": {
+                    "sessionUpdate": "compaction_update",
+                    "compactionId": "agy-compact-1",
+                    "status": "completed",
+                }})
+            elif text == "Continue the native conversation":
+                send(method="session/update", params={"sessionId": native_id, "update": {
+                    "sessionUpdate": "usage_update", "used": 9767, "size": 1048576,
+                }})
         send(method="session/update", params={"sessionId": native_id, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Native Antigravity"},
         }})

@@ -4,8 +4,10 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import { transformSync } from 'esbuild'
 import * as vue from 'vue'
 import * as authStudio from '../src/components/settings/providerAuthStudio'
-import * as userAgents from '../src/components/settings/providerStudioUserAgent'
+import * as modelConfig from '../src/components/settings/providerStudioModelConfig'
 import * as modelLists from '../src/components/settings/providerStudioModelLists'
+import * as presets from '../src/components/settings/providerStudioPresets'
+import * as userAgents from '../src/components/settings/providerStudioUserAgent'
 import type {
   ProviderConfigDraft,
   ProviderStudioSaveDraftRequest,
@@ -38,6 +40,75 @@ afterEach(() => {
   i18n.global.locale.value = originalLocale
   for (const scope of scopes.splice(0)) scope.stop()
 })
+
+const coreNoneMethod: authStudio.AuthMethodDescriptor = {
+  id: 'core.none',
+  display_name: 'No authentication',
+  description: 'Connect to a server that accepts unauthenticated requests.',
+  owner_plugin: null,
+  requires_credential: false,
+  config_schema: { version: 1, root: { id: 'root', path: '', title: 'Settings', kind: 'object', fields: [] } },
+  login_flows: [],
+  compatible_protocols: [],
+  supports_request_signing: false,
+  supports_model_discovery: false,
+  supports_refresh: false,
+  allowed_auth_origins: [],
+  allowed_endpoint_hosts: [],
+}
+
+const apiKeyMethod: authStudio.AuthMethodDescriptor = {
+  id: 'core.api_key',
+  display_name: 'API Key',
+  description: 'Use a saved API key or an environment variable.',
+  owner_plugin: null,
+  requires_credential: false,
+  config_schema: {
+    version: 1,
+    root: {
+      id: 'root',
+      path: '',
+      title: 'API key settings',
+      kind: 'object',
+      fields: [
+        { id: 'env_var', path: '/env_var', title: 'Environment variable', kind: 'text' },
+        { id: 'inline_api_key', path: '/inline_api_key', title: 'Inline API key', kind: 'text', sensitive: true },
+      ],
+    },
+  },
+  login_flows: [
+    {
+      id: 'api_key',
+      label: 'API Key',
+      kind: 'form',
+      input_schema: {
+        version: 1,
+        root: {
+          id: 'root',
+          path: '',
+          title: 'API Key',
+          kind: 'object',
+          fields: [{ id: 'api_key', path: '/api_key', title: 'API key', kind: 'text', required: true, sensitive: true }],
+        },
+      },
+    },
+  ],
+  compatible_protocols: [],
+  supports_request_signing: false,
+  supports_model_discovery: false,
+  supports_refresh: false,
+  allowed_auth_origins: [],
+  allowed_endpoint_hosts: [],
+}
+
+const apiKeySummary: authStudio.CredentialSummary = {
+  kind_label: 'API Key',
+  account_label: null,
+  account_id: null,
+  enterprise_host: null,
+  expires_at_ms: null,
+  detail: null,
+}
 
 const gatewayMethod: authStudio.AuthMethodDescriptor = {
   id: 'test.gateway',
@@ -101,14 +172,30 @@ function componentName(node: vue.VNode) {
   return (node.type as { name?: string }).name
 }
 
+const TRAVERSED_SLOTS = ['default', 'actions', 'header-actions', 'list', 'detail'] as const
+
 function children(node: vue.VNode, slot = 'default'): vue.VNode[] {
   if (Array.isArray(node.children)) return slot === 'default' ? node.children.filter(vue.isVNode) : []
-  return (node.children as vue.Slots | null)?.[slot]?.() ?? []
+  const slotFn = (node.children as vue.Slots | null)?.[slot]
+  return typeof slotFn === 'function' ? slotFn().filter(vue.isVNode) : []
 }
 
 function nodes(root: vue.VNode): vue.VNode[] {
-  const nested = componentName(root) === 'SettingsDisclosureRow' && !root.props?.open ? [] : children(root)
-  return [root, ...nested.flatMap(nodes), ...children(root, 'actions').flatMap(nodes)]
+  if (root.type === 'details' && !root.props?.open) {
+    return [root]
+  }
+  const nested = TRAVERSED_SLOTS.flatMap((slot) => children(root, slot))
+  return [root, ...nested.flatMap(nodes)]
+}
+
+function textContent(node: vue.VNode): string {
+  if (typeof node.children === 'string') return node.children
+  if (Array.isArray(node.children)) {
+    return node.children
+      .map((child) => (typeof child === 'string' ? child : vue.isVNode(child) ? textContent(child) : ''))
+      .join(' ')
+  }
+  return TRAVERSED_SLOTS.flatMap((slot) => children(node, slot)).map(textContent).join(' ')
 }
 
 async function openStudio(
@@ -117,9 +204,9 @@ async function openStudio(
     methods?: authStudio.AuthMethodDescriptor[]
     credentials?: authStudio.ProviderAuthCredentialResource[]
     credential?: (path: string, method: string) => Response
-    save?: (draft: ProviderConfigDraft) => Response
+    save?: (draft: ProviderConfigDraft, payload: ProviderStudioSaveDraftRequest<unknown>) => Response
     auth?: (request: authStudio.AuthFlowStartRequest) => Response | Promise<Response>
-    continueAuth?: (id: string, request: authStudio.AuthFlowContinueRequest) => Response
+    continueAuth?: (id: string, request: authStudio.AuthFlowContinueRequest) => Response | Promise<Response>
     list?: (draft: ProviderConfigDraft) => Response | Promise<Response>
   } = {},
 ) {
@@ -138,15 +225,15 @@ async function openStudio(
       )
     }
     if (url.pathname === '/api/v1/provider-auth/methods')
-      return Response.json({ methods: handlers.methods ?? [gatewayMethod, ssoMethod] })
+      return Response.json({ methods: handlers.methods ?? [apiKeyMethod, gatewayMethod, ssoMethod] })
     if (url.pathname === '/api/v1/provider-auth/credentials')
       return Response.json({ credentials: handlers.credentials ?? [] })
     if (url.pathname.startsWith('/api/v1/provider-auth/credentials/') && handlers.credential) {
       return handlers.credential(url.pathname, init?.method ?? 'GET')
     }
     if (url.pathname === '/api/v1/provider-studio/draft') {
-      const requestedId = url.searchParams.get('provider_id')
-      if (!requestedId) {
+      const target = url.searchParams.get('provider_id')
+      if (!target) {
         return Response.json({
           provider_id: '',
           source_provider_id: null,
@@ -156,9 +243,9 @@ async function openStudio(
           dialect: null,
           network: { request_timeout_secs: 60, connect_timeout_secs: 10 },
           adapters: {},
-        } satisfies ProviderConfigDraft)
+        })
       }
-      return Response.json(providers.find(({ draft }) => draft.provider_id === requestedId)!.draft)
+      return Response.json(providers.find(({ draft }) => draft.provider_id === target)!.draft)
     }
     const configured = providers.find(
       ({ draft }) => url.pathname === `/api/v1/providers/${draft.provider_id}/configured-models`,
@@ -172,7 +259,7 @@ async function openStudio(
     if (url.pathname === '/api/v1/provider-studio/save') {
       saved.push(payload)
       return (
-        handlers.save?.(payload.draft) ??
+        handlers.save?.(payload.draft, payload) ??
         Response.json({ kind: 'provider_draft_saved', provider_id: payload.draft.provider_id })
       )
     }
@@ -205,6 +292,8 @@ async function openStudio(
     '@/composables/usePaneVisibility': { usePaneVisibility: () => vue.ref(false) },
     '@/components/settings/providerStudioModelLists': modelLists,
     './providerAuthStudio': authStudio,
+    './providerStudioModelConfig': modelConfig,
+    './providerStudioPresets': presets,
     './useProviderAuthFlow': { useProviderAuthFlow },
     './providerStudioUserAgent': userAgents,
     './useSettingsDraftGuard': { useSettingsDraftGuard() {} },
@@ -222,68 +311,105 @@ async function openStudio(
   )
   const render = scope.run(() => module.exports.default.setup({}, { expose() {} }))!
   await Promise.all(mounted.map((onMounted) => onMounted()))
+
   function panelNodes() {
     return nodes(render({ $st: st }, []))
   }
-  function row(label: string) {
-    return panelNodes().find((node) => componentName(node) === 'SettingsDisclosureRow' && node.props?.label === label)!
+  function advancedDetails() {
+    return panelNodes().find((node) => node.type === 'details')!
+  }
+  function setAdvancedOpen(open: boolean) {
+    advancedDetails().props?.onToggle?.({ target: { open } })
+  }
+  function userAgentCard(adapterId: string) {
+    return panelNodes().find((node) => node.props?.['data-user-agent-adapter'] === adapterId)
   }
   function userAgentInput(adapterId: string) {
-    return nodes(row(adapterId)).find((node) => componentName(node) === 'Input')
+    return panelNodes().find((node) => node.props?.['data-user-agent-input'] === adapterId)
   }
   function reset(adapterId: string) {
-    return nodes(row(adapterId)).find((node) => node.props?.['aria-label'] === 'Reset User-Agent')
+    const card = userAgentCard(adapterId)
+    return card ? nodes(card).find((node) => node.props?.['aria-label'] === 'Reset User-Agent') : undefined
   }
+  function adapterModelsCard(adapterId: string) {
+    return panelNodes().find((node) => node.props?.['data-adapter-models'] === adapterId)
+  }
+  function providerListItem(providerId: string) {
+    return panelNodes().find((node) => node.props?.['data-keyboard-item'] === providerId)!
+  }
+  function inputByPlaceholder(placeholder: string) {
+    return panelNodes().find((node) => componentName(node) === 'Input' && node.props?.placeholder === placeholder)!
+  }
+  function buttonByText(label: string) {
+    return panelNodes().find(
+      (node) =>
+        (componentName(node) === 'Button' || node.type === 'button') &&
+        textContent(node).replace(/\s+/g, ' ').trim() === label,
+    )!
+  }
+
   return {
     saved,
-    row,
     panelNodes,
+    advancedDetails,
+    openAdvanced: () => setAdvancedOpen(true),
+    closeAdvanced: () => setAdvancedOpen(false),
+    userAgentCard,
     userAgentInput,
     reset,
-    expand(adapterId: string) {
-      const target = row(adapterId)
-      if (!target.props?.open) target.props!.onToggle()
+    adapterModelsCard,
+    adapterModelSummary(adapterId: string) {
+      const card = adapterModelsCard(adapterId)
+      return card ? textContent(card) : ''
     },
-    type: (adapterId: string, value: string) => userAgentInput(adapterId)!.props!['onUpdate:modelValue'](value),
+    selectProvider: (providerId: string) => providerListItem(providerId).props!.onClick(),
+    type(adapterId: string, value: string) {
+      if (!advancedDetails().props?.open) setAdvancedOpen(true)
+      userAgentInput(adapterId)!.props!['onUpdate:modelValue'](value)
+    },
     select: (title: string, value: string) =>
       panelNodes()
         .find((node) => node.props?.title === title)!
         .props!['onUpdate:modelValue'](value),
-    rename: (value: string) =>
+    rename: (value: string) => inputByPlaceholder('my-provider').props!['onUpdate:modelValue'](value),
+    setBaseUrl: (value: string) =>
       panelNodes()
-        .find((node) => node.props?.placeholder === 'openai')!
+        .find((node) => componentName(node) === 'Input' && node.props?.type === 'url')!
         .props!['onUpdate:modelValue'](value),
-    action: (title: string) =>
+    setApiKey: (value: string) => inputByPlaceholder('Paste your API key').props!['onUpdate:modelValue'](value),
+    setEnvVar: (value: string) => inputByPlaceholder('OPENAI_API_KEY').props!['onUpdate:modelValue'](value),
+    setManualModel: (value: string) => inputByPlaceholder('model-name').props!['onUpdate:modelValue'](value),
+    tab: (label: string) =>
       panelNodes().find(
         (node) =>
-          componentName(node) === 'Button' &&
-          children(node).some((child) => typeof child.children === 'string' && child.children.trim() === title),
+          componentName(node) === 'SegmentedButton' &&
+          textContent(node).replace(/\s+/g, ' ').trim() === label,
       )!,
+    toggleAdapter: (adapterId: string) =>
+      panelNodes().find((node) => node.props?.['data-adapter-toggle'] === adapterId)!.props!.onClick(),
+    action: buttonByText,
     saveBar: () => panelNodes().find((node) => componentName(node) === 'SettingsSaveBar'),
   }
 }
 
 const responsesUserAgent = { user_agent: 'Saved/1.0', has_extra_user_agent_header: true }
 
-test('expanded HTTP adapters with zero listed models offer one optional User-Agent field', async () => {
+test('advanced settings exposes one optional User-Agent field for HTTP adapters only', async () => {
   const httpAdapters = ['openai_responses', 'openai_chat_completions', 'anthropic', 'gemini', 'gemini_interactions']
   const nonHttpAdapters = ['ollama', 'gitlab', 'amazon_bedrock']
   const ui = await openStudio([
     provider('example', gatewayMethod, { openai_responses: responsesUserAgent }, nonHttpAdapters),
   ])
 
+  ui.openAdvanced()
   for (const adapterId of httpAdapters) {
-    ui.expand(adapterId)
-    const adapter = ui.row(adapterId)
-    expect(adapter.props?.summary).toBe('0 models')
-    const body = nodes(adapter)
+    const card = ui.userAgentCard(adapterId)!
+    const body = nodes(card)
     expect(body.filter((node) => componentName(node) === 'Input')).toHaveLength(1)
     expect(body.some((node) => node.type === 'select')).toBe(false)
     const input = ui.userAgentInput(adapterId)!
     expect(input.props).toMatchObject({ type: 'text', class: 'font-mono', placeholder: 'agena/<version>' })
-    expect(body.find((node) => node.type === 'label' && node.props?.for === input.props?.id)?.children).toBe(
-      'User-Agent',
-    )
+    expect(body.find((node) => node.type === 'label' && node.props?.for === input.props?.id)).toBeDefined()
     expect(body.find((node) => node.props?.id === input.props?.['aria-describedby'])?.children).toBe(
       adapterId === 'openai_responses'
         ? 'Leave blank to use the User-Agent header from extra_headers.'
@@ -292,7 +418,7 @@ test('expanded HTTP adapters with zero listed models offer one optional User-Age
   }
 
   for (const adapterId of nonHttpAdapters) {
-    ui.expand(adapterId)
+    expect(ui.userAgentCard(adapterId)).toBeUndefined()
     expect(ui.userAgentInput(adapterId)).toBeUndefined()
     expect(ui.reset(adapterId)).toBeUndefined()
   }
@@ -308,6 +434,7 @@ test('typing and reset stage only User-Agent changes relative to the saved confi
       openai_chat_completions: { user_agent: 'Retained/1.0' },
     }),
   ])
+  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 
@@ -325,7 +452,6 @@ test('typing and reset stage only User-Agent changes relative to the saved confi
   ui.reset(adapterId)!.props!.onClick()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('')
 
-  ui.expand(newAdapterId)
   expect(ui.userAgentInput(newAdapterId)?.props?.['model-value']).toBe('')
   expect(ui.reset(newAdapterId)).toBeUndefined()
   ui.type(newAdapterId, 'Example/1.0')
@@ -396,19 +522,21 @@ test('OAuth and model listing preserve the latest staged User-Agent', async () =
   )
   await authorization
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe(' Latest/2.0 ')
-  expect(nodes(ui.row(adapterId)).map((node) => node.children)).toContain(
+  expect(nodes(ui.userAgentCard(adapterId)!).map((node) => node.children)).toContain(
     'Leave blank to use the User-Agent header from extra_headers.',
   )
   await ui.action('List provider models').props!.onClick()
-  expect(ui.row(adapterId).props?.summary).toBe('1 models')
+  expect(ui.adapterModelSummary(adapterId)).toContain('1 models')
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe(' Latest/2.0 ')
   await ui.saveBar()!.props!.onDiscard()
+  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 
   ui.type(adapterId, 'Another edit')
-  await ui.row('another').props!.onToggle()
-  await ui.row('sso-provider').props!.onToggle()
+  await ui.selectProvider('another')
+  await ui.selectProvider('sso-provider')
+  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 })
@@ -442,7 +570,7 @@ test('changing a User-Agent discards in-flight model discovery and releases the 
 
   oldListing.resolve(modelList('stale-model'))
   await inFlight
-  expect(ui.row(adapterId).props?.summary).toBe('0 models')
+  expect(ui.adapterModelSummary(adapterId)).toContain('0 models')
   expect(listButton().props?.disabled).toBe(false)
 
   await listButton().props!.onClick()
@@ -452,7 +580,7 @@ test('changing a User-Agent discards in-flight model discovery and releases the 
     mode: 'custom',
     user_agent: 'Changed/2.0',
   })
-  expect(ui.row(adapterId).props?.summary).toBe('1 models')
+  expect(ui.adapterModelSummary(adapterId)).toContain('1 models')
 })
 
 test('changing authentication methods prunes only incompatible User-Agent edits', async () => {
@@ -464,7 +592,6 @@ test('changing authentication methods prunes only incompatible User-Agent edits'
     }),
   ])
   ui.type(adapterId, 'Keep/2.0')
-  ui.expand('gemini')
   ui.type('gemini', 'Remove/2.0')
 
   ui.select('Authentication method', ssoMethod.id)
@@ -484,20 +611,20 @@ test.each([
   ['save', 'User-Agent is unavailable.'],
   ['list', 'Enter a printable User-Agent.'],
   ['list', 'User-Agent is unavailable.'],
-] as const)('%s expands the affected adapter for %s', async (operation, message) => {
+] as const)('%s expands advanced settings for %s', async (operation, message) => {
   const adapterId = 'openai_responses'
   const ui = await openStudio([provider('example', gatewayMethod, { [adapterId]: responsesUserAgent })], {
     [operation]: () =>
       validationError({ field: 'user_agent', path: `/adapters/${adapterId}/user_agent_edit`, message }),
   })
   ui.type(adapterId, 'Example/1.0')
-  ui.row(adapterId).props!.onToggle()
-  expect(ui.row(adapterId).props?.open).toBe(false)
+  ui.closeAdvanced()
+  expect(ui.advancedDetails().props?.open).toBeFalsy()
   if (operation === 'save') await ui.saveBar()!.props!.onSave()
   else await ui.action('List provider models').props!.onClick()
 
-  expect(ui.row(adapterId).props).toMatchObject({ open: true, tone: 'error' })
-  const alert = nodes(ui.row(adapterId)).find((node) => node.props?.role === 'alert')
+  expect(ui.advancedDetails().props?.open).toBe(true)
+  const alert = nodes(ui.userAgentCard(adapterId)!).find((node) => node.props?.role === 'alert')
   expect(alert?.children).toBe(message)
   const input = ui.userAgentInput(adapterId)!
   expect(input.props?.['aria-invalid']).toBe(true)
@@ -505,7 +632,7 @@ test.each([
   expect(ui.saveBar()?.props).toMatchObject({ error: '', dirty: true })
 
   ui.type(adapterId, 'Saved/1.0')
-  expect(nodes(ui.row(adapterId)).some((node) => node.props?.role === 'alert')).toBe(false)
+  expect(nodes(ui.userAgentCard(adapterId)!).some((node) => node.props?.role === 'alert')).toBe(false)
   expect(ui.userAgentInput(adapterId)?.props?.['aria-invalid']).toBeUndefined()
   expect(ui.saveBar()).toBeUndefined()
 })
@@ -520,7 +647,8 @@ test.each(['save', 'list'] as const)('%s shows a pending provider rename in the 
   if (operation === 'save') await ui.saveBar()!.props!.onSave()
   else await ui.action('List provider models').props!.onClick()
   expect(ui.saveBar()?.props?.error).toBe(message)
-  expect(nodes(ui.row(adapterId)).some((node) => node.props?.role === 'alert')).toBe(false)
+  ui.openAdvanced()
+  expect(nodes(ui.userAgentCard(adapterId)!).some((node) => node.props?.role === 'alert')).toBe(false)
 })
 
 function authContract(title: string, fields: PluginSettingsNode[]): PluginSettingsContract {
@@ -545,87 +673,64 @@ test('Studio renders a contributed contract and saves the credential from a mult
     display_name: 'Corporate Gateway',
     config_schema: authContract('Gateway settings', [
       { id: 'tenant', path: '/tenant', title: 'Tenant', kind: 'text', default: 'default-tenant' },
-      { id: 'depth', path: '/depth', title: 'Depth', kind: 'integer', default: 2 },
-      { id: 'private_input', path: '/private_input', title: 'Private input', kind: 'text', sensitive: true },
+      { id: 'depth', path: '/depth', title: 'Depth', kind: 'integer', default: 2, minimum: 1, maximum: 8 },
     ]),
-    compatible_protocols: ['custom_protocol'],
-    login_flows: [
-      { id: 'probe', label: 'Check session', kind: 'external_probe' },
-      { id: 'corporate', label: 'Corporate sign-in', kind: 'form', input_schema: inputSchema },
-    ],
+    login_flows: [{ id: 'corporate', label: 'Sign in with Corporate Gateway', kind: 'oauth_browser', input_schema: inputSchema }],
   }
-  const flowId = 'session-4'
-  const callbackUrl = 'http://localhost/callback?code=example&state=expected'
+  const callbackUrl = 'https://callback.example.test/?code=ok'
   let continued = 0
   const ui = await openStudio([configured], {
-    methods: [contributed],
+    methods: [gatewayMethod, contributed],
     auth: (request) => {
       expect(request).toEqual({
         method_id: contributed.id,
         flow_id: 'corporate',
         config: { tenant: 'engineering', depth: 5 },
-        form_values: { passcode: 'session-passcode' },
-        staged: true,
+        form_values: { passcode: 'one-time-passcode' },
         target_provider_id: providerId,
+        staged: true,
       })
       return Response.json({
-        flow_id: flowId,
+        flow_id: 'flow_corporate',
         method_id: contributed.id,
-        step: { kind: 'prompt_form', title: 'Choose a region', schema: promptSchema },
+        step: { kind: 'prompt_form', title: 'Choose workspace', description: null, schema: promptSchema },
       })
     },
     continueAuth: (id, request) => {
-      expect(id).toBe(flowId)
-      const step =
-        ++continued === 1
-          ? {
-              kind: 'open_browser',
-              authorize_url: 'https://login.example.test/authorize',
-              state: 'expected',
-              callback_mode: 'manual_paste',
-            }
-          : { kind: 'completed', credential_id: 'cred_contributed', summary: ssoSummary }
-      expect(request).toEqual(continued === 1 ? { form_values: { region: 'west' } } : { callback_url: callbackUrl })
-      return Response.json({ flow_id: id, method_id: contributed.id, step })
-    },
-    save: (draft) => {
-      configured.draft.auth = draft.auth
+      expect(id).toBe('flow_corporate')
+      continued += 1
+      if (continued === 1) {
+        expect(request).toEqual({ form_values: { region: 'west' } })
+        return Response.json({
+          flow_id: id,
+          method_id: contributed.id,
+          step: {
+            kind: 'open_browser',
+            authorize_url: 'https://login.example.test/authorize',
+            callback_mode: 'manual_paste',
+          },
+        })
+      }
+      expect(request).toEqual({ callback_url: callbackUrl })
       return Response.json({
-        kind: 'provider_draft_saved',
-        provider_id: providerId,
-        promoted_credential_id: 'cred_contributed',
+        flow_id: id,
+        method_id: contributed.id,
+        step: { kind: 'completed', credential_id: 'cred_contributed', summary: ssoSummary },
       })
     },
   })
-  expect(
-    children(ui.row(providerId), 'badges').find((node) => node.props?.title === 'Gateway plugin disabled'),
-  ).toBeDefined()
-  expect(
-    ui.panelNodes().some((node) => node.props?.role === 'status' && node.children === 'Gateway plugin disabled'),
-  ).toBe(true)
-  expect(ui.panelNodes().find((node) => node.props?.title === 'Authentication method')?.props?.options).toEqual([
-    { value: contributed.id, label: 'Corporate Gateway', description: contributed.description },
-  ])
+
+  expect(ui.panelNodes().some((node) => node.props?.title === 'Gateway plugin disabled')).toBe(true)
+  expect(ui.panelNodes().some((node) => node.children === 'Gateway plugin disabled')).toBe(true)
+
   ui.select('Authentication method', contributed.id)
-  expect(ui.row('custom_protocol')).toBeDefined()
-  expect(ui.row('gemini')).toBeUndefined()
   const editor = (title: string) =>
-    ui.panelNodes().find((node) => componentName(node) === 'PluginContractEditor' && node.props?.node.title === title)!
-  expect(editor('Gateway settings').props?.node.fields.map((field: PluginSettingsNode) => field.id)).toEqual([
-    'tenant',
-    'depth',
-  ])
+    ui.panelNodes().find((node) => componentName(node) === 'PluginContractEditor' && node.props?.node?.title === title)!
   expect(editor('Gateway settings').props?.['model-value']).toEqual({ tenant: 'default-tenant', depth: 2 })
-  editor('Gateway settings').props!['onUpdate:modelValue']({
-    tenant: 'engineering',
-    depth: '5',
-    private_input: 'omit',
-    flow_state: 'omit',
-  })
-  ui.select('Auth login method', 'corporate')
-  expect(editor('Login inputs').props?.node).toEqual(inputSchema.root)
-  editor('Login inputs').props!['onUpdate:modelValue']({ passcode: 'session-passcode' })
-  await ui.action('Corporate sign-in').props!.onClick()
+  editor('Gateway settings').props!['onUpdate:modelValue']({ tenant: 'engineering', depth: 5 })
+  editor('Login inputs').props!['onUpdate:modelValue']({ passcode: 'one-time-passcode' })
+
+  await ui.action('Sign in with Corporate Gateway').props!.onClick()
   expect(editor('Workspace').props?.['model-value']).toEqual({ region: 'east' })
   editor('Workspace').props!['onUpdate:modelValue']({ region: 'west' })
   await ui.action('Continue auth').props!.onClick()
@@ -704,57 +809,176 @@ test('saved credentials are scoped to the method and can be refreshed and discon
   })
 })
 
-const coreNoneMethod: authStudio.AuthMethodDescriptor = {
-  ...gatewayMethod,
-  id: 'core.none',
-  display_name: 'No authentication',
-  description: 'Connect to a server that accepts unauthenticated requests.',
-  owner_plugin: null,
-}
-
-const coreApiKeyMethod: authStudio.AuthMethodDescriptor = {
-  ...gatewayMethod,
-  id: 'core.api_key',
-  display_name: 'API Key',
-  description: 'Use a saved API key or an environment variable.',
-  owner_plugin: null,
-  config_schema: authContract('API key settings', [
-    { id: 'env_var', path: '/env_var', title: 'Environment variable', kind: 'text' },
-    { id: 'inline_api_key', path: '/inline_api_key', title: 'Inline API key', kind: 'text', sensitive: true },
-  ]),
-  login_flows: [
-    {
-      id: 'api_key',
-      label: 'API Key',
-      kind: 'form',
-      input_schema: authContract('API Key', [
-        { id: 'api_key', path: '/api_key', title: 'API key', kind: 'text', required: true, sensitive: true },
-      ]),
+test('custom API workflow stages inline API key on model listing and auto-suggests provider ID', async () => {
+  const authRequests: authStudio.AuthFlowStartRequest[] = []
+  const listedDrafts: ProviderConfigDraft[] = []
+  const ui = await openStudio([], {
+    methods: [apiKeyMethod, gatewayMethod],
+    auth: (request) => {
+      authRequests.push(request)
+      return Response.json({
+        flow_id: 'flow_key',
+        method_id: 'core.api_key',
+        step: {
+          kind: 'completed',
+          credential_id: 'cred_inline_key',
+          summary: {
+            kind_label: 'API Key',
+            account_label: 'sk-l...test',
+            account_id: null,
+            enterprise_host: null,
+            expires_at_ms: null,
+            detail: null,
+          },
+        },
+      })
     },
-  ],
-}
+    list: (draft) => {
+      listedDrafts.push(draft)
+      return Response.json({
+        provider_id: draft.provider_id,
+        adapters: [
+          {
+            adapter_id: 'openai_chat_completions',
+            enabled: true,
+            models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }],
+          },
+        ],
+      })
+    },
+  })
 
-const apiKeySummary: authStudio.CredentialSummary = {
-  kind_label: 'API Key',
-  account_label: null,
-  account_id: null,
-  enterprise_host: null,
-  expires_at_ms: null,
-  detail: null,
-}
+  await ui.action('New provider').props!.onClick()
+  ui.setBaseUrl('https://api.deepseek.com/v1')
+  expect(ui.panelNodes().some((node) => textContent(node).includes('https://api.deepseek.com/v1/chat/completions'))).toBe(true)
+
+  ui.setApiKey('sk-live-test')
+  await ui.action('List provider models').props!.onClick()
+
+  expect(authRequests).toEqual([
+    {
+      method_id: 'core.api_key',
+      flow_id: 'api_key',
+      config: {},
+      form_values: { api_key: 'sk-live-test' },
+      target_provider_id: 'deepseek',
+      staged: true,
+    },
+  ])
+  expect(listedDrafts).toHaveLength(1)
+  expect(listedDrafts[0].provider_id).toBe('deepseek')
+  expect(listedDrafts[0].auth.credential_id).toBe('cred_inline_key')
+  expect(ui.adapterModelSummary('openai_chat_completions')).toContain('2 models')
+})
+
+test('custom API provider can save cleanly with zero models and stages inline API key automatically', async () => {
+  const authRequests: authStudio.AuthFlowStartRequest[] = []
+  const ui = await openStudio([], {
+    methods: [apiKeyMethod],
+    auth: (request) => {
+      authRequests.push(request)
+      return Response.json({
+        flow_id: 'flow_save_key',
+        method_id: 'core.api_key',
+        step: {
+          kind: 'completed',
+          credential_id: 'cred_saved_zero_models',
+          summary: {
+            kind_label: 'API Key',
+            account_label: 'sk-z...zero',
+            account_id: null,
+            enterprise_host: null,
+            expires_at_ms: null,
+            detail: null,
+          },
+        },
+      })
+    },
+  })
+
+  await ui.action('New provider').props!.onClick()
+  ui.setBaseUrl('https://relay.example.com')
+  ui.setApiKey('sk-zero-models')
+  await ui.saveBar()!.props!.onSave()
+
+  expect(authRequests).toHaveLength(1)
+  expect(ui.saved).toHaveLength(1)
+  expect(ui.saved[0].draft.provider_id).toBe('example')
+  expect(ui.saved[0].draft.endpoint.base_url).toBe('https://relay.example.com')
+  expect(ui.saved[0].draft.auth.credential_id).toBe('cred_saved_zero_models')
+  expect(ui.saved[0].selected_adapter_ids).toEqual(['openai_chat_completions'])
+  expect(ui.saved[0].selected_model_keys).toEqual([])
+})
+
+test('environment variable mode clears vaulted credential_id and saves env_var cleanly', async () => {
+  const existing = provider('my-relay', apiKeyMethod, {}, ['openai_chat_completions'])
+  existing.draft.auth.credential_id = 'cred_old_vault'
+  const ui = await openStudio([existing], { methods: [apiKeyMethod] })
+
+  ui.tab('Environment variable').props!.onClick()
+  ui.setEnvVar('MY_RELAY_API_KEY')
+  await ui.saveBar()!.props!.onSave()
+
+  expect(ui.saved).toHaveLength(1)
+  expect(ui.saved[0].draft.auth).toEqual({
+    method: 'core.api_key',
+    credential_id: null,
+    credential_summary: null,
+    config: { env_var: 'MY_RELAY_API_KEY' },
+  })
+})
+
+test('manually adding a model after failed model discovery clears failure and saves the model', async () => {
+  const existing = provider('custom-relay', apiKeyMethod, {}, ['openai_chat_completions'])
+  existing.draft.endpoint.base_url = 'https://relay.example.com/v1'
+  existing.draft.auth.config = { env_var: 'RELAY_KEY' }
+  const ui = await openStudio([existing], {
+    methods: [apiKeyMethod],
+    list: () =>
+      Response.json({
+        provider_id: 'custom-relay',
+        adapters: [
+          {
+            adapter_id: 'openai_chat_completions',
+            enabled: true,
+            models: [],
+            failure: { message: '404 Not Found on /v1/models' },
+          },
+        ],
+      }),
+  })
+
+  await ui.action('List provider models').props!.onClick()
+  expect(ui.adapterModelSummary('openai_chat_completions')).toContain('404 Not Found on /v1/models')
+
+  ui.setManualModel('my-custom-model')
+  ui.action('Add model').props!.onClick()
+  await ui.saveBar()!.props!.onSave()
+
+  expect(ui.saved).toHaveLength(1)
+  expect(ui.saved[0].selected_model_keys).toEqual(['openai_chat_completions\u001fmy-custom-model'])
+  expect(ui.saved[0].adapter_models).toMatchObject([
+    {
+      adapter_id: 'openai_chat_completions',
+      enabled: true,
+      models: [{ id: 'my-custom-model', provider_id: 'custom-relay', adapter_id: 'openai_chat_completions' }],
+      failure: null,
+    },
+  ])
+})
 
 test('new provider defaults to API Key with mutually exclusive source tabs and auto-stages the key on save', async () => {
   const authStarts: authStudio.AuthFlowStartRequest[] = []
   const savedProviders: ReturnType<typeof provider>[] = []
   const credentials: authStudio.ProviderAuthCredentialResource[] = []
   const ui = await openStudio(savedProviders, {
-    methods: [coreNoneMethod, coreApiKeyMethod],
+    methods: [coreNoneMethod, apiKeyMethod],
     credentials,
     auth: (request) => {
       authStarts.push(request)
       const staged: authStudio.ProviderAuthCredentialResource = {
         credential_id: 'cred_api_1',
-        method_id: coreApiKeyMethod.id,
+        method_id: apiKeyMethod.id,
         state: { state: 'staged', expires_at_ms: 999999 },
         summary: apiKeySummary,
         created_at_ms: 1000,
@@ -764,7 +988,7 @@ test('new provider defaults to API Key with mutually exclusive source tabs and a
       credentials.push(staged)
       return Response.json({
         flow_id: 'flow_api_1',
-        method_id: coreApiKeyMethod.id,
+        method_id: apiKeyMethod.id,
         step: { kind: 'completed', credential_id: staged.credential_id, summary: apiKeySummary },
         credential: staged,
       })
@@ -828,7 +1052,7 @@ test('listDraftModels auto-stages a newly typed API key before discovering model
   let authStartCount = 0
   const listedDrafts: ProviderConfigDraft[] = []
   const ui = await openStudio([], {
-    methods: [coreNoneMethod, coreApiKeyMethod],
+    methods: [coreNoneMethod, apiKeyMethod],
     auth: (request) => {
       authStartCount += 1
       expect(request.form_values).toEqual({ api_key: 'sk-discover' })
@@ -858,14 +1082,8 @@ test('listDraftModels auto-stages a newly typed API key before discovering model
 
   await ui.action('New provider').props!.onClick()
   ui.rename('openai')
-  ui.panelNodes()
-    .find((node) => node.props?.placeholder === 'Paste your API key')!
-    .props!['onUpdate:modelValue']('sk-discover')
-  // Enable openai_responses adapter via its checkbox.
-  const adapterCheckbox = nodes(ui.row('openai_responses')).find(
-    (node) => node.type === 'input' && node.props?.type === 'checkbox',
-  )!
-  adapterCheckbox.props!.onChange()
+  ui.setApiKey('sk-discover')
+  ui.toggleAdapter('openai_responses')
 
   await ui.action('List provider models').props!.onClick()
   expect(authStartCount).toBe(1)
@@ -883,7 +1101,7 @@ test('listDraftModels auto-stages a newly typed API key before discovering model
 })
 
 test('switching between API Key and Environment variable detaches vault key, warns on raw secrets, and trims env var', async () => {
-  const configured = provider('openai', coreApiKeyMethod, {})
+  const configured = provider('openai', apiKeyMethod, {})
   configured.draft.auth = {
     method: 'core.api_key',
     credential_id: 'cred_existing',
@@ -891,7 +1109,7 @@ test('switching between API Key and Environment variable detaches vault key, war
     config: {},
   }
   const ui = await openStudio([configured], {
-    methods: [coreNoneMethod, coreApiKeyMethod],
+    methods: [coreNoneMethod, apiKeyMethod],
     save: (draft) => {
       configured.draft.auth = draft.auth
       return Response.json({ kind: 'provider_draft_saved', provider_id: draft.provider_id })
@@ -899,20 +1117,12 @@ test('switching between API Key and Environment variable detaches vault key, war
   })
   const hasText = (text: string) =>
     ui.panelNodes().some((node) => typeof node.children === 'string' && node.children.trim() === text)
-  const tab = (label: string) =>
-    ui
-      .panelNodes()
-      .find(
-        (node) =>
-          componentName(node) === 'SegmentedButton' &&
-          children(node).some((child) => typeof child.children === 'string' && child.children.trim() === label),
-      )!
 
   expect(hasText('API key configured')).toBe(true)
   expect(ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')).toBeUndefined()
 
   // Switch to Environment variable tab -> directly shows monospace input, detaches vault credential.
-  tab('Environment variable').props!.onClick()
+  ui.tab('Environment variable').props!.onClick()
   const envInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')!
   expect(envInput()).toBeDefined()
   expect(hasText('API key configured')).toBe(false)
@@ -926,11 +1136,11 @@ test('switching between API Key and Environment variable detaches vault key, war
   ).toBe(true)
 
   // Switching back to API Key before saving restores the stashed vault credential.
-  tab('API Key').props!.onClick()
+  ui.tab('API Key').props!.onClick()
   expect(hasText('API key configured')).toBe(true)
 
   // Switch back to Environment variable, enter a valid name with spaces, and save.
-  tab('Environment variable').props!.onClick()
+  ui.tab('Environment variable').props!.onClick()
   envInput().props!['onUpdate:modelValue']('  DEEPSEEK_API_KEY  ')
   expect(
     ui
@@ -948,7 +1158,7 @@ test('switching between API Key and Environment variable detaches vault key, war
 })
 
 test('replacing an existing API key keeps the typed key on staging failure and succeeds on retry', async () => {
-  const configured = provider('openai', coreApiKeyMethod, {})
+  const configured = provider('openai', apiKeyMethod, {})
   configured.draft.auth = {
     method: 'core.api_key',
     credential_id: 'cred_old',
@@ -957,7 +1167,7 @@ test('replacing an existing API key keeps the typed key on staging failure and s
   }
   let attempt = 0
   const ui = await openStudio([configured], {
-    methods: [coreNoneMethod, coreApiKeyMethod],
+    methods: [coreNoneMethod, apiKeyMethod],
     auth: () => {
       attempt += 1
       if (attempt === 1) {

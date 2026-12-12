@@ -14,6 +14,7 @@ import { settingsText as st } from '@/i18n/settingsText'
 import { agentProfileDefaultsDestination } from '@/components/settings/settingsDestination'
 
 import { deferKeyboardFocus } from '@/lib/deferredKeyboardFocus'
+import { attachmentResourceKind, normalizeAttachmentMime } from '@/lib/attachmentMedia'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { apiJson } from '@/lib/api'
 import { createSkillsClient } from '@/lib/skillsApi'
@@ -2337,20 +2338,6 @@ function workspaceRelativePath(inputPath: string, workspaceRoot: string): string
   return path.replace(/^\.\//, '')
 }
 
-function attachmentResourceKind(mime: string, filename: string): 'file' | 'image' | 'audio' | 'video' | 'pdf' {
-  const mediaType = String(mime || '')
-    .trim()
-    .toLowerCase()
-  const name = String(filename || '')
-    .trim()
-    .toLowerCase()
-  if (mediaType.startsWith('image/')) return 'image'
-  if (mediaType.startsWith('audio/')) return 'audio'
-  if (mediaType.startsWith('video/')) return 'video'
-  if (mediaType === 'application/pdf' || name.endsWith('.pdf')) return 'pdf'
-  return 'file'
-}
-
 /**
  * Build the submitted body from the composer document.
  *
@@ -2409,7 +2396,7 @@ function resourceComposerNode(input: {
   mime: string
   size?: number
 }): OutgoingMessagePart {
-  const mediaType = String(input.mime || '').trim()
+  const mediaType = normalizeAttachmentMime(String(input.mime || ''), input.filename || input.path)
   const inline = input.path.startsWith('data:application/octet-stream;base64,')
   return {
     type: 'activity',
@@ -2419,7 +2406,7 @@ function resourceComposerNode(input: {
       payload: {
         activity_type: 'resource',
         delivery: inline ? 'model_input' : input.delivery || 'reference',
-        kind: attachmentResourceKind(mediaType, input.filename),
+        kind: attachmentResourceKind(mediaType, input.filename || input.path),
         reference: inline
           ? { reference_type: 'url', url: input.path }
           : { reference_type: 'workspace_path', path: input.path },

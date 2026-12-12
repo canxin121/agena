@@ -3,6 +3,7 @@ import { transcriptDiffFiles, type DiffFile } from './transcriptDiff'
 import type { TranscriptDisplayPart } from '@/components/chat/messageList.types'
 import type { JsonValue } from '@/types/json'
 import { attachmentLabel } from '../../lib/attachmentLabels'
+import { isNonMediaCodeOrTextFilename, normalizeAttachmentMime } from '../../lib/attachmentMedia'
 import { isRunFailureState, isRunInFlight, isRunTerminal, normalizeRunState } from '../../lib/chatRunState'
 import { toolInputRecord } from '../../lib/toolInput'
 import { publicUserProblem, toolFailurePresentation } from '../../lib/toolFailures'
@@ -305,19 +306,23 @@ function attachmentFromRecord(value: JsonValue, index: number, operationIndex?: 
   if (!['url', 'data_url', 'base64', 'provider_data', 'file_id', 'local_path', 'unavailable'].includes(sourceKind)) {
     return null
   }
-  const mime = stringValue(item.mime)
+  const rawMime = stringValue(item.mime)
   const unavailable = sourceKind === 'unavailable'
   const unavailableReason = unavailable ? stringValue(source.reason) : ''
   const path = sourceKind === 'local_path' ? stringValue(source.path) : ''
   const directUrl = sourceKind === 'url' || sourceKind === 'data_url' ? stringValue(source.url) : ''
   const base64 = sourceKind === 'base64' || sourceKind === 'provider_data' ? stringValue(source.data) : ''
   const fileId = sourceKind === 'file_id' ? stringValue(source.file_id) : ''
+  const name = firstString(item, ['filename', 'title'])
+  const hint = path || name || directUrl
+  const mime = normalizeAttachmentMime(rawMime, hint)
+  const rawKind = stringValue(item.kind)
+  const kind = isNonMediaCodeOrTextFilename(hint) && ['video', 'audio', 'image'].includes(rawKind.toLowerCase()) ? 'file' : rawKind
   const url = directUrl || (base64 && mime ? `data:${mime};base64,${base64}` : '') || path
   const label =
     attachmentLabel({ title: item.title, filename: item.filename, path, fileId, mime }) || `attachment-${index + 1}`
   const hash = stringValue(item.sha256)
   const checksum = hash.toLowerCase()
-  const name = firstString(item, ['filename', 'title'])
   const fingerprint = checksum && name ? JSON.stringify([checksum, name]) : ''
   const reference = path ? `file://${path}` : fileId ? `file-id:${fileId}` : url.startsWith('unavailable:') ? '' : url
   let key = hash || url || `${label}:${index}`
@@ -332,7 +337,7 @@ function attachmentFromRecord(value: JsonValue, index: number, operationIndex?: 
     reference,
     fingerprint,
     label,
-    kind: stringValue(item.kind),
+    kind,
     mime,
     url,
     path,

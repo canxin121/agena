@@ -199,7 +199,8 @@ pub use activity_kind::{
 };
 pub use activity_view::{ActivityView, DeltaMode, PartDocument, RawOutput, RenderDelta, ViewBlock};
 pub use attachment::{
-    AttachmentItem, AttachmentKind, AttachmentPart, AttachmentSource, safe_attachment_filename,
+    AttachmentItem, AttachmentKind, AttachmentPart, AttachmentSource, normalize_attachment_mime,
+    safe_attachment_filename, text_mime_for_hint,
 };
 pub use auto_compaction::{
     ModelCompactionConfig, ResolvedAutoCompactionPolicy, SessionAutoCompactionConfig,

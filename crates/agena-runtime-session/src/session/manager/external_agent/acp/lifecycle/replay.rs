@@ -1468,7 +1468,8 @@ fn decode_media(value: Value) -> Result<media_input::PreparedMedia, String> {
             "audio" => "Audio".into(),
             _ => "Resource".into(),
         });
-    let mime = bounded_string(&fields["mimeType"], 128);
+    let mime = bounded_string(&fields["mimeType"], 128)
+        .map(|raw| agena_domain::normalize_attachment_mime(&raw, Some(&name)));
     let embedded_text = fields["text"].as_str();
     let bytes = if let Some(text) = embedded_text {
         text.as_bytes().to_vec()

@@ -222,16 +222,101 @@ fn detect_dimensions(bytes: &[u8]) -> (Option<u32>, Option<u32>) {
 }
 
 fn detect_mime(path: &Path, bytes: &[u8]) -> String {
+    let text = looks_like_utf8_text(bytes);
+    let filename = path.file_name().and_then(|name| name.to_str());
     if let Some(kind) = infer::get(bytes) {
-        return kind.mime_type().to_owned();
+        let sniffed = kind.mime_type();
+        // Plain UTF-8 text cannot be a binary video/audio/raster-image container
+        // (for example, UTF-8 text whose bytes happen to contain 0x47 'G' at
+        // 188-byte intervals is not an MPEG-2 Transport Stream). PDF (`%PDF-`)
+        // and text/XML/HTML signatures remain valid.
+        if !text
+            || !(sniffed.starts_with("video/")
+                || sniffed.starts_with("audio/")
+                || sniffed.starts_with("image/"))
+        {
+            return sniffed.to_owned();
+        }
     }
     let guess = MimeGuess::from_path(path);
-    guess
-        .first_raw()
-        .unwrap_or("application/octet-stream")
-        .to_string()
+    let raw = guess.first_raw().unwrap_or(if text {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    });
+    if text {
+        let is_svg = raw == "image/svg+xml" && looks_like_svg_markup(bytes);
+        if !is_svg
+            && (raw.starts_with("video/")
+                || raw.starts_with("audio/")
+                || raw.starts_with("image/")
+                || raw == "application/pdf")
+        {
+            return agena_domain::text_mime_for_hint(filename).to_owned();
+        }
+    }
+    agena_domain::normalize_attachment_mime(raw, filename)
+}
+
+fn looks_like_svg_markup(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .is_some_and(|text| text.to_ascii_lowercase().contains("<svg"))
 }
 
 fn looks_like_utf8_text(bytes: &[u8]) -> bool {
     content_inspector::inspect(bytes).is_text() && std::str::from_utf8(bytes).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_source_files_with_media_colliding_extensions_are_not_attached_as_media() {
+        let ts_code = b"export interface User { id: string; name: string }\n";
+        assert!(!should_attach_in_read_auto(
+            Path::new("src/user.ts"),
+            ts_code
+        ));
+        assert_eq!(
+            detect_mime(Path::new("src/user.ts"), ts_code),
+            "text/typescript"
+        );
+        assert!(!should_attach_in_read_auto(
+            Path::new("src/types.d.ts"),
+            ts_code
+        ));
+        assert!(!should_attach_in_read_auto(
+            Path::new("src/mod.mts"),
+            ts_code
+        ));
+        assert!(!should_attach_in_read_auto(
+            Path::new("src/cjs.cts"),
+            ts_code
+        ));
+
+        let go_mod = b"module example.com/app\n\ngo 1.24\n";
+        assert!(!should_attach_in_read_auto(Path::new("go.mod"), go_mod));
+        assert_eq!(detect_mime(Path::new("go.mod"), go_mod), "text/plain");
+
+        let dts = b"/dts-v1/;\n/ { model = \"Demo Board\"; };\n";
+        assert!(!should_attach_in_read_auto(Path::new("board.dts"), dts));
+        assert_eq!(detect_mime(Path::new("board.dts"), dts), "text/plain");
+    }
+
+    #[test]
+    fn real_media_and_pdf_files_remain_attachments_in_read_auto() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+        assert!(should_attach_in_read_auto(Path::new("report.pdf"), pdf));
+        assert_eq!(detect_mime(Path::new("report.pdf"), pdf), "application/pdf");
+
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
+        assert!(should_attach_in_read_auto(Path::new("diagram.svg"), svg));
+        assert_eq!(detect_mime(Path::new("diagram.svg"), svg), "image/svg+xml");
+
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        assert!(should_attach_in_read_auto(Path::new("photo.png"), png));
+        assert_eq!(detect_mime(Path::new("photo.png"), png), "image/png");
+    }
 }

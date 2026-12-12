@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { RiArrowRightSLine, RiFileTextLine, RiImageLine, RiVideoLine, RiVolumeUpLine } from '@remixicon/vue'
 
 import { attachmentPreviewUrl, attachmentDownloadUrl } from '@/lib/attachmentLinks'
+import { classifyAttachmentPreviewMedia } from '@/lib/attachmentMedia'
 import { downloadResource } from '@/lib/authenticatedResources'
 import { useAuthenticatedResource } from '@/lib/useAuthenticatedResource'
 import type { AttachmentPresentation } from '@/pages/chat/transcriptPartPresentation'
@@ -34,24 +35,10 @@ const actionError = ref('')
 const saving = ref(false)
 
 const displayMime = computed(() => props.attachment.mime || props.attachment.kind)
-const isImage = computed(() =>
-  props.attachment.mime && props.attachment.mime !== 'application/octet-stream'
-    ? props.attachment.mime.startsWith('image/')
-    : props.attachment.kind === 'image' ||
-      /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|tiff?)$/i.test(props.attachment.label),
-)
-const isVideo = computed(
-  () =>
-    props.attachment.kind === 'video' ||
-    props.attachment.mime.startsWith('video/') ||
-    /\.(mp4|webm|mov|m4v|ogv)$/i.test(props.attachment.label),
-)
-const isAudio = computed(
-  () =>
-    props.attachment.kind === 'audio' ||
-    props.attachment.mime.startsWith('audio/') ||
-    /\.(mp3|wav|m4a|ogg|flac|aac|opus)$/i.test(props.attachment.label),
-)
+const previewMediaKind = computed(() => classifyAttachmentPreviewMedia(props.attachment))
+const isImage = computed(() => previewMediaKind.value === 'image')
+const isVideo = computed(() => previewMediaKind.value === 'video')
+const isAudio = computed(() => previewMediaKind.value === 'audio')
 const { url: previewUrl, error: previewError } = useAuthenticatedResource(() =>
   isImage.value || isVideo.value || isAudio.value ? href.value : '',
 )

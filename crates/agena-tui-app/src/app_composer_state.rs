@@ -1245,7 +1245,9 @@ impl App {
                             })?;
                         let mime = mime_guess::from_path(candidate.path.as_path())
                             .first_raw()
-                            .map(str::to_owned);
+                            .map(|raw| {
+                                agena_domain::normalize_attachment_mime(raw, Some(filename.as_str()))
+                            });
                         application
                             .upload_session_attachment(
                                 match slot { DraftSlot::Session(id) => Some(id), DraftSlot::NewSession => None },

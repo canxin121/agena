@@ -1052,6 +1052,25 @@ fn store_uploaded_file(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    let normalized_mime = non_empty(request.mime.as_deref()).map(|raw| {
+        let normalized = agena_domain::normalize_attachment_mime(raw, Some(filename.as_str()));
+        let base = normalized
+            .split(';')
+            .next()
+            .unwrap_or(&normalized)
+            .trim()
+            .to_ascii_lowercase();
+        let utf8_text = !decoded.contains(&0) && std::str::from_utf8(&decoded).is_ok();
+        if utf8_text
+            && (base.starts_with("video/")
+                || base.starts_with("audio/")
+                || (base.starts_with("image/") && base != "image/svg+xml"))
+        {
+            agena_domain::text_mime_for_hint(Some(filename.as_str())).to_owned()
+        } else {
+            normalized
+        }
+    });
     let Some(upload_dir) = upload_dir else {
         if decoded.len() > agena_runtime_tools::media_input::MAX_MEDIA_BYTES {
             return Err(ApplicationError::bad_request(
@@ -1068,7 +1087,7 @@ fn store_uploaded_file(
                 BASE64_STANDARD.encode(&decoded)
             ),
             name: filename,
-            mime: non_empty(request.mime.as_deref()).map(ToOwned::to_owned),
+            mime: normalized_mime,
             size_bytes: decoded.len() as u64,
         });
     };
@@ -1124,7 +1143,7 @@ fn store_uploaded_file(
         session_id,
         path: target.to_string_lossy().into_owned(),
         name: filename,
-        mime: non_empty(request.mime.as_deref()).map(ToOwned::to_owned),
+        mime: normalized_mime,
         size_bytes: decoded.len() as u64,
     })
 }

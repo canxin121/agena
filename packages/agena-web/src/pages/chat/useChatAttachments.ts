@@ -1,5 +1,6 @@
 import { computed, ref, onScopeDispose, watch, type Ref } from 'vue'
 import { createBlobUrlRegistry, MAX_LOCAL_ATTACHMENT_MEMORY_BYTES } from '../../lib/blobUrlRegistry'
+import { normalizeAttachmentMime } from '../../lib/attachmentMedia'
 import { i18n } from '@/i18n'
 import { truncateGraphemes } from '@/lib/textPreview'
 import {
@@ -153,7 +154,7 @@ export function useChatAttachments(opts: {
       id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       filename: file.name || 'file',
       size: file.size,
-      mime: file.type || 'application/octet-stream',
+      mime: normalizeAttachmentMime(file.type || 'application/octet-stream', file.name || 'file'),
       state: 'preparing' as const,
       ...(file === pastedText?.file ? { pastePreview: pastedText.preview } : {}),
     }))

@@ -464,3 +464,73 @@ async fn tools_help_establishes_the_contract_for_a_later_call() -> TestResult {
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fs_read_and_upload_treat_typescript_source_files_as_text_not_video() -> TestResult {
+    fixture()
+        .configure_global(|config| config["sandbox"] = json!(false))
+        .seed_file(
+            "workspace/app.ts",
+            b"export const greeting: string = 'ts-source-marker';\n".to_vec(),
+        )
+        .seed_file(
+            "workspace/go.mod",
+            b"module example.com/demo\n\ngo 1.24\n".to_vec(),
+        )
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+
+            // Default `auto` mode must read `.ts` and `go.mod` as UTF-8 text rather than
+            // emitting video/audio attachments from extension MIME collisions.
+            let ts_read = user
+                .call_tool("fs.read", json!({"file_path": "app.ts"}))
+                .await?;
+            ts_read.assert_succeeded()?;
+            ts_read.assert_text_contains("ts-source-marker")?;
+            ensure!(ts_read.attachments()?.is_empty());
+
+            let mod_read = user
+                .call_tool("fs.read", json!({"file_path": "go.mod"}))
+                .await?;
+            mod_read.assert_succeeded()?;
+            mod_read.assert_text_contains("module example.com/demo")?;
+            ensure!(mod_read.attachments()?.is_empty());
+
+            // Explicit `attachment` mode must classify `.ts` as `file` / `text/typescript`.
+            let ts_attach = user
+                .call_tool(
+                    "fs.read",
+                    json!({"file_path": "app.ts", "mode": "attachment"}),
+                )
+                .await?;
+            ts_attach.assert_succeeded()?;
+            let ts_attachment = ts_attach.attachment(0)?;
+            ensure!(
+                ts_attachment.kind == agena_domain::AttachmentKind::File
+                    && ts_attachment.mime == "text/typescript",
+                "expected `.ts` attachment to be file/text/typescript, got: {ts_attachment:?}"
+            );
+
+            // Session upload API must also normalize browser-reported `video/mp2t` for `.ts`.
+            let http = case.http().await;
+            let upload: agena_api::resource::WorkspaceFileUploadResource = http
+                .send_bytes(
+                    reqwest::Method::POST,
+                    &format!(
+                        "/api/v1/sessions/{}/attachments?filename=app.ts&mime=video%2Fmp2t",
+                        user.id()
+                    ),
+                    Some("application/octet-stream"),
+                    b"export const uploaded: number = 1;\n".to_vec(),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                upload.mime.as_deref() == Some("text/typescript"),
+                "expected uploaded `.ts` mime to normalize from video/mp2t to text/typescript, got: {upload:?}"
+            );
+            Ok(())
+        })
+        .await
+}

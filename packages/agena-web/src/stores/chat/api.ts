@@ -12,6 +12,7 @@ import type { RequestPerformance } from '@/types/usage'
 // server rejects unknown fields, including the old Agent/profile selection.
 
 import { apiJson } from '../../lib/api'
+import { normalizeAttachmentMime } from '../../lib/attachmentMedia'
 import { conditionalJsonObserved } from '../../lib/conditionalJson'
 import { invalidateResourcePrefix, invalidateResources } from '../../lib/resourceSync'
 import {
@@ -562,9 +563,9 @@ export function normalizeAgenaPart(
       const source = asObject(firstAttachment.source)
       const sourceKind = stringField(source, ['source'])
       const name = stringField(firstAttachment, ['filename', 'title'])
-      const mime = stringField(firstAttachment, ['mime'])
       const path = sourceKind === 'local_path' ? stringField(source, ['path']) : ''
       const directUrl = sourceKind === 'url' || sourceKind === 'data_url' ? stringField(source, ['url']) : ''
+      const mime = normalizeAttachmentMime(stringField(firstAttachment, ['mime']), path || name || directUrl)
       const base64 = sourceKind === 'base64' || sourceKind === 'provider_data' ? stringField(source, ['data']) : ''
       const url = directUrl || (base64 && mime ? `data:${mime};base64,${base64}` : '') || path
       return {

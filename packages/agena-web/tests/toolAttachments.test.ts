@@ -9,6 +9,12 @@ import {
 } from '../src/pages/chat/transcriptPartPresentation'
 import type { TranscriptDisplayPart } from '../src/components/chat/messageList.types'
 import { attachmentPreviewUrl, attachmentDownloadUrl } from '../src/lib/attachmentLinks'
+import {
+  attachmentResourceKind,
+  classifyAttachmentPreviewMedia,
+  normalizeAttachmentMime,
+} from '../src/lib/attachmentMedia'
+import { resourceComposerNode } from '../src/lib/composerAttachments'
 
 const attachment = {
   kind: 'image',
@@ -236,5 +242,55 @@ describe('attachment output presentation', () => {
       expect(attachmentPreviewUrl({ ...media, sessionId: '49' })).not.toBe(href)
     }
     expect(display.source.agenaContent.output).toEqual(output)
+  })
+
+  test('TypeScript and other source files mislabeled as video/audio normalize to file parts', () => {
+    for (const [filename, rawMime, expectedMime] of [
+      ['src/app.ts', 'video/mp2t', 'text/typescript'],
+      ['src/types.d.ts', 'video/mp2t', 'text/typescript'],
+      ['src/entry.mts', 'video/mp2t', 'text/typescript'],
+      ['src/cjs.cts', 'video/mp2t', 'text/typescript'],
+      ['go.mod', 'audio/x-mod', 'text/plain'],
+      ['arch/board.dts', 'audio/vnd.dts', 'text/plain'],
+    ] as const) {
+      expect(normalizeAttachmentMime(rawMime, filename)).toBe(expectedMime)
+      expect(attachmentResourceKind(rawMime, filename)).toBe('file')
+      expect(
+        classifyAttachmentPreviewMedia({
+          kind: 'video',
+          mime: rawMime,
+          label: filename.split('/').pop()!,
+          path: filename,
+        }),
+      ).toBe('file')
+
+      const composerNode = resourceComposerNode({
+        path: filename,
+        filename: filename.split('/').pop()!,
+        mime: rawMime,
+        size: 128,
+      }) as { activity: { payload: { kind: string; media_type: string } } }
+      expect(composerNode.activity.payload.kind).toBe('file')
+      expect(composerNode.activity.payload.media_type).toBe(expectedMime)
+
+      // Even legacy persisted transcript parts with `kind: 'video'` and `mime: 'video/mp2t'`
+      // render as text/file parts instead of video players.
+      const legacyBlock = operationAttachmentPresentation({
+        type: 'output_attachment',
+        attachment: {
+          kind: 'video',
+          mime: rawMime,
+          filename: filename.split('/').pop()!,
+          source: { source: 'local_path', path: `/workspace/${filename}` },
+        },
+      })
+      expect(legacyBlock).toMatchObject({ kind: 'file', mime: expectedMime })
+      expect(classifyAttachmentPreviewMedia(legacyBlock!)).toBe('file')
+    }
+
+    expect(classifyAttachmentPreviewMedia({ kind: 'video', mime: 'video/mp4', label: 'demo.mp4' })).toBe('video')
+    expect(classifyAttachmentPreviewMedia({ kind: 'audio', mime: 'audio/wav', label: 'note.wav' })).toBe('audio')
+    expect(classifyAttachmentPreviewMedia({ kind: 'image', mime: 'image/svg+xml', label: 'icon.svg' })).toBe('image')
+    expect(attachmentResourceKind('video/mp4', 'demo.mp4')).toBe('video')
   })
 })

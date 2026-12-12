@@ -330,10 +330,12 @@ pub fn from_bytes(
         .map(|m| m.split(';').next().unwrap_or(m).trim())
         .filter(|m| !m.is_empty() && *m != "application/octet-stream")
     {
-        let normalized = if declared == "image/jpg" {
+        let normalized_declared =
+            agena_domain::normalize_attachment_mime(declared, Some(&filename));
+        let normalized = if normalized_declared == "image/jpg" {
             "image/jpeg"
         } else {
-            declared
+            normalized_declared.as_str()
         };
         if normalized != mime
             && !(kind == AttachmentKind::File

@@ -1,5 +1,6 @@
 /** Local staging only. This module never contacts a model provider. */
 import { i18n } from '@/i18n'
+import { normalizeAttachmentMime } from '../../lib/attachmentMedia'
 import type { JsonValue } from '@/types/json'
 export type AttachmentDelivery = 'reference' | 'model_input'
 /**
@@ -151,7 +152,7 @@ export function createAttachmentIngestor(options: Options) {
           id: stagedId || `file-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           filename: file.name || 'file',
           size: file.size,
-          mime: file.type || 'application/octet-stream',
+          mime: normalizeAttachmentMime(file.type || 'application/octet-stream', file.name || 'file'),
           url,
           ...(url.startsWith('blob:') ? { blob: file } : {}),
           delivery: 'model_input',

@@ -10,6 +10,7 @@ import { getQueuedMessageForEdit } from '@/stores/chat/api'
 import { useChatAttachments, type AttachedFile } from '@/pages/chat/useChatAttachments'
 import { getComposerInput, type ComposerExpose, type ComposerSegment } from '@/pages/chat/composerInput'
 import { queuedAttachmentIsResource, queuedEditorDocument, queuedEditorState } from '@/pages/chat/queuedEditor'
+import { attachmentResourceKind, normalizeAttachmentMime } from '@/lib/attachmentMedia'
 import type { JsonValue } from '@/types/json'
 
 const props = defineProps<{ sessionId: string; executionId: string }>()
@@ -115,21 +116,15 @@ async function replaceSelected(event: Event) {
 }
 async function prepare(file: AttachedFile): Promise<JsonValue> {
   if (!file.blob) throw new Error(t('chat.page.queue.attachmentUnavailable'))
+  const normalizedMime = normalizeAttachmentMime(file.mime, file.filename)
   const uploaded = await chat.uploadWorkspaceAttachment(props.sessionId, {
     filename: file.filename,
     blob: file.blob,
-    mime: file.mime,
+    mime: normalizedMime,
   })
   // Retain the successful upload if a later file or queue write fails.
-  const kind = file.mime.startsWith('image/')
-    ? 'image'
-    : file.mime.startsWith('audio/')
-      ? 'audio'
-      : file.mime.startsWith('video/')
-        ? 'video'
-        : file.mime === 'application/pdf'
-          ? 'pdf'
-          : 'file'
+  const mediaType = normalizeAttachmentMime(uploaded.mime || normalizedMime, file.filename)
+  const kind = attachmentResourceKind(mediaType, file.filename)
   const node = {
     type: 'activity',
     activity: {
@@ -139,7 +134,7 @@ async function prepare(file: AttachedFile): Promise<JsonValue> {
         activity_type: 'resource',
         kind,
         name: file.filename,
-        media_type: file.mime,
+        media_type: mediaType,
         size_bytes: uploaded.size_bytes,
         delivery: file.delivery || 'reference',
         reference: { reference_type: 'workspace_path', path: uploaded.path },

@@ -40,10 +40,247 @@ impl fmt::Display for AttachmentKind {
     }
 }
 
+fn hint_extension(hint: Option<&str>) -> Option<String> {
+    let base = hint?
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()?
+        .split(['?', '#'])
+        .next()?
+        .trim();
+    let (_, ext) = base.rsplit_once('.')?;
+    (!ext.is_empty()).then(|| ext.to_ascii_lowercase())
+}
+
+/// Returns true when `ext` (lowercase, without leading dot) identifies a
+/// source-code, config, data, or plain-text document format whose name can
+/// collide with legacy IANA/OS media MIME types (e.g. `.ts`/`.mts` ->
+/// `video/mp2t`, `.dts` -> `audio/vnd.dts`, `.mod` -> `audio/x-mod`/`video/mpeg`).
+fn is_non_media_code_or_text_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "ts" | "tsx"
+            | "mts"
+            | "cts"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "html"
+            | "htm"
+            | "xhtml"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "styl"
+            | "stylus"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "xml"
+            | "xsl"
+            | "xslt"
+            | "xsd"
+            | "dtd"
+            | "plist"
+            | "qml"
+            | "rs"
+            | "go"
+            | "mod"
+            | "sum"
+            | "py"
+            | "pyi"
+            | "pyw"
+            | "pyx"
+            | "pxd"
+            | "pxi"
+            | "rb"
+            | "erb"
+            | "rake"
+            | "gemspec"
+            | "php"
+            | "phtml"
+            | "java"
+            | "kt"
+            | "kts"
+            | "scala"
+            | "sc"
+            | "groovy"
+            | "gradle"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hh"
+            | "hpp"
+            | "hxx"
+            | "m"
+            | "mm"
+            | "cs"
+            | "fs"
+            | "fsi"
+            | "fsx"
+            | "swift"
+            | "dart"
+            | "lua"
+            | "pl"
+            | "pm"
+            | "pod"
+            | "r"
+            | "rmd"
+            | "jl"
+            | "hs"
+            | "lhs"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hrl"
+            | "clj"
+            | "cljs"
+            | "cljc"
+            | "edn"
+            | "lisp"
+            | "cl"
+            | "el"
+            | "scm"
+            | "ss"
+            | "rkt"
+            | "ml"
+            | "mli"
+            | "re"
+            | "rei"
+            | "nim"
+            | "zig"
+            | "v"
+            | "sv"
+            | "svh"
+            | "vhdl"
+            | "vhd"
+            | "cr"
+            | "sol"
+            | "asm"
+            | "s"
+            | "dts"
+            | "dtsi"
+            | "proto"
+            | "thrift"
+            | "graphql"
+            | "gql"
+            | "sql"
+            | "psql"
+            | "plsql"
+            | "wgsl"
+            | "glsl"
+            | "hlsl"
+            | "cmake"
+            | "mk"
+            | "nix"
+            | "tf"
+            | "tfvars"
+            | "hcl"
+            | "pp"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ps1"
+            | "psm1"
+            | "bat"
+            | "cmd"
+            | "json"
+            | "jsonc"
+            | "json5"
+            | "jsonl"
+            | "ndjson"
+            | "geojson"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "config"
+            | "env"
+            | "properties"
+            | "csv"
+            | "tsv"
+            | "lock"
+            | "md"
+            | "mdx"
+            | "markdown"
+            | "mdown"
+            | "mkd"
+            | "txt"
+            | "text"
+            | "rst"
+            | "adoc"
+            | "asciidoc"
+            | "org"
+            | "tex"
+            | "latex"
+            | "bib"
+            | "log"
+            | "diff"
+            | "patch"
+            | "srt"
+            | "vtt"
+    )
+}
+
+/// Returns a text MIME type for a known source-code or plain-text filename hint.
+pub fn text_mime_for_hint(hint: Option<&str>) -> &'static str {
+    match hint_extension(hint).as_deref() {
+        Some("ts" | "mts" | "cts") => "text/typescript",
+        Some("tsx") => "text/tsx",
+        Some("js" | "mjs" | "cjs") => "text/javascript",
+        Some("jsx") => "text/jsx",
+        Some("json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson") => "application/json",
+        Some("yaml" | "yml") => "text/yaml",
+        Some("md" | "mdx" | "markdown" | "mdown" | "mkd") => "text/markdown",
+        Some("html" | "htm" | "xhtml") => "text/html",
+        Some("css") => "text/css",
+        Some("csv") => "text/csv",
+        Some("xml" | "xsl" | "xslt" | "xsd" | "plist") => "application/xml",
+        _ => "text/plain",
+    }
+}
+
+/// Normalizes a reported or extension-guessed attachment MIME type so known
+/// source-code and plain-text extensions (for example `.ts` -> `video/mp2t`,
+/// `.dts` -> `audio/vnd.dts`, `.mod` -> `audio/x-mod`) are never misclassified
+/// as media.
+pub fn normalize_attachment_mime(mime: &str, hint: Option<&str>) -> String {
+    let trimmed = mime.trim();
+    let base_mime = trimmed
+        .split(';')
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase();
+    if (base_mime.starts_with("video/")
+        || base_mime.starts_with("audio/")
+        || base_mime.starts_with("image/"))
+        && hint_extension(hint)
+            .as_deref()
+            .is_some_and(is_non_media_code_or_text_extension)
+    {
+        return text_mime_for_hint(hint).to_owned();
+    }
+    trimmed.to_owned()
+}
+
 impl AttachmentKind {
     /// Infers an `AttachmentKind` from a MIME type and optional filename/path hint.
     pub fn detect(mime: &str, hint: Option<&str>) -> Self {
-        let normalized_mime = mime.trim().to_ascii_lowercase();
+        let normalized_full = normalize_attachment_mime(mime, hint);
+        let normalized_mime = normalized_full
+            .split(';')
+            .next()
+            .unwrap_or(&normalized_full)
+            .trim()
+            .to_ascii_lowercase();
         if normalized_mime.starts_with("image/") {
             return Self::Image;
         }
@@ -94,30 +331,17 @@ impl AttachmentKind {
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum AttachmentSource {
     /// Remote HTTP/HTTPS URL.
-    Url {
-        url: String,
-    },
+    Url { url: String },
     /// RFC 2397 `data:` URI.
-    DataUrl {
-        url: String,
-    },
+    DataUrl { url: String },
     /// Raw base64-encoded bytes.
-    Base64 {
-        data: String,
-    },
+    Base64 { data: String },
     /// Explicit user input, immutable bytes scoped to the selected model route.
-    ProviderData {
-        route: String,
-        data: String,
-    },
+    ProviderData { route: String, data: String },
     /// Provider-hosted file identifier.
-    FileId {
-        file_id: String,
-    },
+    FileId { file_id: String },
     /// Local filesystem path.
-    LocalPath {
-        path: String,
-    },
+    LocalPath { path: String },
     /// The bytes are gone: a provider-hosted id from a route that is no longer
     /// selected, an expired upload, or a blob that no longer belongs to this
     /// conversation. History keeps the fact that something was attached, the
@@ -230,9 +454,11 @@ impl From<ArtifactRef> for AttachmentItem {
                 url: artifact.uri.clone(),
             }
         };
+        let hint = artifact.name.as_deref().or(Some(artifact.uri.as_str()));
+        let mime = normalize_attachment_mime(&artifact.mime, hint);
         Self {
-            kind: AttachmentKind::detect(&artifact.mime, artifact.name.as_deref()),
-            mime: artifact.mime,
+            kind: AttachmentKind::detect(&mime, hint),
+            mime,
             source,
             filename: artifact.name,
             title: None,
@@ -328,5 +554,44 @@ mod filename_tests {
         assert_eq!(safe("NUL.txt"), "_NUL.txt");
         assert_eq!(safe("LPT1"), "_LPT1");
         assert_eq!(safe("file.png. "), "file.png");
+    }
+
+    #[test]
+    fn code_and_text_extensions_are_not_misclassified_as_video_or_audio() {
+        use super::{AttachmentKind, normalize_attachment_mime};
+
+        for (mime, hint, expected_mime) in [
+            ("video/mp2t", Some("src/app.ts"), "text/typescript"),
+            ("video/mp2t", Some("src/types.d.ts"), "text/typescript"),
+            ("video/mp2t", Some("src/entry.mts"), "text/typescript"),
+            ("video/mp2t", Some("src/cjs.cts"), "text/typescript"),
+            ("audio/vnd.dts", Some("arch/arm64/board.dts"), "text/plain"),
+            ("audio/x-mod", Some("go.mod"), "text/plain"),
+            ("video/mpeg", Some("go.mod"), "text/plain"),
+        ] {
+            assert_eq!(normalize_attachment_mime(mime, hint), expected_mime);
+            assert_eq!(AttachmentKind::detect(mime, hint), AttachmentKind::File);
+        }
+
+        assert_eq!(
+            AttachmentKind::detect("video/mp4", Some("clip.mp4")),
+            AttachmentKind::Video
+        );
+        assert_eq!(
+            AttachmentKind::detect("video/mp2t", Some("broadcast.m2ts")),
+            AttachmentKind::Video
+        );
+        assert_eq!(
+            AttachmentKind::detect("audio/wav", Some("voice.wav")),
+            AttachmentKind::Audio
+        );
+        assert_eq!(
+            AttachmentKind::detect("image/svg+xml", Some("diagram.svg")),
+            AttachmentKind::Image
+        );
+        assert_eq!(
+            AttachmentKind::detect("application/pdf", Some("report.pdf")),
+            AttachmentKind::Pdf
+        );
     }
 }

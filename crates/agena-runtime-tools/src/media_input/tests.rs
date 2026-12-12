@@ -48,3 +48,24 @@ fn sandbox_media_rejects_untrusted_metadata_before_parent_binding() {
     data.height = Some(20_000);
     assert!(data.into_prepared().unwrap_err().contains("dimensions"));
 }
+
+#[test]
+fn typescript_and_code_files_with_browser_media_mime_prepare_as_text_files() {
+    let ts = from_bytes(
+        "src/app.ts",
+        b"export const answer: number = 42;\n".to_vec(),
+        Some("video/mp2t"),
+    )
+    .unwrap();
+    assert_eq!(ts.kind, AttachmentKind::File);
+    assert_eq!(ts.mime, "text/plain");
+
+    let go_mod = from_bytes(
+        "go.mod",
+        b"module example.com/app\n".to_vec(),
+        Some("audio/x-mod"),
+    )
+    .unwrap();
+    assert_eq!(go_mod.kind, AttachmentKind::File);
+    assert_eq!(go_mod.mime, "text/plain");
+}

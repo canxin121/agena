@@ -408,6 +408,37 @@ impl BrowserSessionPool {
     pub fn controller(&self, fake_ip_ranges: Vec<String>) -> Arc<dyn BrowserController> {
         self.0.controller(fake_ip_ranges)
     }
+
+    /// Whether an `agena.browser` plugin instance is currently initialized and active.
+    pub fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+
+    /// Keep the shared managed Chrome alive while an ephemeral render is active.
+    pub fn lease(&self) -> SdkResult<crate::runtime::ChromeLease> {
+        self.0.lease()
+    }
+
+    /// Whether the shared managed Chrome process is currently running.
+    pub async fn running(&self) -> SdkResult<bool> {
+        self.0.running().await
+    }
+
+    /// Whether ephemeral page rendering can run via `agena.browser` for the current call.
+    pub fn render_runtime_available(&self) -> bool {
+        self.0.render_runtime_available()
+    }
+
+    /// Validate that ephemeral page rendering is permitted and available via `agena.browser`.
+    pub fn require_render_runtime(&self) -> SdkResult<()> {
+        self.0.require_render_runtime()
+    }
+
+    /// Obtain the DevTools endpoint for `agena.browser`'s shared managed Chrome,
+    /// inheriting `agena.browser`'s settings and MXC sandboxing.
+    pub async fn render_endpoint(&self, host: &Arc<dyn HostClient>) -> SdkResult<String> {
+        self.0.render_endpoint(host).await
+    }
 }
 
 struct BrowserPluginState {

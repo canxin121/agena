@@ -140,6 +140,12 @@ pub(super) async fn fetch(
         form: None,
     });
     let origin = url::Url::parse(engine.permission_url())?.origin();
+    let accept_language = match detect_query_language(&query) {
+        QueryLanguage::Chinese => HeaderValue::from_static("zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"),
+        QueryLanguage::Japanese => HeaderValue::from_static("ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7"),
+        QueryLanguage::Korean => HeaderValue::from_static("ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"),
+        QueryLanguage::Default => HeaderValue::from_static("en-US,en;q=0.9,zh-CN;q=0.8"),
+    };
     for hop in 0..=5 {
         let mut request = match &next.form {
             Some(fields) => client.http.post(next.url.clone()).form(fields),
@@ -152,10 +158,7 @@ pub(super) async fn fetch(
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             ),
         )
-        .header(
-            ACCEPT_LANGUAGE,
-            HeaderValue::from_static("en-US,en;q=0.9,zh-CN;q=0.8"),
-        );
+        .header(ACCEPT_LANGUAGE, accept_language.clone());
         if client.route.sandboxed()
             && let Some(cookies) = client.cookies.cookies(&next.url)
         {

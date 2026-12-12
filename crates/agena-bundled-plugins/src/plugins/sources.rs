@@ -256,7 +256,7 @@ pub fn static_plugin_registrations(
         ),
         localized_static_plugin(
             plugin_key(crate::tool::web_plugin_id()),
-            crate::tool::new_web_plugin(),
+            crate::tool::new_web_plugin_with_browser(browser.clone()),
         ),
         localized_static_plugin(
             plugin_key(crate::tool::browser_plugin_id()),

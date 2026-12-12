@@ -243,7 +243,7 @@
               "delay_ms": 400,
               "timeout_secs": 30,
               "max_body_bytes": 5242880,
-              "respect_robots_txt": true
+              "respect_robots_txt": false
             },
             "cache": {
               "ttl_secs": 900,
@@ -269,7 +269,7 @@
             }
           },
           "search": {
-            "default_limit": 5,
+            "default_limit": 8,
             "max_limit": 20,
             "auto_timeout_secs": 8,
             "auto_grace_ms": 750
@@ -278,17 +278,6 @@
             "retention": {
               "max_documents": 200,
               "max_bytes": 104857600
-            }
-          },
-          "browser": {
-            "enabled": false,
-            "executable_path": null,
-            "idle_timeout_secs": 300,
-            "wait": {
-              "for_network_idle": true,
-              "timeout_secs": 10,
-              "for_selector": null,
-              "delay_ms": 0
             }
           }
         }

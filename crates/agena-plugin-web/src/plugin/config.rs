@@ -8,14 +8,12 @@ pub struct WebConfig {
     pub crawl: WebCrawlConfig,
     pub search: WebSearchConfig,
     pub store: WebStoreConfig,
-    pub browser: WebRenderConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 /// Fetch configuration of the web plugin.
 pub struct WebFetchConfig {
-    pub extractor: agena_web::ExtractionBackend,
     #[serde(default = "default_web_fetch_enabled")]
     pub enabled: bool,
     pub request: WebRequestConfig,
@@ -26,7 +24,6 @@ impl Default for WebFetchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            extractor: agena_web::ExtractionBackend::default(),
             request: WebRequestConfig::default(),
             cache: WebFetchCacheConfig::default(),
         }
@@ -49,7 +46,7 @@ impl Default for WebRequestConfig {
             delay_ms: 400,
             timeout_secs: 30,
             max_body_bytes: 5 * 1024 * 1024,
-            respect_robots_txt: true,
+            respect_robots_txt: false,
         }
     }
 }
@@ -158,19 +155,12 @@ pub struct WebSearchConfig {
     /// Zero waits for all engines within the overall budget.
     #[schemars(range(max = 30000))]
     pub auto_grace_ms: u64,
-    pub provider: WebSearchBackend,
-    /// Full API search endpoint. SearXNG requires an explicit endpoint.
-    pub endpoint: Option<String>,
-    /// Environment variable name only; credentials never belong in settings.
-    pub api_key_env: Option<String>,
-    /// Allow a configured SearXNG endpoint on a private network.
-    pub allow_private_endpoint: bool,
 }
 
 impl Default for WebSearchConfig {
     fn default() -> Self {
         Self {
-            default_limit: 5,
+            default_limit: 8,
             max_limit: 20,
             default_results_per_engine: 10,
             max_results_per_engine: 50,
@@ -178,10 +168,6 @@ impl Default for WebSearchConfig {
             max_pages_per_engine: 5,
             auto_timeout_secs: 8,
             auto_grace_ms: 750,
-            provider: WebSearchBackend::default(),
-            endpoint: None,
-            api_key_env: None,
-            allow_private_endpoint: false,
         }
     }
 }
@@ -210,70 +196,8 @@ impl Default for WebStoreRetentionConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Chrome settings for ephemeral page rendering.
-pub struct WebRenderConfig {
-    pub enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub executable_path: Option<String>,
-    pub wait: WebRenderWaitConfig,
-    /// Seconds of inactivity after which the managed browser process is shut
-    /// down automatically. `0` disables idle auto-close.
-    #[serde(default = "default_web_browser_idle_timeout_secs")]
-    pub idle_timeout_secs: u64,
-}
-
-impl Default for WebRenderConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            executable_path: None,
-            wait: WebRenderWaitConfig::default(),
-            idle_timeout_secs: default_web_browser_idle_timeout_secs(),
-        }
-    }
-}
-
-impl WebRenderConfig {
-    pub(super) fn chrome_options(&self) -> ChromeOptions {
-        ChromeOptions::new(
-            self.executable_path.as_deref(),
-            self.wait.timeout_secs,
-            self.idle_timeout_secs,
-            ChromeSandbox::Automatic,
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-/// Readiness conditions for rendered fetches.
-pub struct WebRenderWaitConfig {
-    pub for_network_idle: bool,
-    pub timeout_secs: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_selector: Option<String>,
-    pub delay_ms: u64,
-}
-
-impl Default for WebRenderWaitConfig {
-    fn default() -> Self {
-        Self {
-            for_network_idle: true,
-            timeout_secs: 10,
-            for_selector: None,
-            delay_ms: 0,
-        }
-    }
-}
-
 fn default_web_fetch_enabled() -> bool {
     true
-}
-
-fn default_web_browser_idle_timeout_secs() -> u64 {
-    300
 }
 
 pub(super) fn default_true() -> bool {
@@ -289,7 +213,7 @@ pub(super) fn web_settings_metadata() -> &'static [(&'static str, &'static str, 
         (
             "",
             "Web Plugin Config",
-            "Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plugin.",
+            "Fetch, crawl, search, and embedded cache defaults for the agena.web plugin.",
         ),
         (
             "/fetch",
@@ -310,11 +234,6 @@ pub(super) fn web_settings_metadata() -> &'static [(&'static str, &'static str, 
             "/network/fake_ip_ranges",
             "Additional Fake-IP Ranges",
             "Common TUN Fake-IP pools (198.18.0.0/15, fc00::/18 and fdfe:dcba:9876::/64) work automatically. Add exact custom synthetic CIDRs here if needed. Accepts subnets of 198.18.0.0/15, fc00::/18 and IPv6 ULA /64 or narrower. Applies to public hostname DNS answers.",
-        ),
-        (
-            "/fetch/extractor",
-            "HTML Extractor",
-            "Readability (local Rust default) or optional local Trafilatura via AGENA_EXTRACT_PYTHON. No remote extraction or automatic dependency installation.",
         ),
         (
             "/fetch/enabled",
@@ -434,32 +353,12 @@ pub(super) fn web_settings_metadata() -> &'static [(&'static str, &'static str, 
         (
             "/search",
             "Search",
-            "Search backend, credentials and result limits.",
-        ),
-        (
-            "/search/provider",
-            "Search Provider",
-            "Use the free HTML engines, a configured Brave/Tavily/Exa API, or SearXNG. API failures do not silently switch providers.",
-        ),
-        (
-            "/search/endpoint",
-            "Search API Endpoint",
-            "Full search URL. Required for SearXNG; hosted providers use their official endpoint by default.",
-        ),
-        (
-            "/search/api_key_env",
-            "API Key Environment Variable",
-            "Name of the server environment variable holding the credential, never the credential itself.",
-        ),
-        (
-            "/search/allow_private_endpoint",
-            "Allow Private SearXNG Endpoint",
-            "Permit only the configured SearXNG search endpoint on a private network. Page fetching keeps its public-network policy.",
+            "HTML search result limits and automatic timing.",
         ),
         (
             "/search/default_limit",
             "Default Output Limit",
-            "Final result limit when max_results is omitted (default 5). Independent of HTML retrieval budgets.",
+            "Final result limit when max_results is omitted (default 8). Independent of HTML retrieval budgets.",
         ),
         (
             "/search/max_limit",
@@ -484,7 +383,7 @@ pub(super) fn web_settings_metadata() -> &'static [(&'static str, &'static str, 
         (
             "/search/max_pages_per_engine",
             "Max Pages Per Engine",
-            "Largest page budget callers may request for each HTML engine (default and ceiling 5). API providers do not use HTML budgets.",
+            "Largest page budget callers may request for each HTML engine (default and ceiling 5).",
         ),
         (
             "/search/auto_timeout_secs",
@@ -516,51 +415,6 @@ pub(super) fn web_settings_metadata() -> &'static [(&'static str, &'static str, 
             "Max Bytes",
             "Maximum total byte size retained by the local crawl cache.",
         ),
-        (
-            "/browser",
-            "Rendering",
-            "Optional browser rendering support for JavaScript-heavy pages.",
-        ),
-        (
-            "/browser/enabled",
-            "Enabled",
-            "Allows explicit and automatic rendering in fetch, crawl and HTML search. Rendering requires direct execution mode and uses a disposable Chromium context with popups, workers, WebSocket and WebRTC APIs restricted.",
-        ),
-        (
-            "/browser/executable_path",
-            "Executable Path",
-            "Optional browser executable path. Leave unset to use the default browser resolution logic.",
-        ),
-        (
-            "/browser/idle_timeout_secs",
-            "Idle Timeout (sec)",
-            "Seconds of inactivity before the managed browser process is closed automatically. 0 disables auto-close.",
-        ),
-        (
-            "/browser/wait",
-            "Wait",
-            "Browser rendering wait strategy applied before capturing page content.",
-        ),
-        (
-            "/browser/wait/for_network_idle",
-            "Wait for Network Idle",
-            "Waits for the page network to go idle before reading rendered content.",
-        ),
-        (
-            "/browser/wait/timeout_secs",
-            "Timeout (sec)",
-            "Maximum browser wait time before rendered capture fails.",
-        ),
-        (
-            "/browser/wait/for_selector",
-            "Wait for Selector",
-            "Optional CSS selector that must appear before rendered capture continues.",
-        ),
-        (
-            "/browser/wait/delay_ms",
-            "Extra Delay (ms)",
-            "Additional delay after wait conditions succeed before capturing the page.",
-        ),
     ]
 }
 
@@ -571,7 +425,6 @@ pub(super) fn default_web_config() -> WebConfig {
         crawl: WebCrawlConfig::default(),
         search: WebSearchConfig::default(),
         store: WebStoreConfig::default(),
-        browser: WebRenderConfig::default(),
     }
 }
 
@@ -619,7 +472,7 @@ fn validate_web_config(web: &WebConfig) -> SdkResult<()> {
             "crawl limits allow at most 1000 pages and depth 16",
         ));
     }
-    search_provider::validate_config(&web.search)?;
+    validate_search_config(&web.search)?;
     for (label, value) in [
         ("crawl.defaults.max_pages", web.crawl.defaults.max_pages),
         ("crawl.limits.max_pages", web.crawl.limits.max_pages),
@@ -645,7 +498,6 @@ fn validate_web_config(web: &WebConfig) -> SdkResult<()> {
             "fetch.request.max_body_bytes",
             web.fetch.request.max_body_bytes,
         ),
-        ("browser.wait.timeout_secs", web.browser.wait.timeout_secs),
         (
             "crawl.indexing.document_cache_ttl_secs",
             web.crawl.indexing.document_cache_ttl_secs,
@@ -680,17 +532,41 @@ fn validate_web_config(web: &WebConfig) -> SdkResult<()> {
             "web plugin config `search.default_limit` must be less than or equal to `search.max_limit`",
         ));
     }
-    web.browser.chrome_options().validate()?;
-    if web
-        .browser
-        .wait
-        .for_selector
-        .as_deref()
-        .is_some_and(|value| value.trim().is_empty())
-    {
-        return Err(PluginError::internal(
-            "web plugin config `browser.wait.for_selector` must not be empty when set",
+    Ok(())
+}
+
+fn validate_search_config(config: &WebSearchConfig) -> SdkResult<()> {
+    if config.max_limit > 50 {
+        return Err(PluginError::invalid_params(
+            "search.max_limit must not exceed 50",
         ));
+    }
+    if !(1..=120).contains(&config.auto_timeout_secs) || config.auto_grace_ms > 30_000 {
+        return Err(PluginError::invalid_params(
+            "search.auto_timeout_secs must be 1–120 and search.auto_grace_ms must be 0–30000",
+        ));
+    }
+    for (default_name, default, max_name, maximum, ceiling) in [
+        (
+            "default_results_per_engine",
+            config.default_results_per_engine,
+            "max_results_per_engine",
+            config.max_results_per_engine,
+            50,
+        ),
+        (
+            "default_pages_per_engine",
+            config.default_pages_per_engine,
+            "max_pages_per_engine",
+            config.max_pages_per_engine,
+            5,
+        ),
+    ] {
+        if default == 0 || default > maximum || !(1..=ceiling).contains(&maximum) {
+            return Err(PluginError::invalid_params(format!(
+                "search.{default_name} and search.{max_name} require 1 <= default <= maximum <= {ceiling}",
+            )));
+        }
     }
     Ok(())
 }

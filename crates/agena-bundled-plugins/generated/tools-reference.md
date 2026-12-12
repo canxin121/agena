@@ -97,6 +97,7 @@ Stop a direct child execution. Preserves the agent session for agent.followup.
     "target"
   ],
   "additionalProperties": false,
+  "description": "Request identifying a direct child subagent by numeric ID or visible name.",
   "type": "object",
   "properties": {
     "target": {
@@ -192,6 +193,7 @@ Stop a direct child execution. Preserves the agent session for agent.followup.
       "type": "string"
     }
   },
+  "description": "Acknowledgement returned after queueing an agent message or cancellation.",
   "type": "object"
 }
 ```
@@ -227,6 +229,7 @@ Give a direct child more work. Queues guidance while running; starts another exe
     "message"
   ],
   "additionalProperties": false,
+  "description": "Request to send a mailbox message or followup instruction to another agent.",
   "type": "object",
   "properties": {
     "target": {
@@ -360,6 +363,7 @@ Give a direct child more work. Queues guidance while running; starts another exe
 {
   "$defs": {
     "AgentWorktree": {
+      "description": "Git worktree metadata allocated for an isolated delegated agent run.",
       "type": "object",
       "properties": {
         "path": {
@@ -402,6 +406,7 @@ Give a direct child more work. Queues guidance while running; starts another exe
     "name",
     "status"
   ],
+  "description": "Handle describing a spawned or updated child subagent.",
   "type": "object",
   "properties": {
     "agent_id": {
@@ -470,6 +475,7 @@ Queue a message to a visible agent. Does not start idle recipients or pause the 
     "message"
   ],
   "additionalProperties": false,
+  "description": "Request to send a mailbox message or followup instruction to another agent.",
   "type": "object",
   "properties": {
     "target": {
@@ -619,6 +625,7 @@ Queue a message to a visible agent. Does not start idle recipients or pause the 
       "type": "string"
     }
   },
+  "description": "Acknowledgement returned after queueing an agent message or cancellation.",
   "type": "object"
 }
 ```
@@ -660,13 +667,21 @@ Delegate a bounded task using an exact profile name from the available subagent 
   "$defs": {
     "AgentIsolation": {
       "description": "Filesystem layout for a delegated run.",
-      "type": "string",
-      "enum": [
-        "shared",
-        "worktree"
+      "oneOf": [
+        {
+          "description": "Shares the parent session's workspace directory directly.",
+          "type": "string",
+          "const": "shared"
+        },
+        {
+          "description": "Runs inside an isolated Git worktree branched from the workspace.",
+          "type": "string",
+          "const": "worktree"
+        }
       ]
     },
     "AgentModelSelection": {
+      "description": "Optional provider, model, and decoding overrides for a spawned subagent.",
       "type": "object",
       "properties": {
         "provider": {
@@ -726,6 +741,7 @@ Delegate a bounded task using an exact profile name from the available subagent 
     "name",
     "prompt"
   ],
+  "description": "Request to launch a child subagent attached to the current session.",
   "type": "object",
   "properties": {
     "name": {
@@ -938,6 +954,7 @@ Delegate a bounded task using an exact profile name from the available subagent 
 {
   "$defs": {
     "AgentWorktree": {
+      "description": "Git worktree metadata allocated for an isolated delegated agent run.",
       "type": "object",
       "properties": {
         "path": {
@@ -980,6 +997,7 @@ Delegate a bounded task using an exact profile name from the available subagent 
     "name",
     "status"
   ],
+  "description": "Handle describing a spawned or updated child subagent.",
   "type": "object",
   "properties": {
     "agent_id": {
@@ -1056,6 +1074,7 @@ Wait on your own mailbox for messages, new user input or timeout. Returns only a
       "maximum": 300000
     }
   },
+  "description": "Request to wait for incoming agent messages, user input, or a timeout.",
   "type": "object"
 }
 ```
@@ -1075,6 +1094,7 @@ Wait on your own mailbox for messages, new user input or timeout. Returns only a
 {
   "$defs": {
     "AgentWakeReason": {
+      "description": "Event that woke a waiting agent from [`HostClient::wait_agent`].",
       "type": "string",
       "enum": [
         "message",
@@ -1086,6 +1106,7 @@ Wait on your own mailbox for messages, new user input or timeout. Returns only a
   "required": [
     "reason"
   ],
+  "description": "Response returned by [`HostClient::wait_agent`].",
   "type": "object",
   "properties": {
     "reason": {
@@ -1145,7 +1166,7 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
 | `binding_id` | `string / null` | No | `null` |  |
 | `expected_revision` | `integer / null` | No | `null` |  |
 | `spec` | `IntegrationSpec / null` | No | `null` |  |
-| `action` | `IntegrationAction` | Yes | — |  |
+| `action` | `IntegrationAction` | Yes | — | Action discriminator for [`IntegrationRequest`]. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -1154,6 +1175,7 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
 {
   "$defs": {
     "IntegrationAction": {
+      "description": "Action discriminator for [`IntegrationRequest`].",
       "type": "string",
       "enum": [
         "list",
@@ -1276,6 +1298,7 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
       ]
     },
     "ChannelAccessPolicy": {
+      "description": "Host-owned access policy governing one external chat channel binding.",
       "type": "object",
       "properties": {
         "identity": {
@@ -1381,7 +1404,7 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
       ]
     },
     "ConversationKind": {
-      "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, groups and channels at the same time.\nThe shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Four mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
+      "description": "The shape of the conversation a message was sent in.\n\nThis is a property of the message, not of the binding: one platform account\nserves direct chats, multi-party rooms and broadcast channels at the same\ntime. Three mutually exclusive values cover every adapter surveyed:\n\n- `Direct` — a one-to-one conversation (Telegram private, WeCom single,\n  Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM).\n- `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM,\n  Discord group DM, QQ temporary C2C from a group) and interactive channels\n  (Slack channel, Discord guild text, Feishu group) belong here because the\n  assistant behaves identically: shared transcript, mention-gated trigger,\n  several readers.\n- `Broadcast` — a one-to-many surface where posting is restricted to\n  owners/admins (Telegram channel, WhatsApp newsletter, Discord\n  announcement). The assistant may be unable to reply at all.\n\nVisibility (public vs private) is deliberately *not* a kind: only Slack and\nDiscord private threads expose it, and no policy branches on it. Threads are\na separate axis carried by the message's `thread` field, never folded into\nthis enum.",
       "type": "string",
       "enum": [
         "direct",
@@ -1398,20 +1421,37 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
       ]
     },
     "ChannelThreadMode": {
-      "type": "string",
-      "enum": [
-        "exact",
-        "per_thread"
+      "description": "How threaded messages in a multi-party room map onto sessions.",
+      "oneOf": [
+        {
+          "description": "Match the exact thread identifier reported by the adapter.",
+          "type": "string",
+          "const": "exact"
+        },
+        {
+          "description": "Isolate each thread into its own session.",
+          "type": "string",
+          "const": "per_thread"
+        }
       ]
     },
     "ChannelTrigger": {
-      "type": "string",
-      "enum": [
-        "direct_or_mention",
-        "every_message"
+      "description": "Condition controlling when the bot responds to incoming channel messages.",
+      "oneOf": [
+        {
+          "description": "Respond only in direct messages or when explicitly mentioned.",
+          "type": "string",
+          "const": "direct_or_mention"
+        },
+        {
+          "description": "Respond to every admitted message in the room.",
+          "type": "string",
+          "const": "every_message"
+        }
       ]
     },
     "ChannelMember": {
+      "description": "Explicit local role assignment for one external chat actor.",
       "type": "object",
       "properties": {
         "actor": {
@@ -1436,16 +1476,37 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
       ]
     },
     "ChannelRole": {
-      "type": "string",
-      "enum": [
-        "blocked",
-        "member",
-        "operator",
-        "administrator",
-        "owner"
+      "description": "Host-assigned membership role for an external chat participant.",
+      "oneOf": [
+        {
+          "description": "Explicitly denied access to this binding.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "Standard admitted participant.",
+          "type": "string",
+          "const": "member"
+        },
+        {
+          "description": "Elevated participant without membership-management authority.",
+          "type": "string",
+          "const": "operator"
+        },
+        {
+          "description": "Can manage lower-ranked member assignments remotely.",
+          "type": "string",
+          "const": "administrator"
+        },
+        {
+          "description": "Local binding owner with highest administrative rank.",
+          "type": "string",
+          "const": "owner"
+        }
       ]
     },
     "ChannelGrant": {
+      "description": "Capability grant scoped to a channel binding or automated service session.",
       "type": "object",
       "properties": {
         "tools": {
@@ -1494,6 +1555,7 @@ Inspect plugin channel/event adapters, propose a finite integration grant, or pa
   "required": [
     "action"
   ],
+  "description": "Request envelope for listing, inspecting, proposing, or pausing assistant integrations.",
   "type": "object",
   "properties": {
     "action": {
@@ -1624,6 +1686,7 @@ Read or update the current named Bot's name and additional system instructions.
       ]
     }
   ],
+  "description": "Request to read or update the active operator Bot's profile.",
   "type": "object",
   "properties": {}
 }
@@ -1678,7 +1741,7 @@ Manage ordinary project conversations as the active named Bot, locally or throug
 | `parallel_tool_calls` | `boolean / null` | No | `null` | Explicit parallel tool calling preference; unset preserves previous value. |
 | `reset_model` | `boolean` | No | `false` | Reset model to current project defaults; incompatible with model. |
 | `paused` | `boolean / null` | No | `null` | Explicit queue pause state for queue_pause; never toggles. |
-| `action` | `BotAction` | Yes | — |  |
+| `action` | `BotAction` | Yes | — | Action discriminator for [`BotRequest`]. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -1687,6 +1750,7 @@ Manage ordinary project conversations as the active named Bot, locally or throug
 {
   "$defs": {
     "BotAction": {
+      "description": "Action discriminator for [`BotRequest`].",
       "type": "string",
       "enum": [
         "projects",
@@ -1770,6 +1834,7 @@ Manage ordinary project conversations as the active named Bot, locally or throug
   "required": [
     "action"
   ],
+  "description": "Request envelope for cross-project operator Bot operations.",
   "type": "object",
   "properties": {
     "action": {
@@ -13398,7 +13463,7 @@ Manage memory and reminder policy and finite reminders. Use profile to read the 
 | `patch` | `AssistantPatch / null` | No | `null` | Memory and reminder settings to change in the current project. |
 | `reminder` | `ReminderSpec / null` | No | `null` |  |
 | `reminder_id` | `string / null` | No | `null` |  |
-| `action` | `CompanionAction` | Yes | — |  |
+| `action` | `CompanionAction` | Yes | — | Action discriminator for [`CompanionRequest`]. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -13407,6 +13472,7 @@ Manage memory and reminder policy and finite reminders. Use profile to read the 
 {
   "$defs": {
     "CompanionAction": {
+      "description": "Action discriminator for [`CompanionRequest`].",
       "type": "string",
       "enum": [
         "profile",
@@ -13554,6 +13620,7 @@ Manage memory and reminder policy and finite reminders. Use profile to read the 
   "required": [
     "action"
   ],
+  "description": "Request envelope for assistant companion profile and reminder operations.",
   "type": "object",
   "properties": {
     "action": {
@@ -14139,6 +14206,7 @@ List registered cron jobs and wakeups.
       "x-agena-order": "000003"
     }
   },
+  "description": "Input parameters for listing scheduled cron jobs with pagination.",
   "type": "object"
 }
 ```
@@ -15214,14 +15282,25 @@ Find paths with glob patterns.
 {
   "$defs": {
     "GlobKind": {
-      "type": "string",
-      "enum": [
-        "all",
-        "file",
-        "directory"
+      "description": "Filter by path kind; defaults to both files and directories.",
+      "oneOf": [
+        {
+          "description": "Match both files and directories.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Match files only.",
+          "type": "string",
+          "const": "file"
+        },
+        {
+          "description": "Match directories only.",
+          "type": "string",
+          "const": "directory"
+        }
       ],
-      "x-agena-order": "000006",
-      "description": "Filter by path kind; defaults to both files and directories."
+      "x-agena-order": "000006"
     }
   },
   "required": [
@@ -15402,13 +15481,17 @@ Search text with ripgrep, returning lines, paths, or counts.
 {
   "$defs": {
     "GrepCase": {
+      "description": "Sensitive by default; smart ignores case for patterns without uppercase.",
       "oneOf": [
         {
+          "description": "Match case-sensitively.",
           "type": "string",
-          "enum": [
-            "sensitive",
-            "insensitive"
-          ]
+          "const": "sensitive"
+        },
+        {
+          "description": "Match case-insensitively.",
+          "type": "string",
+          "const": "insensitive"
         },
         {
           "description": "Ignore case unless the pattern contains an uppercase character.",
@@ -15416,16 +15499,15 @@ Search text with ripgrep, returning lines, paths, or counts.
           "const": "smart"
         }
       ],
-      "x-agena-order": "000006",
-      "description": "Sensitive by default; smart ignores case for patterns without uppercase."
+      "x-agena-order": "000006"
     },
     "GrepMode": {
+      "description": "Content, matching file paths, or matching-line counts per file.",
       "oneOf": [
         {
+          "description": "Return matching lines with optional surrounding context.",
           "type": "string",
-          "enum": [
-            "content"
-          ]
+          "const": "content"
         },
         {
           "description": "Return each matching file once, stopping at its first matching line.",
@@ -15438,8 +15520,7 @@ Search text with ripgrep, returning lines, paths, or counts.
           "const": "count"
         }
       ],
-      "x-agena-order": "000007",
-      "description": "Content, matching file paths, or matching-line counts per file."
+      "x-agena-order": "000007"
     }
   },
   "required": [
@@ -21978,6 +22059,7 @@ Prepare immutable rich content and return an embed reference. Insert it at the d
 {
   "$defs": {
     "InlinePhase": {
+      "description": "Lifecycle phase of a live revisioned inline UI snapshot.",
       "type": "string",
       "enum": [
         "working",
@@ -22074,7 +22156,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `update` | `InlineUpdate` | Yes | — |  |
+| `update` | `InlineUpdate` | Yes | — | Optimistic-concurrency update targeting a live `InlineSnapshot`. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -22083,6 +22165,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
 {
   "$defs": {
     "InlineUpdate": {
+      "description": "Optimistic-concurrency update targeting a live `InlineSnapshot`.",
       "type": "object",
       "properties": {
         "reference": {
@@ -22132,6 +22215,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       "x-agena-order": "000000"
     },
     "InlineDocument": {
+      "description": "Bounded, immutable semantic UI document embedded in an assistant reply.",
       "type": "object",
       "properties": {
         "version": {
@@ -22160,6 +22244,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineBlock": {
+      "description": "Single semantic block inside an `InlineDocument`.",
       "oneOf": [
         {
           "type": "object",
@@ -22431,6 +22516,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       "properties": {}
     },
     "UiProgram": {
+      "description": "Declarative, data-only UI program with local state, computed expressions, and actions.",
       "type": "object",
       "properties": {
         "root": {
@@ -22481,6 +22567,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiNode": {
+      "description": "One node in a `UiProgram` tree.",
       "type": "object",
       "properties": {
         "id": {
@@ -22527,6 +22614,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiKind": {
+      "description": "Component kind of a `UiNode`.",
       "type": "string",
       "enum": [
         "stack",
@@ -22556,6 +22644,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiStateField": {
+      "description": "Schema and bounds for one local state variable in a `UiProgram`.",
       "type": "object",
       "properties": {
         "kind": {
@@ -22601,6 +22690,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiStateKind": {
+      "description": "Value type of a declared `UiStateField`.",
       "type": "string",
       "enum": [
         "boolean",
@@ -22611,6 +22701,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiOption": {
+      "description": "Selectable option for choice-based UI state fields.",
       "type": "object",
       "properties": {
         "value": {
@@ -22627,6 +22718,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "UiAction": {
+      "description": "Declarative state mutation or clipboard copy step triggered by a button action.",
       "oneOf": [
         {
           "type": "object",
@@ -22697,6 +22789,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       "properties": {}
     },
     "InlineTone": {
+      "description": "Visual tone of an `InlineBlock::Callout`.",
       "type": "string",
       "enum": [
         "note",
@@ -22705,6 +22798,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineStep": {
+      "description": "One step entry inside an `InlineBlock::Steps`.",
       "type": "object",
       "properties": {
         "label": {
@@ -22729,6 +22823,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineIcon": {
+      "description": "Icon identifier displayed alongside an `InlineStep`.",
       "type": "string",
       "enum": [
         "number",
@@ -22742,6 +22837,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineComparisonRow": {
+      "description": "One labeled row inside an `InlineBlock::Comparison`.",
       "type": "object",
       "properties": {
         "label": {
@@ -22761,6 +22857,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineMetric": {
+      "description": "Single key/value metric card inside an `InlineBlock::Metrics`.",
       "type": "object",
       "properties": {
         "label": {
@@ -22781,6 +22878,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineChartType": {
+      "description": "Supported visualization types for an `InlineBlock::Chart`.",
       "type": "string",
       "enum": [
         "line",
@@ -22790,6 +22888,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlineSeries": {
+      "description": "Named numeric data series inside an `InlineBlock::Chart`.",
       "type": "object",
       "properties": {
         "name": {
@@ -22812,6 +22911,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlinePanelPatch": {
+      "description": "Incremental patch modifying data or nodes inside one `InlineBlock::Panel`.",
       "type": "object",
       "properties": {
         "block_id": {
@@ -22846,6 +22946,7 @@ Atomically update the same inline UI while working: data, nodes, complete docume
       ]
     },
     "InlinePhase": {
+      "description": "Lifecycle phase of a live revisioned inline UI snapshot.",
       "type": "string",
       "enum": [
         "working",
@@ -23140,12 +23241,27 @@ Show a non-blocking Markdown notification to the user.
   "$defs": {
     "InteractionNotificationLevel": {
       "description": "Visual severity used by the TUI notification card.",
-      "type": "string",
-      "enum": [
-        "info",
-        "success",
-        "warning",
-        "error"
+      "oneOf": [
+        {
+          "description": "Neutral informational notice.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "Positive completion or confirmation notice.",
+          "type": "string",
+          "const": "success"
+        },
+        {
+          "description": "Non-fatal cautionary notice.",
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "description": "Error or failure notice.",
+          "type": "string",
+          "const": "error"
+        }
       ],
       "x-agena-order": "000002"
     }
@@ -24665,7 +24781,7 @@ MCP discovery and bridge tools.
 | [`resources.read`](#tool-agena.mcp.resources.read) | Project, Bot | Read one MCP resource by URI. |
 | [`resources.templates.list`](#tool-agena.mcp.resources.templates.list) | Project, Bot | List MCP resource templates from one server. |
 | [`skills.list`](#tool-agena.mcp.skills.list) | Project, Bot | Discover Agent Skills published by one MCP server, without downloading their files. |
-| [`skills.read`](#tool-agena.mcp.skills.read) | Project, Bot | Read an MCP skill document or supporting file after user approval, verifying metadata and any published digest. |
+| [`skills.read`](#tool-agena.mcp.skills.read) | Project | Read an MCP skill document or supporting file after user approval, verifying metadata and any published digest. |
 | [`tools.call`](#tool-agena.mcp.tools.call) | Project, Bot | Call one discovered MCP tool. |
 | [`tools.search`](#tool-agena.mcp.tools.search) | Project, Bot | Search the current MCP tool index without expanding all schemas. |
 
@@ -24701,7 +24817,7 @@ Runtime settings and named server definitions for the agena.mcp bridge.
 | `/servers/*/process/reads/*` | `text` | Yes | — | Reads Item<br>When `transport = "stdio"` |
 | `/servers/*/process/writes` | `list` | No | `[]` | Writes<br>When `transport = "stdio"` |
 | `/servers/*/process/writes/*` | `text` | Yes | — | Writes Item<br>When `transport = "stdio"` |
-| `/servers/*/timeouts` | `object` | No | `{"connect_ms":20000,"request_ms":60000}` | Timeouts<br>When `transport = "stdio"` |
+| `/servers/*/timeouts` | `object` | No | `{"connect_ms":20000,"request_ms":60000}` | Connection and per-request timeout bounds (in milliseconds) for an MCP server.<br>When `transport = "stdio"` |
 | `/servers/*/timeouts/connect_ms` | `integer` | No | `20000` | Connect Ms<br>When `transport = "stdio"`<br>Limits `{"minimum":1.0,"maximum":300000.0}` |
 | `/servers/*/timeouts/request_ms` | `integer` | No | `60000` | Request Ms<br>When `transport = "stdio"`<br>Limits `{"minimum":1.0,"maximum":3600000.0}` |
 | `/servers/*/tools` | `object` | No | `{"include":[],"exclude":[]}` | Server-local MCP tool admission policy. It is evaluated in the connection<br>manager (initial discovery, change refresh, search and invocation), rather<br>than merely hiding a name from the model. `exclude` always wins over<br>`include`; patterns support `*` as a wildcard.<br>When `transport = "stdio"` |
@@ -24724,7 +24840,7 @@ Runtime settings and named server definitions for the agena.mcp bridge.
 | `/servers/*/endpoint/headers` | `record` | No | `{}` | Static HTTP headers attached to each request to this MCP server.<br>When `transport = "http"` |
 | `/servers/*/endpoint/headers/*` | `text` | Yes | — | Headers Value<br>When `transport = "http"` |
 | `/servers/*/endpoint/url` | `text` | No | `""` | Base URL for the HTTP MCP server.<br>When `transport = "http"` |
-| `/servers/*/timeouts` | `object` | No | `{"connect_ms":20000,"request_ms":60000}` | Timeouts<br>When `transport = "http"` |
+| `/servers/*/timeouts` | `object` | No | `{"connect_ms":20000,"request_ms":60000}` | Connection and per-request timeout bounds (in milliseconds) for an MCP server.<br>When `transport = "http"` |
 | `/servers/*/timeouts/connect_ms` | `integer` | No | `20000` | Connect Ms<br>When `transport = "http"`<br>Limits `{"minimum":1.0,"maximum":300000.0}` |
 | `/servers/*/timeouts/request_ms` | `integer` | No | `60000` | Request Ms<br>When `transport = "http"`<br>Limits `{"minimum":1.0,"maximum":3600000.0}` |
 | `/servers/*/tools` | `object` | No | `{"include":[],"exclude":[]}` | Server-local MCP tool admission policy. It is evaluated in the connection<br>manager (initial discovery, change refresh, search and invocation), rather<br>than merely hiding a name from the model. `exclude` always wins over<br>`include`; patterns support `*` as a wildcard.<br>When `transport = "http"` |
@@ -25034,7 +25150,7 @@ Enable or disable the built-in external MCP bridge in a configuration scope.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `enabled` | `boolean` | Yes | — |  |
-| `scope` | `McpConnectionScope` | No | `"workspace"` |  |
+| `scope` | `McpConnectionScope` | No | `"workspace"` | Configuration scope where an external MCP connection is stored. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -25043,6 +25159,7 @@ Enable or disable the built-in external MCP bridge in a configuration scope.
 {
   "$defs": {
     "McpConnectionScope": {
+      "description": "Configuration scope where an external MCP connection is stored.",
       "type": "string",
       "enum": [
         "global",
@@ -25053,6 +25170,7 @@ Enable or disable the built-in external MCP bridge in a configuration scope.
   "required": [
     "enabled"
   ],
+  "description": "Request payload to toggle the MCP bridge for a configuration scope.",
   "type": "object",
   "properties": {
     "enabled": {
@@ -25086,7 +25204,7 @@ Create a persistent external MCP connection and queue activation.
 | --- | --- | --- | --- | --- |
 | `config` | `any` | Yes | — |  |
 | `name` | `string` | Yes | — |  |
-| `scope` | `McpConnectionScope` | No | `"workspace"` |  |
+| `scope` | `McpConnectionScope` | No | `"workspace"` | Configuration scope where an external MCP connection is stored. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -25095,6 +25213,7 @@ Create a persistent external MCP connection and queue activation.
 {
   "$defs": {
     "McpConnectionScope": {
+      "description": "Configuration scope where an external MCP connection is stored.",
       "type": "string",
       "enum": [
         "global",
@@ -25106,6 +25225,7 @@ Create a persistent external MCP connection and queue activation.
     "name",
     "config"
   ],
+  "description": "Request payload to create a new external MCP connection.",
   "type": "object",
   "properties": {
     "name": {
@@ -25312,7 +25432,7 @@ Atomically import selected connections using the preview revision and original d
 | `document` | `any` | Yes | — |  |
 | `expected_revision` | `string` | Yes | — |  |
 | `replace` | `boolean` | No | `false` |  |
-| `scope` | `McpConnectionScope` | No | `"workspace"` |  |
+| `scope` | `McpConnectionScope` | No | `"workspace"` | Configuration scope where an external MCP connection is stored. |
 | `selected` | `array<string>` | Yes | — |  |
 
 <details>
@@ -25322,6 +25442,7 @@ Atomically import selected connections using the preview revision and original d
 {
   "$defs": {
     "McpConnectionScope": {
+      "description": "Configuration scope where an external MCP connection is stored.",
       "type": "string",
       "enum": [
         "global",
@@ -25334,6 +25455,7 @@ Atomically import selected connections using the preview revision and original d
     "selected",
     "expected_revision"
   ],
+  "description": "Request payload to import selected MCP servers from an external config document.",
   "type": "object",
   "properties": {
     "scope": {
@@ -25377,7 +25499,7 @@ Validate native servers or mcpServers JSON and preview redacted candidates witho
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `document` | `any` | Yes | — |  |
-| `scope` | `McpConnectionScope` | No | `"workspace"` |  |
+| `scope` | `McpConnectionScope` | No | `"workspace"` | Configuration scope where an external MCP connection is stored. |
 
 <details>
 <summary>Input JSON Schema</summary>
@@ -25386,6 +25508,7 @@ Validate native servers or mcpServers JSON and preview redacted candidates witho
 {
   "$defs": {
     "McpConnectionScope": {
+      "description": "Configuration scope where an external MCP connection is stored.",
       "type": "string",
       "enum": [
         "global",
@@ -25396,6 +25519,7 @@ Validate native servers or mcpServers JSON and preview redacted candidates witho
   "required": [
     "document"
   ],
+  "description": "Request payload to preview importing MCP servers from an external config document.",
   "type": "object",
   "properties": {
     "scope": {
@@ -25516,6 +25640,7 @@ Enable or disable a saved MCP connection and queue activation.
       "type": "string"
     }
   },
+  "description": "Request payload to enable or disable an MCP connection.",
   "type": "object"
 }
 ```
@@ -25610,6 +25735,7 @@ Replace connection configuration using its revision; explicitly preserve returne
       "type": "string"
     }
   },
+  "description": "Request payload to update an existing MCP connection with optimistic concurrency.",
   "type": "object"
 }
 ```
@@ -26517,7 +26643,7 @@ Read an MCP skill document or supporting file after user approval, verifying met
 
 **Tags** `query` `mcp` `read_only`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Input parameters
 
@@ -27396,16 +27522,35 @@ Write one durable memory record.
 {
   "$defs": {
     "MemoryKind": {
-      "type": "string",
-      "enum": [
-        "fact",
-        "preference",
-        "episode",
-        "procedure",
-        "task"
+      "description": "The canonical classification of this record.",
+      "oneOf": [
+        {
+          "description": "Objective fact about the project, user, or environment.",
+          "type": "string",
+          "const": "fact"
+        },
+        {
+          "description": "User or team preference.",
+          "type": "string",
+          "const": "preference"
+        },
+        {
+          "description": "Record of a past event or debugging episode.",
+          "type": "string",
+          "const": "episode"
+        },
+        {
+          "description": "Reusable workflow or step-by-step procedure.",
+          "type": "string",
+          "const": "procedure"
+        },
+        {
+          "description": "Ongoing or follow-up task note.",
+          "type": "string",
+          "const": "task"
+        }
       ],
-      "x-agena-order": "000004",
-      "description": "The canonical classification of this record."
+      "x-agena-order": "000004"
     },
     "MemoryWriteScope": {
       "type": "string",
@@ -27423,6 +27568,7 @@ Write one durable memory record.
       ]
     },
     "MemoryRevision": {
+      "description": "Content hash identifying a specific memory document revision.",
       "type": "object",
       "properties": {
         "name": {
@@ -28694,17 +28840,18 @@ Read conversation text around a retained entry or page earlier and later.
 {
   "$defs": {
     "HostSessionReadDirection": {
+      "description": "Around includes the anchor. Before and after exclude the anchor.",
       "type": "string",
       "enum": [
         "around",
         "before",
         "after"
       ],
-      "x-agena-order": "000002",
-      "description": "Around includes the anchor. Before and after exclude the anchor."
+      "x-agena-order": "000002"
     }
   },
   "additionalProperties": false,
+  "description": "Request to read a bounded slice of transcript entries from a session.",
   "type": "object",
   "properties": {
     "session_id": {
@@ -28888,6 +29035,7 @@ Search user and assistant text in saved conversations.
     "query"
   ],
   "additionalProperties": false,
+  "description": "Request to search plain-text transcript history in the calling scope.",
   "type": "object",
   "properties": {
     "query": {
@@ -29844,10 +29992,17 @@ Execute a non-interactive shell command and wait for its final output and exit r
   "$defs": {
     "ProcessShell": {
       "description": "Shell used to run a process.",
-      "type": "string",
-      "enum": [
-        "bash",
-        "powershell"
+      "oneOf": [
+        {
+          "description": "POSIX / GNU Bash shell.",
+          "type": "string",
+          "const": "bash"
+        },
+        {
+          "description": "PowerShell (`pwsh` / Windows PowerShell).",
+          "type": "string",
+          "const": "powershell"
+        }
       ],
       "x-agena-order": "000000"
     }
@@ -30089,10 +30244,17 @@ Open a persistent interactive shell terminal/PTY for a CLI, REPL or full-screen 
   "$defs": {
     "ProcessShell": {
       "description": "Shell used to run a process.",
-      "type": "string",
-      "enum": [
-        "bash",
-        "powershell"
+      "oneOf": [
+        {
+          "description": "POSIX / GNU Bash shell.",
+          "type": "string",
+          "const": "bash"
+        },
+        {
+          "description": "PowerShell (`pwsh` / Windows PowerShell).",
+          "type": "string",
+          "const": "powershell"
+        }
       ],
       "x-agena-order": "000000"
     }
@@ -30594,11 +30756,22 @@ Interrupt, gracefully terminate or kill an owned interactive shell terminal.
   "$defs": {
     "ShellSignal": {
       "description": "Out-of-band process control. On Unix, interrupt signals the foreground\nprocess group even in raw mode. Windows uses ConPTY Ctrl-C semantics.",
-      "type": "string",
-      "enum": [
-        "interrupt",
-        "terminate",
-        "kill"
+      "oneOf": [
+        {
+          "description": "Send an interrupt signal (SIGINT / Ctrl-C).",
+          "type": "string",
+          "const": "interrupt"
+        },
+        {
+          "description": "Request graceful termination (SIGTERM).",
+          "type": "string",
+          "const": "terminate"
+        },
+        {
+          "description": "Forcefully terminate the process (SIGKILL).",
+          "type": "string",
+          "const": "kill"
+        }
       ],
       "x-agena-order": "000001"
     }
@@ -30712,10 +30885,17 @@ Spawn a non-interactive shell command in the background; return immediately so t
   "$defs": {
     "ProcessShell": {
       "description": "Shell used to run a process.",
-      "type": "string",
-      "enum": [
-        "bash",
-        "powershell"
+      "oneOf": [
+        {
+          "description": "POSIX / GNU Bash shell.",
+          "type": "string",
+          "const": "bash"
+        },
+        {
+          "description": "PowerShell (`pwsh` / Windows PowerShell).",
+          "type": "string",
+          "const": "powershell"
+        }
       ],
       "x-agena-order": "000000"
     }
@@ -31125,10 +31305,17 @@ Start a command with readiness/selected output notifications, or attach, replace
   "$defs": {
     "ProcessShell": {
       "description": "Shell used to run a process.",
-      "type": "string",
-      "enum": [
-        "bash",
-        "powershell"
+      "oneOf": [
+        {
+          "description": "POSIX / GNU Bash shell.",
+          "type": "string",
+          "const": "bash"
+        },
+        {
+          "description": "PowerShell (`pwsh` / Windows PowerShell).",
+          "type": "string",
+          "const": "powershell"
+        }
       ],
       "x-agena-order": "000000"
     },
@@ -31197,6 +31384,7 @@ Start a command with readiness/selected output notifications, or attach, replace
       "x-agena-order": "000002"
     },
     "ShellWatchNotifications": {
+      "description": "Default once; on_change explicitly enables recurring changed matches.",
       "oneOf": [
         {
           "description": "Notify on the first include_pattern match per configuration.",
@@ -31209,8 +31397,7 @@ Start a command with readiness/selected output notifications, or attach, replace
           "const": "on_change"
         }
       ],
-      "x-agena-order": "000001.000004",
-      "description": "Default once; on_change explicitly enables recurring changed matches."
+      "x-agena-order": "000001.000004"
     },
     "ShellMonitorPatternKind": {
       "description": "Applies consistently to all four patterns; regex is the default.",
@@ -31840,18 +32027,18 @@ Discover, install, author, and manage complete Agent Skills packages.
 
 | Tool | Sessions | Summary |
 | --- | --- | --- |
-| [`create`](#tool-agena.skills.create) | Project, Bot | Create a skill in the workspace or global library. |
+| [`create`](#tool-agena.skills.create) | Project | Create a skill in the workspace or global library. |
 | [`get`](#tool-agena.skills.get) | Project, Bot | Read a skill's instructions and resource inventory. |
-| [`install`](#tool-agena.skills.install) | Project, Bot | Install complete skill packages into the workspace or global library. |
+| [`install`](#tool-agena.skills.install) | Project | Install complete skill packages into the workspace or global library. |
 | [`list`](#tool-agena.skills.list) | Project, Bot | Find available skills or inspect the skill library. |
-| [`preview_install`](#tool-agena.skills.preview_install) | Project, Bot | Preview skills in a GitHub repository, archive, or folder. |
+| [`preview_install`](#tool-agena.skills.preview_install) | Project | Preview skills in a GitHub repository, archive, or folder. |
 | [`read_resource`](#tool-agena.skills.read_resource) | Project, Bot | Read a skill's UTF-8 reference, script, or other text resource. |
-| [`remove`](#tool-agena.skills.remove) | Project, Bot | Remove a managed skill and all of its bundled files. |
-| [`remove_resource`](#tool-agena.skills.remove_resource) | Project, Bot | Delete one resource from a managed skill. |
-| [`set_enabled`](#tool-agena.skills.set_enabled) | Project, Bot | Enable or disable an installed skill. |
-| [`update`](#tool-agena.skills.update) | Project, Bot | Edit an installed SKILL.md without discarding bundled resources. |
+| [`remove`](#tool-agena.skills.remove) | Project | Remove a managed skill and all of its bundled files. |
+| [`remove_resource`](#tool-agena.skills.remove_resource) | Project | Delete one resource from a managed skill. |
+| [`set_enabled`](#tool-agena.skills.set_enabled) | Project | Enable or disable an installed skill. |
+| [`update`](#tool-agena.skills.update) | Project | Edit an installed SKILL.md without discarding bundled resources. |
 | [`validate`](#tool-agena.skills.validate) | Project, Bot | Validate a SKILL.md document before saving or installing. |
-| [`write_resource`](#tool-agena.skills.write_resource) | Project, Bot | Create or update a skill's UTF-8 resource. |
+| [`write_resource`](#tool-agena.skills.write_resource) | Project | Create or update a skill's UTF-8 resource. |
 
 ### Settings
 
@@ -31891,7 +32078,7 @@ Create a skill in the workspace or global library.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32013,7 +32200,7 @@ Install complete skill packages into the workspace or global library.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32328,7 +32515,7 @@ Preview skills in a GitHub repository, archive, or folder.
 
 **Tags** `query` `discovery` `read_only`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32587,7 +32774,7 @@ Remove a managed skill and all of its bundled files.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32634,7 +32821,7 @@ Delete one resource from a managed skill.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32686,7 +32873,7 @@ Enable or disable an installed skill.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32738,7 +32925,7 @@ Edit an installed SKILL.md without discarding bundled resources.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32840,7 +33027,7 @@ Create or update a skill's UTF-8 resource.
 
 **Tags** `mutate` `filesystem`
 
-**Output delivery** `buffered` · **Sessions** Project, Bot
+**Output delivery** `buffered` · **Sessions** Project
 
 #### Usage
 
@@ -32991,6 +33178,7 @@ Assign or reassign a shared team task to a teammate (or lead) and optionally wak
     "assignee"
   ],
   "additionalProperties": false,
+  "description": "Request to assign a shared team task to a teammate or the team lead.",
   "type": "object",
   "properties": {
     "task_id": {
@@ -33150,6 +33338,7 @@ Broadcast a message to all other teammates in the current team (and optionally t
     "message"
   ],
   "additionalProperties": false,
+  "description": "Request to broadcast a message to all active peers in the team.",
   "type": "object",
   "properties": {
     "message": {
@@ -33251,6 +33440,7 @@ Create or reconfigure an Agent Team in this lead session with a shared mission g
 {
   "$defs": {
     "AgentTeamTaskDraft": {
+      "description": "Draft specification for a task on the shared Agent Teams task board.",
       "type": "object",
       "properties": {
         "title": {
@@ -33285,6 +33475,7 @@ Create or reconfigure an Agent Team in this lead session with a shared mission g
   "required": [
     "name"
   ],
+  "description": "Request to create a new Agent Team for the active session tree.",
   "type": "object",
   "properties": {
     "name": {
@@ -33394,6 +33585,7 @@ Send a direct message to a teammate or to `lead`. When called by the lead with `
     "message"
   ],
   "additionalProperties": false,
+  "description": "Request to send a direct message to a teammate or the team lead.",
   "type": "object",
   "properties": {
     "to": {
@@ -33566,6 +33758,7 @@ Stop one teammate or all active teammates, and optionally disband the Agent Team
       "x-agena-order": "000002"
     }
   },
+  "description": "Request to stop one or all teammates and optionally disband the team.",
   "type": "object"
 }
 ```
@@ -33608,13 +33801,21 @@ Spawn a named teammate in the active Agent Team using a subagent role profile (e
   "$defs": {
     "AgentIsolation": {
       "description": "Filesystem layout for a delegated run.",
-      "type": "string",
-      "enum": [
-        "shared",
-        "worktree"
+      "oneOf": [
+        {
+          "description": "Shares the parent session's workspace directory directly.",
+          "type": "string",
+          "const": "shared"
+        },
+        {
+          "description": "Runs inside an isolated Git worktree branched from the workspace.",
+          "type": "string",
+          "const": "worktree"
+        }
       ]
     },
     "AgentModelSelection": {
+      "description": "Optional provider, model, and decoding overrides for a spawned subagent.",
       "type": "object",
       "properties": {
         "provider": {
@@ -33674,6 +33875,7 @@ Spawn a named teammate in the active Agent Team using a subagent role profile (e
     "name",
     "prompt"
   ],
+  "description": "Request to spawn a new teammate in the active Agent Team.",
   "type": "object",
   "properties": {
     "name": {
@@ -33905,6 +34107,7 @@ Inspect the current Agent Team snapshot: active members, live execution states, 
       "x-agena-order": "000000"
     }
   },
+  "description": "Request to inspect the current Agent Team status and task board.",
   "type": "object"
 }
 ```
@@ -33945,6 +34148,7 @@ Atomically claim a ready shared task (by `task_id`, or omit `task_id` to claim t
       "x-agena-order": "000000"
     }
   },
+  "description": "Request to claim a ready task from the shared team task board.",
   "type": "object"
 }
 ```
@@ -33980,6 +34184,7 @@ Add one task or a batch of tasks with optional `blocked_by` dependencies to the 
 {
   "$defs": {
     "AgentTeamTaskDraft": {
+      "description": "Draft specification for a task on the shared Agent Teams task board.",
       "type": "object",
       "properties": {
         "title": {
@@ -34012,6 +34217,7 @@ Add one task or a batch of tasks with optional `blocked_by` dependencies to the 
     }
   },
   "additionalProperties": false,
+  "description": "Request to add one task or a batch of tasks to the team task board.",
   "type": "object",
   "properties": {
     "title": {
@@ -34091,19 +34297,40 @@ Update a shared team task's status (`pending`, `in_progress`, `completed`, `bloc
 {
   "$defs": {
     "AgentTeamTaskStatus": {
-      "type": "string",
-      "enum": [
-        "pending",
-        "in_progress",
-        "completed",
-        "blocked",
-        "cancelled"
+      "description": "Lifecycle status of a task on an agent team's task board.",
+      "oneOf": [
+        {
+          "description": "Waiting to be claimed or unblocked.",
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "description": "Actively being worked on by an assigned teammate.",
+          "type": "string",
+          "const": "in_progress"
+        },
+        {
+          "description": "Finished successfully.",
+          "type": "string",
+          "const": "completed"
+        },
+        {
+          "description": "Explicitly marked blocked pending external resolution.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "Cancelled and will not be executed.",
+          "type": "string",
+          "const": "cancelled"
+        }
       ]
     }
   },
   "required": [
     "task_id"
   ],
+  "description": "Request to update fields, ownership, blockers, or status of a team task.",
   "type": "object",
   "properties": {
     "task_id": {
@@ -34276,6 +34503,7 @@ Wait on your mailbox for incoming team messages, task completion notices, new us
       "maximum": 300000
     }
   },
+  "description": "Request to wait for incoming agent messages, user input, or a timeout.",
   "type": "object"
 }
 ```
@@ -34309,6 +34537,7 @@ Inspect the unified Git diff and untracked files produced inside a teammate's is
     "target"
   ],
   "additionalProperties": false,
+  "description": "Request to inspect the Git diff of a teammate's isolated worktree.",
   "type": "object",
   "properties": {
     "target": {
@@ -34399,6 +34628,7 @@ Discard and clean up a teammate's retained Git worktree checkout without integra
     "target"
   ],
   "additionalProperties": false,
+  "description": "Request to discard a teammate's isolated Git worktree.",
   "type": "object",
   "properties": {
     "target": {
@@ -34496,6 +34726,7 @@ Check for conflicts (`check_only: true`) or safely integrate a teammate's isolat
     "target"
   ],
   "additionalProperties": false,
+  "description": "Request to check or integrate a teammate's isolated worktree into the lead workspace.",
   "type": "object",
   "properties": {
     "target": {
@@ -34651,19 +34882,10 @@ Web search, fetch and crawl with a local index and optional page rendering.
 
 Configure this plugin under `plugins.list["agena.web"].settings`. Required fields apply within their parent object or selected variant.
 
-Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plugin.
+Fetch, crawl, search, and embedded cache defaults for the agena.web plugin.
 
 | Path | Kind | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `/browser` | `object` | No | `{"enabled":false,"wait":{"for_network_idle":true,"timeout_secs":10,"delay_ms":0},"idle_timeout_secs":300}` | Optional browser rendering support for JavaScript-heavy pages. |
-| `/browser/enabled` | `boolean` | No | `false` | Allows explicit and automatic rendering in fetch, crawl and HTML search. Rendering requires direct execution mode and uses a disposable Chromium context with popups, workers, WebSocket and WebRTC APIs restricted. |
-| `/browser/executable_path` | `text` | No | — | Optional browser executable path. Leave unset to use the default browser resolution logic. |
-| `/browser/idle_timeout_secs` | `integer` | No | `300` | Seconds of inactivity before the managed browser process is closed automatically. 0 disables auto-close.<br>Limits `{"minimum":0.0}` |
-| `/browser/wait` | `object` | No | `{"for_network_idle":true,"timeout_secs":10,"delay_ms":0}` | Browser rendering wait strategy applied before capturing page content. |
-| `/browser/wait/delay_ms` | `integer` | No | `0` | Additional delay after wait conditions succeed before capturing the page.<br>Limits `{"minimum":0.0}` |
-| `/browser/wait/for_network_idle` | `boolean` | No | `true` | Waits for the page network to go idle before reading rendered content. |
-| `/browser/wait/for_selector` | `text` | No | — | Optional CSS selector that must appear before rendered capture continues. |
-| `/browser/wait/timeout_secs` | `integer` | No | `10` | Maximum browser wait time before rendered capture fails.<br>Limits `{"minimum":0.0}` |
 | `/crawl` | `object` | No | `{"defaults":{"max_pages":10,"concurrency":4,"max_depth":1,"same_host_only":true},"limits":{"max_pages":100,"concurrency":16,"max_depth":4},"indexing":{"document_cache_ttl_secs":86400,"chunk_chars":1800,"near_duplicate_hamming_distance":3}}` | Defaults, limits, and indexing behavior for site crawls. |
 | `/crawl/defaults` | `object` | No | `{"max_pages":10,"concurrency":4,"max_depth":1,"same_host_only":true}` | Default crawl options used when callers omit them. |
 | `/crawl/defaults/concurrency` | `integer` | No | `4` | Default simultaneous page reads per crawl, capped by the configured crawl limit.<br>Limits `{"minimum":0.0}` |
@@ -34678,34 +34900,29 @@ Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plu
 | `/crawl/limits/concurrency` | `integer` | No | `16` | Upper bound on crawl concurrency (default 16, maximum 32).<br>Limits `{"minimum":0.0}` |
 | `/crawl/limits/max_depth` | `integer` | No | `4` | Largest traversal depth any crawl request may ask for.<br>Limits `{"minimum":0.0}` |
 | `/crawl/limits/max_pages` | `integer` | No | `100` | Largest page count any crawl request may ask for.<br>Limits `{"minimum":0.0}` |
-| `/fetch` | `object` | No | `{"extractor":"readability","enabled":true,"request":{"delay_ms":400,"timeout_secs":30,"max_body_bytes":5242880,"respect_robots_txt":true},"cache":{"ttl_secs":900,"capacity":128}}` | Controls direct page fetch operations, request throttling, and fetch cache behavior. |
+| `/fetch` | `object` | No | `{"enabled":true,"request":{"delay_ms":400,"timeout_secs":30,"max_body_bytes":5242880,"respect_robots_txt":false},"cache":{"ttl_secs":900,"capacity":128}}` | Controls direct page fetch operations, request throttling, and fetch cache behavior. |
 | `/fetch/cache` | `object` | No | `{"ttl_secs":900,"capacity":128}` | Short-lived cache for fetched page content and metadata. |
 | `/fetch/cache/capacity` | `integer` | No | `128` | Maximum number of cached fetch results kept in memory.<br>Limits `{"minimum":0.0}` |
 | `/fetch/cache/ttl_secs` | `integer` | No | `900` | How long cached fetch results stay valid.<br>Limits `{"minimum":0.0}` |
 | `/fetch/enabled` | `boolean` | No | `true` | Allows web.fetch and web.crawl to run. Disable this to turn off network page retrieval. |
-| `/fetch/extractor` | `choice` | No | `"readability"` | Readability (local Rust default) or optional local Trafilatura via AGENA_EXTRACT_PYTHON. No remote extraction or automatic dependency installation.<br>Values `"readability"`, `"trafilatura"` |
-| `/fetch/request` | `object` | No | `{"delay_ms":400,"timeout_secs":30,"max_body_bytes":5242880,"respect_robots_txt":true}` | Default timing, timeout, and body-size limits for HTTP page fetches. |
+| `/fetch/request` | `object` | No | `{"delay_ms":400,"timeout_secs":30,"max_body_bytes":5242880,"respect_robots_txt":false}` | Default timing, timeout, and body-size limits for HTTP page fetches. |
 | `/fetch/request/delay_ms` | `integer` | No | `400` | Minimum delay between fetches to the same host.<br>Limits `{"minimum":0.0}` |
 | `/fetch/request/max_body_bytes` | `integer` | No | `5242880` | Largest response body accepted from a fetched page.<br>Limits `{"minimum":0.0}` |
-| `/fetch/request/respect_robots_txt` | `boolean` | No | `true` | Honors robots.txt restrictions during fetch and crawl operations. |
+| `/fetch/request/respect_robots_txt` | `boolean` | No | `false` | Honors robots.txt restrictions during fetch and crawl operations. |
 | `/fetch/request/timeout_secs` | `integer` | No | `30` | Maximum time allowed for one fetch request before it fails.<br>Limits `{"minimum":0.0}` |
 | `/network` | `object` | No | `{"fake_ip_ranges":[]}` | HTTP/SOCKS proxy selection, public-address validation and trusted local Fake-IP DNS routing. |
 | `/network/fake_ip_ranges` | `list` | No | `[]` | Common TUN Fake-IP pools (198.18.0.0/15, fc00::/18 and fdfe:dcba:9876::/64) work automatically. Add exact custom synthetic CIDRs here if needed. Accepts subnets of 198.18.0.0/15, fc00::/18 and IPv6 ULA /64 or narrower. Applies to public hostname DNS answers. |
 | `/network/fake_ip_ranges/*` | `text` | Yes | — | Fake IP Ranges Item |
 | `/network/proxy` | `text` | No | — | Optional socks4:// or socks5:// proxy with local DNS, or an empty string for direct connections. When omitted, system proxy settings apply. NO_PROXY exceptions are honored. Routes that resolve DNS at the proxy are rejected because they cannot pin approved destination IPs. |
-| `/search` | `object` | No | `{"default_limit":5,"max_limit":20,"default_results_per_engine":10,"max_results_per_engine":50,"default_pages_per_engine":1,"max_pages_per_engine":5,"auto_timeout_secs":8,"auto_grace_ms":750,"provider":"html","endpoint":null,"api_key_env":null,"allow_private_endpoint":false}` | Search backend, credentials and result limits. |
-| `/search/allow_private_endpoint` | `boolean` | No | `false` | Permit only the configured SearXNG search endpoint on a private network. Page fetching keeps its public-network policy. |
-| `/search/api_key_env` | `text` | No | `null` | Name of the server environment variable holding the credential, never the credential itself. |
+| `/search` | `object` | No | `{"default_limit":8,"max_limit":20,"default_results_per_engine":10,"max_results_per_engine":50,"default_pages_per_engine":1,"max_pages_per_engine":5,"auto_timeout_secs":8,"auto_grace_ms":750}` | HTML search result limits and automatic timing. |
 | `/search/auto_grace_ms` | `integer` | No | `750` | Time to collect more HTML engines once enough distinct results pass the domain filters in automatic one-page mode (default 750 ms). Zero waits until all engines finish or the search times out.<br>Limits `{"minimum":0.0,"maximum":30000.0}` |
 | `/search/auto_timeout_secs` | `integer` | No | `8` | Active time budget for automatic one-page HTML searches (default 8 seconds), capped by the fetch timeout.<br>Limits `{"minimum":1.0,"maximum":120.0}` |
-| `/search/default_limit` | `integer` | No | `5` | Final result limit when max_results is omitted (default 5). Independent of HTML retrieval budgets.<br>Limits `{"minimum":0.0}` |
+| `/search/default_limit` | `integer` | No | `8` | Final result limit when max_results is omitted (default 8). Independent of HTML retrieval budgets.<br>Limits `{"minimum":0.0}` |
 | `/search/default_pages_per_engine` | `integer` | No | `1` | Search result pages to fetch from each HTML engine, including its first page (default 1). Stops earlier at the candidate budget or a page with no new URLs.<br>Limits `{"minimum":0.0}` |
 | `/search/default_results_per_engine` | `integer` | No | `10` | Distinct candidates to collect from each HTML engine before domain filtering (default 10). Independent of the final result limit.<br>Limits `{"minimum":0.0}` |
-| `/search/endpoint` | `text` | No | `null` | Full search URL. Required for SearXNG; hosted providers use their official endpoint by default. |
 | `/search/max_limit` | `integer` | No | `20` | Largest final result limit a caller may request (default 20, ceiling 50). Does not trigger extra HTML pages.<br>Limits `{"minimum":0.0}` |
-| `/search/max_pages_per_engine` | `integer` | No | `5` | Largest page budget callers may request for each HTML engine (default and ceiling 5). API providers do not use HTML budgets.<br>Limits `{"minimum":0.0}` |
+| `/search/max_pages_per_engine` | `integer` | No | `5` | Largest page budget callers may request for each HTML engine (default and ceiling 5).<br>Limits `{"minimum":0.0}` |
 | `/search/max_results_per_engine` | `integer` | No | `50` | Largest candidate budget callers may request for each HTML engine (default and ceiling 50).<br>Limits `{"minimum":0.0}` |
-| `/search/provider` | `choice` | No | `"html"` | Use the free HTML engines, a configured Brave/Tavily/Exa API, or SearXNG. API failures do not silently switch providers.<br>Values `"html"`, `"brave"`, `"tavily"`, `"exa"`, `"searxng"` |
 | `/store` | `object` | No | `{"retention":{"max_documents":200,"max_bytes":104857600}}` | Retention defaults for the embedded crawl document cache. |
 | `/store/retention` | `object` | No | `{"max_documents":200,"max_bytes":104857600}` | Maximum document count and byte size retained in the local crawl cache. |
 | `/store/retention/max_bytes` | `integer` | No | `104857600` | Maximum total byte size retained by the local crawl cache.<br>Limits `{"minimum":0.0}` |
@@ -34716,7 +34933,6 @@ Fetch, crawl, search, embedded cache, and browser defaults for the agena.web plu
 | Event | Handler | Purpose |
 | --- | --- | --- |
 | `init` | `init` | Initialize web tools |
-| `shutdown` | `shutdown` | Close the web renderer |
 
 <a id="tool-agena.web.crawl"></a>
 
@@ -34732,7 +34948,7 @@ Crawl a site and cache indexed pages locally.
 
 #### Usage
 
-> Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering when enabled; true requires browser.enabled and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.
+> Traverse links breadth first with bounded concurrency (default 4, maximum 32, capped by crawl.limits.concurrency). max_pages counts attempts and cache hits, including failures. same_host_only defaults true. Per-host pacing, robots, depth and URL-discovery budgets still apply. Omit render_js for HTTP first with conditional rendering via agena.browser when available; true requires agena.browser and false forces HTTP. Report includes per-URL page_errors and effective concurrency. Only complete, readable 2xx documents enter storage. Use web.query to locate evidence in the resulting local index and web.read to read it.
 
 #### Input parameters
 
@@ -34743,7 +34959,7 @@ Crawl a site and cache indexed pages locally.
 | `max_depth` | `integer / null` | No | — |  |
 | `same_host_only` | `boolean / null` | No | — |  |
 | `use_cache` | `boolean` | No | — |  |
-| `render_js` | `boolean / null` | No | — | Omit for HTTP first and one JavaScript-shell retry if browser.enabled; false forces HTTP, true forces an isolated browser. |
+| `render_js` | `boolean / null` | No | — | Omit for HTTP first and one JavaScript-shell retry via agena.browser when available; false forces HTTP, true forces browser rendering. |
 | `concurrency` | `integer / null` | No | — | Concurrent page reads; default 4, maximum 32, capped by crawl.limits.concurrency. |
 
 <details>
@@ -34797,7 +35013,7 @@ Crawl a site and cache indexed pages locally.
       "x-agena-order": "000004"
     },
     "render_js": {
-      "description": "Omit for HTTP first and one JavaScript-shell retry if browser.enabled; false forces HTTP, true forces an isolated browser.",
+      "description": "Omit for HTTP first and one JavaScript-shell retry via agena.browser when available; false forces HTTP, true forces browser rendering.",
       "type": [
         "boolean",
         "null"
@@ -34878,7 +35094,7 @@ Fetch one web page and inspect its actual content.
 
 #### Usage
 
-> Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars covers Markdown, focus excerpts and URLs together (default 8000, maximum 24000). Continue long pages with web.read. prompt selects excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry when browser.enabled; false forces HTTP, true requires browser.enabled and runs an isolated browser. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.
+> Read actual page evidence after search. Markdown preserves main content, sibling articles, code, tables and resolved links. Returns content_status, extraction_strategy, final_url, warnings, page_id and next_offset. max_chars covers Markdown, focus excerpts and URLs together (default 8000, maximum 24000). Continue long pages with web.read. prompt selects excerpts from the full snapshot. Use fetch_many for independent known URLs. Omit render_js for HTTP first and one JavaScript-shell browser retry via agena.browser when available; false forces HTTP, true requires agena.browser and runs an isolated browser context. One shared fetch deadline includes admission, HTTP, rendering and extraction. Blocked/empty/partial pages are not reusable cache entries. Read statuses before using the text as evidence.
 
 #### Input parameters
 
@@ -34887,8 +35103,7 @@ Fetch one web page and inspect its actual content.
 | `url` | `string` | Yes | — |  |
 | `prompt` | `string / null` | No | — |  |
 | `use_cache` | `boolean` | No | — |  |
-| `render_js` | `boolean / null` | No | — | Omit for HTTP first and one JavaScript-shell retry if browser.enabled; false forces HTTP, true forces an isolated browser. |
-| `extractor` | `ExtractionBackend / null` | No | — |  |
+| `render_js` | `boolean / null` | No | — | Omit for HTTP first and one JavaScript-shell retry via agena.browser when available; false forces HTTP, true forces browser rendering. |
 | `max_chars` | `integer / null` | No | — | Initial Unicode-character preview. Default 8000, maximum 24000; use web.read for continuation. |
 
 <details>
@@ -34896,18 +35111,10 @@ Fetch one web page and inspect its actual content.
 
 ```json
 {
-  "$defs": {
-    "ExtractionBackend": {
-      "type": "string",
-      "enum": [
-        "readability",
-        "trafilatura"
-      ]
-    }
-  },
   "required": [
     "url"
   ],
+  "additionalProperties": false,
   "type": "object",
   "properties": {
     "url": {
@@ -34938,23 +35145,12 @@ Fetch one web page and inspect its actual content.
       "x-agena-order": "000002"
     },
     "render_js": {
-      "description": "Omit for HTTP first and one JavaScript-shell retry if browser.enabled; false forces HTTP, true forces an isolated browser.",
+      "description": "Omit for HTTP first and one JavaScript-shell retry via agena.browser when available; false forces HTTP, true forces browser rendering.",
       "type": [
         "boolean",
         "null"
       ],
       "x-agena-order": "000003"
-    },
-    "extractor": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ExtractionBackend"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "x-agena-order": "000004"
     },
     "max_chars": {
       "description": "Initial Unicode-character preview. Default 8000, maximum 24000; use web.read for continuation.",
@@ -34965,10 +35161,9 @@ Fetch one web page and inspect its actual content.
       "format": "uint32",
       "minimum": 1,
       "maximum": 24000,
-      "x-agena-order": "000005"
+      "x-agena-order": "000004"
     }
   },
-  "additionalProperties": false,
   "not": {
     "anyOf": [
       {
@@ -35031,7 +35226,7 @@ Read several independent web pages concurrently.
 
 #### Usage
 
-> Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry if enabled; true requires browser.enabled, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).
+> Fetch 1–16 known URLs concurrently (default concurrency 8, maximum 16), deduplicating normalized URLs in input order. Use after search to gather independent sources in one call. Each result includes its own status/error, content_status, bounded Markdown, page_id and next_offset for web.read. Failures do not discard other pages; partial also flags unreadable or truncated sources. Per-host pacing and global HTTP/browser limits still apply. Omit render_js for HTTP first and one conditional JavaScript-shell browser retry via agena.browser when available; true requires agena.browser, false forces HTTP. No CAPTCHA bypass. max_chars is per page (default 4000, maximum 8000).
 
 #### Input parameters
 
@@ -35041,26 +35236,17 @@ Read several independent web pages concurrently.
 | `concurrency` | `integer / null` | No | `null` | In-flight page reads, default 8, maximum 16. Per-host pacing still applies. |
 | `max_chars` | `integer / null` | No | `null` | Per-page Unicode-character preview, default 4000, maximum 8000. Continue each page with web.read. |
 | `use_cache` | `boolean` | No | `true` |  |
-| `render_js` | `boolean / null` | No | `null` | Omit for HTTP first with conditional rendering when browser.enabled; false forces HTTP; true forces browser. |
-| `extractor` | `ExtractionBackend / null` | No | `null` |  |
+| `render_js` | `boolean / null` | No | `null` | Omit for HTTP first with conditional rendering via agena.browser when available; false forces HTTP; true forces browser rendering. |
 
 <details>
 <summary>Input JSON Schema</summary>
 
 ```json
 {
-  "$defs": {
-    "ExtractionBackend": {
-      "type": "string",
-      "enum": [
-        "readability",
-        "trafilatura"
-      ]
-    }
-  },
   "required": [
     "urls"
   ],
+  "additionalProperties": false,
   "type": "object",
   "properties": {
     "urls": {
@@ -35103,28 +35289,15 @@ Read several independent web pages concurrently.
       "x-agena-order": "000003"
     },
     "render_js": {
-      "description": "Omit for HTTP first with conditional rendering when browser.enabled; false forces HTTP; true forces browser.",
+      "description": "Omit for HTTP first with conditional rendering via agena.browser when available; false forces HTTP; true forces browser rendering.",
       "type": [
         "boolean",
         "null"
       ],
       "default": null,
       "x-agena-order": "000004"
-    },
-    "extractor": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ExtractionBackend"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "x-agena-order": "000005"
     }
-  },
-  "additionalProperties": false
+  }
 }
 ```
 
@@ -35365,17 +35538,17 @@ Find candidate public-web pages to fetch.
 
 #### Usage
 
-> Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for the configured provider (HTML, Brave, Tavily, Exa or SearXNG). HTML auto starts with DuckDuckGo, Bing and Baidu, then opens additional sources when the first sources are slow or return too few matches. Auto deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML websites, overriding API settings. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Unused sources appear as skipped in engine_reports. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when browser.enabled and the current tool session supports rendering. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. API providers return at most 20 results without switching providers and reject HTML-only budget arguments. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.
+> Discover candidate pages; fetch 1-3 relevant URLs for factual answers. Omit engine or use auto for automatic multi-engine HTML search, which queries all built-in HTML engines concurrently, prioritizes ranking tie-breaks by query language, deduplicates URLs and combines rankings. Set engine to one name or a comma-separated list such as baidu,google to search only those HTML engines. Case and surrounding spaces are ignored; duplicates run once in first-occurrence order. auto must stand alone; empty and unknown names are errors. max_results caps the final total; max_results_per_engine and max_pages_per_engine independently cap each selected HTML source (defaults: 10 candidates, 1 page including the first). Increase both source budgets for deeper retrieval; filtering or a larger final limit never triggers extra pages. No global offset or continuation cursor. Effective limits appear in the HTML response. Each result's engines lists contributing engines. The source field identifies the publisher. Multi-engine HTML searches preserve successful sources with partial and engine_errors; all selected engines failing is an error. A single engine's failure is returned directly. Inspect engine_reports for per-source result counts, page counts, cache hits and structured issues. Automatic one-page HTML searches have an 8-second active budget and wait 750 ms for extra engines after reaching max_results with distinct, domain-matching URLs. Unfinished sources appear as skipped in engine_reports. Both timings are configurable. Explicit engine selections and multi-page searches wait within the configured fetch timeout. Request starts are paced per engine. Up to four requests to the same engine can overlap, and successful identical queries are reused for two minutes. Rate limits honor Retry-After and verification failures enter cooldown: respect retry_after_secs, use other working sources and avoid bursts of overlapping queries. Verification and unknown pages are failures, not empty results. A confirmed JavaScript shell gets one browser attempt per page when agena.browser is active and supports rendering in the current execution mode. Later-page failures preserve earlier results with partial diagnostics. Browser rendering does not solve human verification or consent. Domain filters accept bare hostnames; exclusions win. Snippets are previews, not fetched-page evidence.
 
 #### Input parameters
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `query` | `string` | Yes | — |  |
-| `max_results` | `integer / null` | No | — | Maximum total results after domain filtering, URL deduplication and ranking.<br>Default 5, capped by search.max_limit (default 20). Does not increase HTML retrieval budgets. |
-| `max_results_per_engine` | `integer / null` | No | — | HTML only: distinct candidates to collect per engine before domain filtering.<br>Default 10 (configurable); independent of max_results and capped by search.max_results_per_engine. |
-| `max_pages_per_engine` | `integer / null` | No | — | HTML only: maximum pages per engine, including the first page; not a starting page or offset.<br>Default 1 (configurable), capped by search.max_pages_per_engine. Stops early when the candidate<br>budget is reached or a page has no new URLs. Increase both HTML budgets for deeper retrieval. |
-| `engine` | `string / null` | No | — | Omit or use auto for the configured provider. HTML auto searches all eight engines concurrently.<br>Use one name or a comma-separated list, e.g. "baidu,google", to query only those free HTML<br>websites concurrently, overriding the configured API provider. Names: duckduckgo, bing, baidu,<br>yandex, google, yahoo, brave, naver. Case and surrounding spaces are ignored; duplicates run<br>once, in first-occurrence order. auto must stand alone; empty or unknown names are errors. |
+| `max_results` | `integer / null` | No | — | Maximum total results after domain filtering, URL deduplication and ranking.<br>Default 8, capped by search.max_limit (default 20). Does not increase HTML retrieval budgets. |
+| `max_results_per_engine` | `integer / null` | No | — | Distinct candidates to collect per engine before domain filtering.<br>Default 10 (configurable); independent of max_results and capped by search.max_results_per_engine. |
+| `max_pages_per_engine` | `integer / null` | No | — | Maximum pages per engine, including the first page; not a starting page or offset.<br>Default 1 (configurable), capped by search.max_pages_per_engine. Stops early when the candidate<br>budget is reached or a page has no new URLs. Increase both HTML budgets for deeper retrieval. |
+| `engine` | `string / null` | No | — | Omit or use auto to search built-in HTML engines automatically.<br>Use one name or a comma-separated list, e.g. "baidu,google", to query only those HTML<br>engines concurrently. Names: duckduckgo, bing, baidu, yandex, google, yahoo, brave, naver.<br>Case and surrounding spaces are ignored; duplicates run once, in first-occurrence order.<br>auto must stand alone; empty or unknown names are errors. |
 | `allowed_domains` | `array<string>` | No | — |  |
 | `blocked_domains` | `array<string>` | No | — |  |
 
@@ -35402,7 +35575,7 @@ Find candidate public-web pages to fetch.
       }
     },
     "max_results": {
-      "description": "Maximum total results after domain filtering, URL deduplication and ranking.\nDefault 5, capped by search.max_limit (default 20). Does not increase HTML retrieval budgets.",
+      "description": "Maximum total results after domain filtering, URL deduplication and ranking.\nDefault 8, capped by search.max_limit (default 20). Does not increase HTML retrieval budgets.",
       "type": [
         "integer",
         "null"
@@ -35413,7 +35586,7 @@ Find candidate public-web pages to fetch.
       "x-agena-order": "000001"
     },
     "max_results_per_engine": {
-      "description": "HTML only: distinct candidates to collect per engine before domain filtering.\nDefault 10 (configurable); independent of max_results and capped by search.max_results_per_engine.",
+      "description": "Distinct candidates to collect per engine before domain filtering.\nDefault 10 (configurable); independent of max_results and capped by search.max_results_per_engine.",
       "type": [
         "integer",
         "null"
@@ -35424,7 +35597,7 @@ Find candidate public-web pages to fetch.
       "x-agena-order": "000002"
     },
     "max_pages_per_engine": {
-      "description": "HTML only: maximum pages per engine, including the first page; not a starting page or offset.\nDefault 1 (configurable), capped by search.max_pages_per_engine. Stops early when the candidate\nbudget is reached or a page has no new URLs. Increase both HTML budgets for deeper retrieval.",
+      "description": "Maximum pages per engine, including the first page; not a starting page or offset.\nDefault 1 (configurable), capped by search.max_pages_per_engine. Stops early when the candidate\nbudget is reached or a page has no new URLs. Increase both HTML budgets for deeper retrieval.",
       "type": [
         "integer",
         "null"
@@ -35435,7 +35608,7 @@ Find candidate public-web pages to fetch.
       "x-agena-order": "000003"
     },
     "engine": {
-      "description": "Omit or use auto for the configured provider. HTML auto searches all eight engines concurrently.\nUse one name or a comma-separated list, e.g. \"baidu,google\", to query only those free HTML\nwebsites concurrently, overriding the configured API provider. Names: duckduckgo, bing, baidu,\nyandex, google, yahoo, brave, naver. Case and surrounding spaces are ignored; duplicates run\nonce, in first-occurrence order. auto must stand alone; empty or unknown names are errors.",
+      "description": "Omit or use auto to search built-in HTML engines automatically.\nUse one name or a comma-separated list, e.g. \"baidu,google\", to query only those HTML\nengines concurrently. Names: duckduckgo, bing, baidu, yandex, google, yahoo, brave, naver.\nCase and surrounding spaces are ignored; duplicates run once, in first-occurrence order.\nauto must stand alone; empty or unknown names are errors.",
       "type": [
         "string",
         "null"

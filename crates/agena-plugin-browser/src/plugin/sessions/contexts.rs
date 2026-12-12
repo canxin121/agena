@@ -1122,7 +1122,7 @@ impl BrowserPlugin {
     }
 }
 
-async fn resolve_host_sandbox_network(
+pub(super) async fn resolve_host_sandbox_network(
     host: &Arc<dyn HostClient>,
 ) -> Option<agena_process::sandbox::SandboxNetwork> {
     if !agena_process::sandbox_browser::is_supported() {

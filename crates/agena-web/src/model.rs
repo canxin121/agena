@@ -29,8 +29,6 @@ pub struct FetchedPage {
     #[serde(default)]
     pub rendered: bool,
     #[serde(default)]
-    pub extraction_backend: crate::ExtractionBackend,
-    #[serde(default)]
     pub extraction_strategy: String,
     #[serde(default)]
     pub content_status: PageContentStatus,
@@ -66,8 +64,6 @@ pub struct StoredDocument {
     pub truncated: bool,
     #[serde(default)]
     pub rendered: bool,
-    #[serde(default)]
-    pub extraction_backend: crate::ExtractionBackend,
     #[serde(default)]
     pub extraction_strategy: String,
     #[serde(default)]
@@ -122,7 +118,6 @@ impl StoredDocument {
             status: self.status,
             truncated: self.truncated,
             rendered: self.rendered,
-            extraction_backend: self.extraction_backend,
             extraction_strategy: self.extraction_strategy,
             content_status: self.content_status,
             raw_html_hash: self.raw_html_hash,
@@ -161,7 +156,6 @@ impl StoredDocument {
             status: page.status,
             truncated: page.truncated,
             rendered: page.rendered,
-            extraction_backend: page.extraction_backend,
             extraction_strategy: page.extraction_strategy,
             content_status: page.content_status,
             hash,

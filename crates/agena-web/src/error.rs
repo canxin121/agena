@@ -12,11 +12,6 @@ pub enum CrawlError {
         provider: &'static str,
         issue: crate::SearchIssue,
     },
-    #[error("{provider} search failed: {message}")]
-    SearchProvider {
-        provider: &'static str,
-        message: String,
-    },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("http error: {0}")]

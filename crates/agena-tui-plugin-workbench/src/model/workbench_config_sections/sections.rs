@@ -6,8 +6,7 @@ use super::super::{
 };
 use super::{
     build_bool_row, build_generic_overview_section, build_generic_section, build_integer_row,
-    build_nullable_string_row, build_pair_integer_row, config_path, section_issue_label,
-    web_form_section,
+    build_pair_integer_row, config_path, section_issue_label, web_form_section,
 };
 
 pub(crate) fn plugin_semantic_diagnostics(plugin: &PluginWorkbenchPlugin) -> Vec<ConfigDiagnostic> {
@@ -73,10 +72,6 @@ pub(crate) fn plugin_semantic_diagnostics(plugin: &PluginWorkbenchPlugin) -> Vec
             config_path(["store", "retention", "max_bytes"]),
             "store.retention.max_bytes",
         ),
-        (
-            config_path(["browser", "wait", "timeout_secs"]),
-            "browser.wait.timeout_secs",
-        ),
     ] {
         if get_value_at_path(&plugin.draft_config, &path)
             .and_then(JsonValue::as_u64)
@@ -107,11 +102,6 @@ pub(crate) fn plugin_semantic_diagnostics(plugin: &PluginWorkbenchPlugin) -> Vec
             config_path(["search", "max_limit"]),
             "default value must be <= max",
         ),
-        (
-            config_path(["store", "listing", "default_limit"]),
-            config_path(["store", "listing", "max_limit"]),
-            "default value must be <= max",
-        ),
     ] {
         let Some(left) =
             get_value_at_path(&plugin.draft_config, &left_path).and_then(JsonValue::as_u64)
@@ -129,29 +119,6 @@ pub(crate) fn plugin_semantic_diagnostics(plugin: &PluginWorkbenchPlugin) -> Vec
                 DiagnosticSeverity::Error,
                 &left_path,
                 &title_for_config_path(plugin, &left_path, "Value"),
-                message,
-            );
-        }
-    }
-    for (path, message) in [
-        (
-            config_path(["browser", "executable_path"]),
-            "executable path cannot be empty when set",
-        ),
-        (
-            config_path(["browser", "wait", "for_selector"]),
-            "selector cannot be empty when set",
-        ),
-    ] {
-        if get_value_at_path(&plugin.draft_config, &path)
-            .and_then(JsonValue::as_str)
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            push_diag(
-                &mut diagnostics,
-                DiagnosticSeverity::Error,
-                &path,
-                &title_for_config_path(plugin, &path, "Value"),
                 message,
             );
         }
@@ -263,7 +230,7 @@ pub(crate) fn build_web_config_sections(plugin: &PluginWorkbenchPlugin) -> Vec<C
                 ConfigOverviewCard {
                     title: "Store".to_owned(),
                     summary: format!(
-                        "{} docs, {}, listing {} / {}",
+                        "{} docs, {}",
                         get_value_at_path(
                             &plugin.draft_config,
                             &config_path(["store", "retention", "max_documents"]),
@@ -278,59 +245,8 @@ pub(crate) fn build_web_config_sections(plugin: &PluginWorkbenchPlugin) -> Vec<C
                             .and_then(JsonValue::as_u64)
                             .unwrap_or_default()
                         ),
-                        get_value_at_path(
-                            &plugin.draft_config,
-                            &config_path(["store", "listing", "default_limit"]),
-                        )
-                        .and_then(JsonValue::as_u64)
-                        .unwrap_or_default(),
-                        get_value_at_path(
-                            &plugin.draft_config,
-                            &config_path(["store", "listing", "max_limit"]),
-                        )
-                        .and_then(JsonValue::as_u64)
-                        .unwrap_or_default(),
                     ),
                     issue_label: section_issue_label(plugin, &config_path(["store"])),
-                },
-                ConfigOverviewCard {
-                    title: "Rendering".to_owned(),
-                    summary: format!(
-                        "{}, wait {}, selector {}",
-                        if get_value_at_path(
-                            &plugin.draft_config,
-                            &config_path(["browser", "enabled"]),
-                        )
-                        .and_then(JsonValue::as_bool)
-                        .unwrap_or(false)
-                        {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        },
-                        compact_duration_summary(
-                            get_value_at_path(
-                                &plugin.draft_config,
-                                &config_path(["browser", "wait", "timeout_secs"]),
-                            )
-                            .and_then(JsonValue::as_u64)
-                            .unwrap_or_default(),
-                            "s",
-                            "",
-                        ),
-                        if get_value_at_path(
-                            &plugin.draft_config,
-                            &config_path(["browser", "wait", "for_selector"]),
-                        )
-                        .and_then(JsonValue::as_str)
-                        .is_some_and(|value| !value.trim().is_empty())
-                        {
-                            "set"
-                        } else {
-                            "not set"
-                        }
-                    ),
-                    issue_label: section_issue_label(plugin, &config_path(["browser"])),
                 },
             ],
             lines: vec![
@@ -520,93 +436,24 @@ pub(crate) fn build_web_config_sections(plugin: &PluginWorkbenchPlugin) -> Vec<C
         "Store",
         config_path(["store"]),
         None,
-        vec![
-            ConfigGroupView {
-                title: "Retention".to_owned(),
-                layout: ConfigGroupLayout::Standard,
-                rows: vec![
-                    build_integer_row(
-                        plugin,
-                        "Max documents",
-                        config_path(["store", "retention", "max_documents"]),
-                        None,
-                    ),
-                    build_integer_row(
-                        plugin,
-                        "Max bytes",
-                        config_path(["store", "retention", "max_bytes"]),
-                        None,
-                    ),
-                ],
-            },
-            ConfigGroupView {
-                title: "Listing".to_owned(),
-                layout: ConfigGroupLayout::Pair {
-                    left_label: "Value",
-                    right_label: "Max",
-                },
-                rows: vec![build_pair_integer_row(
+        vec![ConfigGroupView {
+            title: "Retention".to_owned(),
+            layout: ConfigGroupLayout::Standard,
+            rows: vec![
+                build_integer_row(
                     plugin,
-                    "List limit",
-                    config_path(["store", "listing", "default_limit"]),
-                    config_path(["store", "listing", "max_limit"]),
+                    "Max documents",
+                    config_path(["store", "retention", "max_documents"]),
                     None,
-                )],
-            },
-        ],
-    ));
-
-    sections.push(web_form_section(
-        plugin,
-        "browser",
-        "Rendering",
-        config_path(["browser"]),
-        None,
-        vec![
-            ConfigGroupView {
-                title: "Rendering".to_owned(),
-                layout: ConfigGroupLayout::Standard,
-                rows: vec![
-                    build_bool_row(plugin, "Enabled", config_path(["browser", "enabled"]), None),
-                    build_nullable_string_row(
-                        plugin,
-                        "Executable path",
-                        config_path(["browser", "executable_path"]),
-                        None,
-                    ),
-                ],
-            },
-            ConfigGroupView {
-                title: "Wait".to_owned(),
-                layout: ConfigGroupLayout::Standard,
-                rows: vec![
-                    build_bool_row(
-                        plugin,
-                        "Network idle",
-                        config_path(["browser", "wait", "for_network_idle"]),
-                        None,
-                    ),
-                    build_integer_row(
-                        plugin,
-                        "Timeout",
-                        config_path(["browser", "wait", "timeout_secs"]),
-                        None,
-                    ),
-                    build_nullable_string_row(
-                        plugin,
-                        "Selector",
-                        config_path(["browser", "wait", "for_selector"]),
-                        None,
-                    ),
-                    build_integer_row(
-                        plugin,
-                        "Extra delay",
-                        config_path(["browser", "wait", "delay_ms"]),
-                        None,
-                    ),
-                ],
-            },
-        ],
+                ),
+                build_integer_row(
+                    plugin,
+                    "Max bytes",
+                    config_path(["store", "retention", "max_bytes"]),
+                    None,
+                ),
+            ],
+        }],
     ));
     sections
 }

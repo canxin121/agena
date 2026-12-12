@@ -79,6 +79,7 @@ pub(super) struct Source {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub decoding_errors: bool,
+    pub warnings: Vec<String>,
     pub admission: SemaphorePermit<'static>,
 }
 
@@ -116,6 +117,10 @@ impl HttpTransport {
             .header(
                 "Accept",
                 "text/html, text/plain, application/xhtml+xml, application/json;q=0.9, */*;q=0.1",
+            )
+            .header(
+                reqwest::header::ACCEPT_LANGUAGE,
+                "en-US,en;q=0.9,zh-CN;q=0.8",
             )
             .build()
             .map_err(|error| PluginError::internal_error(&error.without_url()))?;
@@ -433,6 +438,7 @@ impl HttpTransport {
                         etag,
                         last_modified,
                         decoding_errors,
+                        warnings: Vec::new(),
                         admission,
                     })
                 })
@@ -475,17 +481,14 @@ fn exceeds_markup_budget(body: &str, content_type: &str) -> bool {
             .is_some()
 }
 
-pub(super) async fn extract(
-    source: Source,
-    requested: url::Url,
-    backend: agena_web::ExtractionBackend,
-) -> SdkResult<FetchedPage> {
+pub(super) async fn extract(source: Source, requested: url::Url) -> SdkResult<FetchedPage> {
     let permit = agena_plugin_support::BLOCKING_PLUGIN_WORKERS
         .acquire()
         .await
         .map_err(|error| PluginError::internal_error(&error))?;
     let decoding_errors = source.decoding_errors;
-    let (mut page, body, _admission) = tokio::task::spawn_blocking(move || {
+    let source_warnings = source.warnings;
+    let (mut page, _admission) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if exceeds_markup_budget(&source.body, &source.content_type) {
             let mut page = agena_web::extract_page_from_body(
@@ -505,7 +508,7 @@ pub(super) async fn extract(
             page.raw_html_hash.clear();
             page.warnings
                 .push("HTML exceeded the parser's markup budget.".into());
-            return (page, String::new(), source.admission);
+            return (page, source.admission);
         }
         let page = agena_web::extract_page_from_body(
             &requested,
@@ -518,7 +521,7 @@ pub(super) async fn extract(
             source.etag,
             source.last_modified,
         );
-        (page, source.body, source.admission)
+        (page, source.admission)
     })
     .await
     .map_err(|error| PluginError::internal_error(&error))?;
@@ -528,9 +531,8 @@ pub(super) async fn extract(
                 .into(),
         );
     }
-    agena_web::extract_with_backend(page, &body, backend)
-        .await
-        .map_err(crawl_error_to_plugin)
+    page.warnings.extend(source_warnings);
+    Ok(page)
 }
 
 #[cfg(test)]
@@ -611,7 +613,10 @@ mod tests {
             }
         };
         let calls = async {
-            let options = WebFetchOptions::default();
+            let options = WebFetchOptions {
+                respect_robots_txt: true,
+                ..Default::default()
+            };
             for path in ["first", "second"] {
                 let page = transport
                     .fetch(&url.join(path).unwrap(), &options, &pacing, &resolve)

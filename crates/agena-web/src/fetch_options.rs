@@ -23,7 +23,6 @@ impl Default for BrowserRenderOptions {
 #[derive(Debug, Clone)]
 /// Options for HTTP and browser-backed page fetches.
 pub struct WebFetchOptions {
-    pub extractor: crate::ExtractionBackend,
     pub max_body_bytes: usize,
     pub timeout: Duration,
     pub user_agent: String,
@@ -34,11 +33,10 @@ pub struct WebFetchOptions {
 impl Default for WebFetchOptions {
     fn default() -> Self {
         Self {
-            extractor: crate::ExtractionBackend::default(),
             max_body_bytes: crate::DEFAULT_MAX_BODY_BYTES,
             timeout: Duration::from_secs(crate::DEFAULT_FETCH_TIMEOUT_SECS),
-            user_agent: format!("agena-web/{}", env!("CARGO_PKG_VERSION")),
-            respect_robots_txt: true,
+            user_agent: crate::DEFAULT_BROWSER_USER_AGENT.to_owned(),
+            respect_robots_txt: false,
             browser: BrowserRenderOptions::default(),
         }
     }

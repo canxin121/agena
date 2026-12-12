@@ -17,7 +17,6 @@ use crate::{
 #[derive(Debug, Clone)]
 /// Options of a crawl run.
 pub struct CrawlRunOptions {
-    pub extraction_backend: crate::ExtractionBackend,
     pub max_pages: usize,
     pub concurrency: usize,
     pub max_depth: u32,
@@ -35,7 +34,6 @@ pub struct CrawlRunOptions {
 impl Default for CrawlRunOptions {
     fn default() -> Self {
         Self {
-            extraction_backend: crate::ExtractionBackend::default(),
             max_pages: 10,
             concurrency: 4,
             max_depth: 1,
@@ -166,7 +164,6 @@ async fn retrieve_page(
             .await?;
         if (document_matches_render_mode(&existing, options.render_js)
             || (options.allow_rendered_cache && existing.rendered))
-            && existing.extraction_backend == options.extraction_backend
             && !existing.extraction_strategy.is_empty()
             && !existing.final_url.is_empty()
             && is_document_fresh(&existing, options.document_cache_ttl)

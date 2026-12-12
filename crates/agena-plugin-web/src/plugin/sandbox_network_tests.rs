@@ -171,34 +171,98 @@ async fn remote_dns_proxy_is_rejected_before_host_authorization_or_connection() 
 }
 
 #[tokio::test]
-async fn direct_rendered_fetch_uses_the_invocation_sandbox_mode() {
+async fn rendered_fetch_reuses_browser_plugin_activation_and_sandbox_policy() {
+    use agena_plugin_browser::BrowserSessionPool;
     use agena_plugin_host::sdk::host_api::{
-        HostCallbackContext, run_in_isolated_host_callback_context,
+        HostCallbackContext, NoopHostClient, run_in_isolated_host_callback_context,
+    };
+    use agena_plugin_host::sdk::{InitContext, Plugin, PluginKey, rpc::PROTOCOL_VERSION};
+
+    let browser_init = |settings| InitContext {
+        agena_version: "0.0.0".to_owned(),
+        workspace_root: std::env::temp_dir(),
+        plugin_id: PluginKey::new("agena", "browser").unwrap(),
+        host_callback_url: None,
+        host_callback_token: None,
+        settings,
+        protocol_version: PROTOCOL_VERSION,
     };
 
-    let previous = rendered_fetch::runtime_available();
+    // 1. Inactive agena.browser pool blocks rendering before launching Chrome.
+    let inactive_plugin = WebPlugin::default();
+    assert!(!rendered_fetch::runtime_available(&inactive_plugin));
+    let url = url::Url::parse("https://example.org").unwrap();
+    let error = rendered_fetch::fetch(&inactive_plugin, &url, &WebFetchOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, PluginErrorKind::InvalidParams);
+    assert!(error.diagnostic_message().contains("agena.browser"));
+    assert!(!inactive_plugin.browser.running().await.unwrap());
+
+    // 2. Active agena.browser with mxc_sandbox=false fails closed under sandbox,
+    //    but permits direct-mode invocations.
+    let pool = BrowserSessionPool::default();
+    let browser = pool.plugin();
+    Plugin::init(
+        &browser,
+        browser_init(serde_json::json!({"mxc_sandbox": false})),
+        Arc::new(NoopHostClient),
+    )
+    .await
+    .unwrap();
+    let plugin = WebPlugin::with_browser(pool.clone());
+    let previous = rendered_fetch::runtime_available(&plugin);
+    assert_eq!(previous, !agena_process::sandbox::enabled());
     run_in_isolated_host_callback_context(
         HostCallbackContext {
             sandbox_enabled: Some(false),
             ..Default::default()
         },
         async {
-            rendered_fetch::require_runtime().unwrap();
+            rendered_fetch::require_runtime(&plugin).unwrap();
         },
     )
     .await;
-    assert_eq!(rendered_fetch::runtime_available(), previous);
-    assert_eq!(previous, !agena_process::sandbox::enabled());
+    assert_eq!(rendered_fetch::runtime_available(&plugin), previous);
+    if agena_process::sandbox::enabled() {
+        let error = rendered_fetch::fetch(&plugin, &url, &WebFetchOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, PluginErrorKind::HostUnavailable);
+        assert!(plugin.state.get().is_none());
+        assert!(!plugin.browser.running().await.unwrap());
+    }
+    Plugin::shutdown(&browser).await.unwrap();
+    assert!(!rendered_fetch::runtime_available(&plugin));
 }
 
 #[tokio::test]
-async fn render_gate_prevents_launching_chrome_for_sandboxed_fetch() {
-    let plugin = WebPlugin::default();
-    let url = url::Url::parse("https://example.org").unwrap();
-    let error = rendered_fetch::fetch(&plugin, &url, &WebFetchOptions::default())
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, PluginErrorKind::HostUnavailable);
-    assert!(plugin.state.get().is_none());
-    assert!(!plugin.renderer.running().await.unwrap());
+async fn rendered_fetch_allows_linux_mxc_browser_sandbox_when_enabled() {
+    use agena_plugin_browser::BrowserSessionPool;
+    use agena_plugin_host::sdk::{
+        InitContext, Plugin, PluginKey, host_api::NoopHostClient, rpc::PROTOCOL_VERSION,
+    };
+
+    let pool = BrowserSessionPool::default();
+    let browser = pool.plugin();
+    Plugin::init(
+        &browser,
+        InitContext {
+            agena_version: "0.0.0".to_owned(),
+            workspace_root: std::env::temp_dir(),
+            plugin_id: PluginKey::new("agena", "browser").unwrap(),
+            host_callback_url: None,
+            host_callback_token: None,
+            settings: serde_json::json!({"mxc_sandbox": true}),
+            protocol_version: PROTOCOL_VERSION,
+        },
+        Arc::new(NoopHostClient),
+    )
+    .await
+    .unwrap();
+    let plugin = WebPlugin::with_browser(pool);
+    let expected =
+        !agena_process::sandbox::enabled() || agena_process::sandbox_browser::is_supported();
+    assert_eq!(rendered_fetch::runtime_available(&plugin), expected);
+    Plugin::shutdown(&browser).await.unwrap();
 }

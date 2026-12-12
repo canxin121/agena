@@ -58,9 +58,9 @@ impl WebSearchEngineSelection {
         matches!(self, Self::Auto)
     }
 
-    pub(super) fn engines(&self) -> Vec<WebSearchEngine> {
+    pub(super) fn engines_for_query(&self, query: &str) -> Vec<WebSearchEngine> {
         match self {
-            Self::Auto => WebSearchEngine::ALL.to_vec(),
+            Self::Auto => WebSearchEngine::auto_order(query),
             Self::Engines(engines) => engines.clone(),
         }
     }

@@ -227,6 +227,13 @@ pub fn new_web_plugin() -> impl agena_plugin_host::sdk::Plugin {
     crate::web::WebPlugin::new()
 }
 
+/// Constructs a bundled web research plugin sharing `agena.browser`'s managed Chrome pool.
+pub fn new_web_plugin_with_browser(
+    browser: BrowserSessionPool,
+) -> impl agena_plugin_host::sdk::Plugin {
+    crate::web::WebPlugin::with_browser(browser)
+}
+
 /// Returns the canonical plugin ID for the bundled interactive browser plugin (`agena.browser`).
 pub fn browser_plugin_id() -> &'static str {
     crate::browser::BROWSER_PLUGIN_ID

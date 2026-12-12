@@ -8,6 +8,7 @@ use crate::{CrawlError, FetchedPage};
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 pub const DEFAULT_FETCH_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const INITIAL_RETRY_DELAY_MS: u64 = 250;
 const MAX_RETRY_DELAY_MS: u64 = 4_000;
 
@@ -25,7 +26,7 @@ impl Default for FetchOptions {
         Self {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             timeout: Duration::from_secs(DEFAULT_FETCH_TIMEOUT_SECS),
-            user_agent: format!("agena-web/{}", env!("CARGO_PKG_VERSION")),
+            user_agent: DEFAULT_BROWSER_USER_AGENT.to_owned(),
             max_retries: 2,
         }
     }

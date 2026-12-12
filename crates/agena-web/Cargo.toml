@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-which = { workspace = true }
 agena-async = { workspace = true }
 agena-domain = { workspace = true }
 agena-failure = { workspace = true }

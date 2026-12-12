@@ -24,7 +24,7 @@ use contexts::ContextAccess;
 use contexts::ContextOwner;
 pub(super) use observation::{BrowserSnapshotInput, browser_output};
 use observation::{SnapshotOptions, browser_title_target};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
 pub(super) type BrowserOwner = agena_runtime_tools::TerminalOwner;
@@ -38,6 +38,7 @@ pub(super) struct BrowserSessions {
     persistent: Mutex<BTreeMap<String, PersistentRuntimeEntry>>,
     activity_host: Option<Arc<dyn HostClient>>,
     plugin_generations: Mutex<std::sync::Weak<()>>,
+    active_plugin: AtomicBool,
     root: Mutex<Option<BrowserRoot>>,
     pages: Mutex<BTreeMap<String, Arc<BrowserPage>>>,
     root_start: Mutex<()>,
@@ -168,11 +169,13 @@ impl BrowserSessions {
 
     pub(super) async fn attach_plugin(&self) -> Arc<()> {
         let mut generations = self.plugin_generations.lock().await;
-        generations.upgrade().unwrap_or_else(|| {
+        let lease = generations.upgrade().unwrap_or_else(|| {
             let lease = Arc::new(());
             *generations = Arc::downgrade(&lease);
             lease
-        })
+        });
+        self.active_plugin.store(true, Ordering::Release);
+        lease
     }
 
     pub(super) async fn detach_plugin(
@@ -182,9 +185,68 @@ impl BrowserSessions {
     ) -> SdkResult<()> {
         let _generations = self.plugin_generations.lock().await;
         if lease.and_then(Arc::into_inner).is_some() {
+            self.active_plugin.store(false, Ordering::Release);
             self.shutdown(host).await?;
         }
         Ok(())
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.active_plugin.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn running(&self) -> SdkResult<bool> {
+        self.local.running().await
+    }
+
+    fn invocation_requires_sandbox() -> bool {
+        agena_process::sandbox::enabled()
+            && !agena_plugin_host::sdk::host_api::current_host_callback_context()
+                .is_some_and(|context| context.sandbox_enabled == Some(false))
+    }
+
+    pub(super) fn render_runtime_available(&self) -> bool {
+        self.require_render_runtime().is_ok()
+    }
+
+    pub(super) fn require_render_runtime(&self) -> SdkResult<()> {
+        if !self.is_active() {
+            return Err(PluginError::configuration_required(
+                "web.fetch",
+                "Enable the agena.browser plugin to render JavaScript pages.",
+            ));
+        }
+        if Self::invocation_requires_sandbox()
+            && !(self.chrome_options().mxc_sandbox
+                && agena_process::sandbox_browser::is_supported())
+        {
+            return Err(PluginError::from_kind(
+                PluginErrorKind::HostUnavailable,
+                "JavaScript rendering inside the sandbox requires Linux MXC browser sandboxing (agena.browser mxc_sandbox: true). Use render_js: false for HTTP fetch or run in direct mode.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn render_endpoint(&self, host: &Arc<dyn HostClient>) -> SdkResult<String> {
+        self.require_render_runtime()?;
+        let mut options = self.chrome_options();
+        if Self::invocation_requires_sandbox() {
+            let sandbox_network = contexts::resolve_host_sandbox_network(host).await;
+            if sandbox_network.is_none() {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::HostUnavailable,
+                    "JavaScript rendering inside the sandbox could not resolve a native MXC network policy.",
+                ));
+            }
+            options = options
+                .with_sandbox_network(sandbox_network)
+                .with_require_mxc_sandbox(true);
+        } else if options.mxc_sandbox {
+            let sandbox_network = contexts::resolve_host_sandbox_network(host).await;
+            options = options.with_sandbox_network(sandbox_network);
+        }
+        self.local.endpoint(options).await
     }
 
     pub(super) fn set_chrome_options(&self, options: ChromeOptions) {

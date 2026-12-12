@@ -23,6 +23,17 @@ fn is_unsupported_cdp_method_error(error: &str) -> bool {
     error.contains("wasn't found") || error.contains("Method not found")
 }
 
+/// Disposable text-extraction renders (`agena.web`) do not need binary media
+/// assets. Failing them locally avoids wasted bandwidth, byte-budget pressure,
+/// and stalled network-idle waits without affecting interactive browser tabs.
+fn skip_disposable_subresource(
+    disposable: bool,
+    main_document: bool,
+    resource_type: Option<&str>,
+) -> bool {
+    disposable && !main_document && matches!(resource_type, Some("Image" | "Media" | "Font"))
+}
+
 pub(super) async fn prepare_page(
     client: &CdpClient,
     session: &str,
@@ -113,8 +124,8 @@ pub(super) async fn install_page_policy(
             .await?;
     }
     if disposable {
-        // Fetch does not cover all browser networking. The disposable renderer is
-        // direct-mode only and blocks these APIs before author scripts run.
+        // Fetch does not cover all browser networking; block these APIs before
+        // author scripts run inside disposable text-extraction contexts.
         client
             .send_command(
                 "Network.setBlockedURLs",
@@ -190,6 +201,14 @@ pub(super) async fn run_page_events(
                             && event.params["frameId"].as_str() == Some(state.main_frame.as_str());
                         if main_document {
                             state.saw_document.store(true, Ordering::Release);
+                        }
+                        if skip_disposable_subresource(
+                            disposable,
+                            main_document,
+                            event.params["resourceType"].as_str(),
+                        ) {
+                            decide_request(client, &event, false).await?;
+                            continue;
                         }
                         let scope = state.active_scope();
                         if requests.len() >= MAX_PENDING_REQUESTS {
@@ -640,5 +659,17 @@ mod tests {
         assert!(!is_transient_interception_error(
             "Browser CDP event buffer overflow"
         ));
+    }
+
+    #[test]
+    fn disposable_renders_block_only_non_text_media_subresources() {
+        assert!(skip_disposable_subresource(true, false, Some("Image")));
+        assert!(skip_disposable_subresource(true, false, Some("Media")));
+        assert!(skip_disposable_subresource(true, false, Some("Font")));
+        assert!(!skip_disposable_subresource(true, false, Some("Script")));
+        assert!(!skip_disposable_subresource(true, false, Some("XHR")));
+        assert!(!skip_disposable_subresource(true, false, Some("Fetch")));
+        assert!(!skip_disposable_subresource(true, true, Some("Document")));
+        assert!(!skip_disposable_subresource(false, false, Some("Image")));
     }
 }

@@ -25,18 +25,15 @@ pub mod network;
 mod paths;
 mod run;
 mod search;
-mod search_api;
 mod snapshots;
 mod store;
 
 pub use error::CrawlError;
-pub use extract::{
-    ExtractionBackend, decode_response_body, extract_page_from_body, extract_with_backend,
-    robots_allows,
-};
+pub use extract::{decode_response_body, extract_page_from_body, robots_allows};
 pub use fetch::{
-    DEFAULT_FETCH_TIMEOUT_SECS, DEFAULT_MAX_BODY_BYTES, FetchOptions, build_client,
-    canonicalize_url, fetch_page, fetch_page_with_client, prepare_fetch_url, resolve_link_url,
+    DEFAULT_BROWSER_USER_AGENT, DEFAULT_FETCH_TIMEOUT_SECS, DEFAULT_MAX_BODY_BYTES, FetchOptions,
+    build_client, canonicalize_url, fetch_page, fetch_page_with_client, prepare_fetch_url,
+    resolve_link_url,
 };
 pub use fetch_coordinator::{WebFetchCoordinator, WebFetchCoordinatorConfig};
 pub use fetch_options::{BrowserRenderOptions, WebFetchOptions};
@@ -53,10 +50,7 @@ pub use run::{
 pub use search::{
     SearchIssue, SearchIssueKind, WebSearchCoordinator, WebSearchEngine, WebSearchOptions,
     WebSearchPage, WebSearchResponse, WebSearchResult, normalize_web_search_engine,
-    results_to_text, search_web,
-};
-pub use search_api::{
-    SearchApiOptions, SearchApiProvider, SearchApiResponse, search_api, search_domain_allowed,
+    results_to_text, search_domain_allowed, search_web,
 };
 pub use snapshots::{PageSlice, PageSnapshots, page_slice};
 pub use store::{CrawlStore, CrawlStorePruneReport, CrawlStoreRetention};

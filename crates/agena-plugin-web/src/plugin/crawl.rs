@@ -44,7 +44,7 @@ impl CrawlPageFetcher for PluginPageFetcher<'_> {
     ) -> Pin<Box<dyn Future<Output = Result<FetchedPage, agena_web::CrawlError>> + Send + 'a>> {
         Box::pin(async move {
             self.plugin
-                .fetch_selected(url, use_cache, self.render_js, None)
+                .fetch_selected(url, use_cache, self.render_js)
                 .await
                 .map(Arc::unwrap_or_clone)
                 .map_err(plugin_error_to_crawl)

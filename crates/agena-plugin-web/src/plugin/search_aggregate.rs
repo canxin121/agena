@@ -95,7 +95,7 @@ where
         .engine
         .as_ref()
         .unwrap_or(&WebSearchEngineSelection::Auto);
-    let engines = selection.engines();
+    let engines = selection.engines_for_query(&input.query);
     let automatic = selection.is_auto();
     let deadline = Deadline::new(timeout);
     // Keep each future in the calling task to preserve its host authority.
@@ -129,36 +129,17 @@ where
             (index, outcome)
         }
     };
-    let first_wave = if automatic {
-        3.min(engines.len())
-    } else {
-        engines.len()
-    };
     let mut pending = FuturesUnordered::new();
-    for index in 0..first_wave {
+    for index in 0..engines.len() {
         pending.push(make_search(index));
     }
-    let mut launched = first_wave;
+    let launched = engines.len();
     let mut outcomes = vec![None; engines.len()];
     let mut distinct = BTreeSet::new();
     let mut finish: Option<Deadline> = None;
     loop {
         let next = if let Some(deadline) = &finish {
             deadline.run(pending.next()).await.ok().flatten()
-        } else if automatic && launched < engines.len() {
-            match agena_plugin_host::sdk::permission_wait::timeout(
-                Duration::from_millis(300),
-                pending.next(),
-            )
-            .await
-            {
-                Ok(next) => next,
-                Err(_) => {
-                    pending.push(make_search(launched));
-                    launched += 1;
-                    continue;
-                }
-            }
         } else {
             pending.next().await
         };
@@ -173,15 +154,12 @@ where
             (batch, raw_count, rows)
         });
         outcomes[index] = Some(outcome);
-        if automatic && finish.is_none() {
-            if let Some(grace) = grace
-                && distinct.len() >= limits.max_results
-            {
-                finish = Some(Deadline::new(grace));
-            } else if launched < engines.len() && pending.len() < first_wave {
-                pending.push(make_search(launched));
-                launched += 1;
-            }
+        if automatic
+            && finish.is_none()
+            && let Some(grace) = grace
+            && distinct.len() >= limits.max_results
+        {
+            finish = Some(Deadline::new(grace));
         }
     }
     drop(pending);
@@ -438,26 +416,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_does_not_launch_later_engines_when_primary_results_suffice() {
+    async fn auto_launches_all_engines_concurrently_and_orders_by_query_language() {
         let input: CrawlWebSearchInput = serde_json::from_value(serde_json::json!({
-            "query": "fixture", "max_results": 1
+            "query": "Rust 异步运行时", "max_results": 2
         }))
         .unwrap();
         let limits = HtmlSearchLimits::from_input(&input, &WebSearchConfig::default());
+        let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = started.clone();
         let output = search(
             &input,
             limits,
             Duration::from_secs(2),
-            Some(Duration::from_millis(10)),
-            |engine, _, _, _| async move {
-                assert!(WebSearchEngine::ALL[..3].contains(&engine));
-                Ok(vec![result("https://example.org/found")])
+            Some(Duration::from_millis(50)),
+            move |engine, _, _, _| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().unwrap().push(engine);
+                    Ok(vec![result("https://example.org/found")])
+                }
             },
         )
         .await
         .unwrap();
-        assert_eq!(output.attempted_engines.len(), 3);
+        assert_eq!(output.attempted_engines.len(), WebSearchEngine::ALL.len());
+        assert_eq!(started.lock().unwrap().len(), WebSearchEngine::ALL.len());
+        assert_eq!(output.attempted_engines[0], "bing");
+        assert_eq!(output.attempted_engines[1], "baidu");
         assert_eq!(output.results.len(), 1);
+        assert_eq!(output.results[0].engines.len(), WebSearchEngine::ALL.len());
     }
 
     #[tokio::test]

@@ -40,10 +40,16 @@ pub(super) fn page_url(
                 .append_pair("p", &page.to_string());
         }
         WebSearchEngine::Google => {
+            let hl = match detect_query_language(query) {
+                QueryLanguage::Chinese => "zh-CN",
+                QueryLanguage::Japanese => "ja",
+                QueryLanguage::Korean => "ko",
+                QueryLanguage::Default => "en",
+            };
             params
                 .append_pair("q", query)
                 .append_pair("num", "10")
-                .append_pair("hl", "en")
+                .append_pair("hl", hl)
                 // Stay on the authorized global origin instead of a regional
                 // redirect. This does not bypass verification or JS rendering.
                 .append_pair("gws_rd", "cr")

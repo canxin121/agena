@@ -1,9 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use agena_failure::FailureCategory;
@@ -11,13 +8,7 @@ use agena_testkit::{
     ModelFeedbackKind, Reply, RequestMatch, SettingsLayer, TestAgenaBuilder, TestResult,
 };
 use anyhow::{Context, ensure};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 
 use super::super::{allow_permissions, fixture, native_fixture_address};
@@ -26,69 +17,12 @@ use super::super::{allow_permissions, fixture, native_fixture_address};
 mod takeover;
 
 #[derive(Default)]
-struct SearchPeer {
-    requests: Mutex<Vec<(BTreeMap<String, String>, HeaderMap)>>,
+struct PrivatePeer {
     endpoint: OnceLock<String>,
     private_fetches: AtomicUsize,
 }
 
-async fn search(
-    State(peer): State<Arc<SearchPeer>>,
-    Query(query): Query<BTreeMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    {
-        let mut requests = peer.requests.lock().unwrap();
-        if requests.len() >= 8 {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                "search fixture request budget exceeded",
-            )
-                .into_response();
-        }
-        requests.push((query.clone(), headers));
-    }
-    if query
-        .get("q")
-        .is_some_and(|query| query == "search-http-error")
-    {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [("retry-after", "1")],
-            "fixture search unavailable",
-        )
-            .into_response();
-    }
-    Json(json!({
-        "results": [
-            {
-                "url": "https://docs.fixture.example/article#first",
-                "title": "Local protocol search",
-                "content": "<b>loopback-search-result</b> from the local fixture"
-            },
-            {
-                "url": "https://docs.fixture.example/article#duplicate",
-                "title": "Duplicate",
-                "content": "must be deduplicated"
-            },
-            {
-                "url": "https://blocked.fixture.example/hidden",
-                "title": "Blocked",
-                "content": "must be filtered"
-            },
-            {
-                "url": "https://outside.example/not-allowed",
-                "title": "Outside allowlist",
-                "content": "must be filtered"
-            },
-            {"title": "Malformed row without a URL"}
-        ],
-        "unresponsive_engines": []
-    }))
-    .into_response()
-}
-
-fn configured_fixture(setup_peer: Arc<SearchPeer>) -> TestAgenaBuilder {
+fn configured_fixture(setup_peer: Arc<PrivatePeer>) -> TestAgenaBuilder {
     fixture()
         .expect_plugin("agena.web")
         // Keep the scripted turns focused on the HTTP and browser tool paths.
@@ -98,19 +32,16 @@ fn configured_fixture(setup_peer: Arc<SearchPeer>) -> TestAgenaBuilder {
             let server = case
                 .serve_http_on(
                     native_fixture_address()?,
-                    Router::new()
-                        .route("/search", get(search))
-                        .route(
-                            "/private",
-                            get(move || {
-                                let peer = private_peer.clone();
-                                async move {
-                                    peer.private_fetches.fetch_add(1, Ordering::SeqCst);
-                                    "a public fetch must never reach this private fixture"
-                                }
-                            }),
-                        )
-                        .with_state(setup_peer.clone()),
+                    Router::new().route(
+                        "/private",
+                        get(move || {
+                            let peer = private_peer.clone();
+                            async move {
+                                peer.private_fetches.fetch_add(1, Ordering::SeqCst);
+                                "a public fetch must never reach this private fixture"
+                            }
+                        }),
+                    ),
                 )
                 .await?;
             setup_peer.endpoint.set(server.base_url()).unwrap();
@@ -120,9 +51,6 @@ fn configured_fixture(setup_peer: Arc<SearchPeer>) -> TestAgenaBuilder {
             config["plugins"]["list"]["agena.web"]["settings"] = json!({
                 "network": {"proxy": ""},
                 "search": {
-                    "provider": "searxng",
-                    "endpoint": server.url("/search"),
-                    "allow_private_endpoint": true,
                     "default_limit": 2,
                     "max_limit": 4
                 }
@@ -132,68 +60,43 @@ fn configured_fixture(setup_peer: Arc<SearchPeer>) -> TestAgenaBuilder {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub(super) async fn configured_search_uses_real_http() -> TestResult {
-    let peer = Arc::new(SearchPeer::default());
+pub(super) async fn web_plugin_validation_query_and_private_fetch_boundaries() -> TestResult {
+    let peer = Arc::new(PrivatePeer::default());
     configured_fixture(peer.clone())
         .run(move |case| async move {
             let user = case.user().new_session().await?;
             allow_permissions(&user).await?;
-            let result = user
-                .call_tool(
-                    "web.search",
-                    json!({
-                        "query": "  local-search-marker  ",
-                        "max_results": 2,
-                        "allowed_domains": ["fixture.example"],
-                        "blocked_domains": ["blocked.fixture.example"]
-                    }),
-                )
+
+            // 1. Local crawl query works in-process without external search services.
+            let query_result = user
+                .call_tool("web.query", json!({"query": "local-index-probe"}))
                 .await?;
-            result.assert_succeeded()?;
-            result.assert_text_contains("loopback-search-result")?;
-            let data = result.data()?;
-            ensure!(
-                data["engine"] == "searxng",
-                "wrong configured search backend: {data}"
-            );
-            ensure!(data["query"] == "local-search-marker");
-            ensure!(data["effective_limit"] == 2);
-            ensure!(data["provider_result_count"] == 5);
-            ensure!(data["filtered_result_count"] == 3);
-            ensure!(
-                data["partial"] == true,
-                "malformed provider row was not reported"
-            );
+            query_result.assert_succeeded()?;
+            let data = query_result.data()?;
             let results = data["results"]
                 .as_array()
-                .context("search output has no result list")?;
+                .context("web.query output has no result list")?;
             ensure!(
-                results.len() == 1,
-                "deduplication or domain filters failed: {data}"
-            );
-            ensure!(results[0]["url"] == "https://docs.fixture.example/article");
-            ensure!(
-                results[0]["description"] == "loopback-search-result from the local fixture",
-                "search HTML snippet was not normalized: {data}"
+                results.is_empty(),
+                "empty store returned unexpected hits: {data}"
             );
 
-            user.call_tool("web.search", json!({"query": "search-http-error"}))
-                .await?
-                .assert_failed()?;
-            user.call_tool(
-                "web.search",
+            // 2. Built-in HTML search validates limits, engine names, and domain filters before network I/O.
+            for invalid_input in [
                 json!({"query": "invalid-limit", "max_results": 0}),
-            )
-            .await?
-            .assert_failed()?;
+                json!({"query": "removed-provider", "engine": "searxng"}),
+                json!({"query": "bad-domain", "allowed_domains": ["https://example.com"]}),
+            ] {
+                let invalid = user.call_tool("web.search", invalid_input).await?;
+                invalid.assert_failure_kind(ModelFeedbackKind::InvalidInput)?;
+            }
 
-            // SearXNG's explicit private-endpoint allowance applies to that
-            // configured service only. It must not weaken ordinary web.fetch.
+            // 3. Ordinary web.fetch denies private/loopback targets before connecting.
             let private_url = format!(
                 "{}/private",
                 peer.endpoint
                     .get()
-                    .context("search fixture endpoint missing")?
+                    .context("private fixture endpoint missing")?
             );
             let private = user
                 .call_tool(
@@ -208,34 +111,58 @@ pub(super) async fn configured_search_uses_real_http() -> TestResult {
             );
             ensure!(peer.private_fetches.load(Ordering::SeqCst) == 0);
 
-            let records = peer.requests.lock().unwrap();
-            ensure!(
-                records.len() == 2,
-                "search validation, retry or routing made unexpected requests: {records:#?}"
+            // 4. Explicit JavaScript rendering requires the agena.browser plugin to be enabled.
+            let mut config: Value =
+                serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+            config["plugins"]["list"]["agena.browser"]["package"] = json!({"kind": "static"});
+            config["plugins"]["list"]["agena.browser"]["enabled"] = json!(false);
+            case.write_config(SettingsLayer::Global, config).await?;
+            case.settings().reload_and_wait().await?;
+            let render_without_browser = user
+                .call_tool(
+                    "web.fetch",
+                    json!({
+                        "url": "https://example.org",
+                        "render_js": true,
+                        "use_cache": false
+                    }),
+                )
+                .await?;
+            render_without_browser.assert_failure_kind(ModelFeedbackKind::InvalidInput)?;
+            assert_eq!(
+                render_without_browser.failure()?.code.as_str(),
+                "tool.configuration_required"
             );
-            for (index, (query, headers)) in records.iter().enumerate() {
-                let expected = if index == 0 {
-                    "local-search-marker"
-                } else {
-                    "search-http-error"
-                };
-                ensure!(query.get("q").map(String::as_str) == Some(expected));
-                ensure!(query.get("format").map(String::as_str) == Some("json"));
-                ensure!(query.get("categories").map(String::as_str) == Some("general"));
-                ensure!(
-                    headers.get("accept").and_then(|value| value.to_str().ok())
-                        == Some("application/json")
-                );
-                ensure!(headers.get("authorization").is_none());
+            ensure!(peer.private_fetches.load(Ordering::SeqCst) == 0);
+
+            // 5. Removed external search provider and web browser settings are rejected on reload.
+            for (label, invalid_settings) in [
+                ("search.provider", json!({"search": {"provider": "tavily"}})),
+                ("browser", json!({"browser": {"enabled": true}})),
+            ] {
+                let mut config: Value =
+                    serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
+                config["plugins"]["list"]["agena.web"]["settings"] = invalid_settings;
+                case.write_config(SettingsLayer::Global, config).await?;
+                case.settings().reload_and_wait().await?;
+                let plugin = user.client().plugin_inspect("agena.web").await?.plugin;
+                let blocked = plugin
+                    .activation
+                    .and_then(|activation| activation.blocked)
+                    .with_context(|| {
+                        format!("removed {label} setting did not block web plugin activation")
+                    })?;
+                assert_eq!(blocked.code, "preparation_failed");
             }
+            ensure!(peer.private_fetches.load(Ordering::SeqCst) == 0);
             Ok(())
         })
         .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult {
-    let peer = Arc::new(SearchPeer::default());
+async fn web_search_denial_and_tool_approval_precede_http() -> TestResult {
+    let peer = Arc::new(PrivatePeer::default());
     configured_fixture(peer.clone())
         .run(move |case| async move {
             let user = case.user().new_session().await?;
@@ -251,7 +178,7 @@ async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult
             let denied = user
                 .call_tool(
                     "web.search",
-                    json!({"query":"denied-search-must-not-reach-service"}),
+                    json!({"query":"denied-search-must-not-reach-network","engine":"duckduckgo"}),
                 )
                 .await?;
             denied.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
@@ -263,7 +190,6 @@ async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult
                     .pending_interactive_requests()
                     .is_empty()
             );
-            ensure!(peer.requests.lock().unwrap().is_empty());
             assert_eq!(peer.private_fetches.load(Ordering::SeqCst), 0);
 
             allow_permissions(&user).await?;
@@ -281,7 +207,7 @@ async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult
             let run = user
                 .start_tool(
                     "web.search",
-                    json!({"query":"declined-search-must-not-reach-service"}),
+                    json!({"query":"declined-search-must-not-reach-network","engine":"duckduckgo"}),
                 )
                 .await?;
             let permission = run.wait_permission().await?;
@@ -291,18 +217,10 @@ async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult
                 presented.pointer("/action/tool_name"),
                 Some(&json!("web.search"))
             );
-            ensure!(
-                peer.requests.lock().unwrap().is_empty(),
-                "search ran before user approval"
-            );
             permission.mark_presented().await?;
             permission.deny_once().await?;
             let declined = run.wait_settled().await?;
             declined.assert_failure_kind(ModelFeedbackKind::UserDeclined)?;
-            ensure!(
-                peer.requests.lock().unwrap().is_empty(),
-                "declined search contacted its provider"
-            );
             assert_eq!(peer.private_fetches.load(Ordering::SeqCst), 0);
             Ok(())
         })
@@ -312,7 +230,7 @@ async fn configured_search_denial_and_tool_approval_precede_http() -> TestResult
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 pub(super) async fn browser_open_validates_typed_targets_before_browser_or_network_io() -> TestResult
 {
-    let peer = Arc::new(SearchPeer::default());
+    let peer = Arc::new(PrivatePeer::default());
     configured_fixture(peer.clone())
         .expect_plugin("agena.browser")
         .configure_global(|config| config["sandbox"] = json!(false))
@@ -346,7 +264,6 @@ pub(super) async fn browser_open_validates_typed_targets_before_browser_or_netwo
                 .await?;
             unowned_preview.assert_failure_kind(ModelFeedbackKind::PermissionDenied)?;
             assert_eq!(peer.private_fetches.load(Ordering::SeqCst), 0);
-            ensure!(peer.requests.lock().unwrap().is_empty());
             Ok(())
         })
         .await
@@ -354,7 +271,7 @@ pub(super) async fn browser_open_validates_typed_targets_before_browser_or_netwo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_proxy() -> TestResult {
-    let peer = Arc::new(SearchPeer::default());
+    let peer = Arc::new(PrivatePeer::default());
     configured_fixture(peer.clone())
         .configure_global(|config| config["sandbox"] = json!(false))
         .run(move |case| async move {
@@ -384,22 +301,16 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
             }
 
             // 1. `tools: ask` + AllowOnce succeeds once and does not leak to the next call.
-            set_tool_mode(&user, "agena.web.search", "ask").await?;
-            let before = peer.requests.lock().unwrap().len();
+            set_tool_mode(&user, "agena.web.query", "ask").await?;
             let first = user
-                .start_tool("web.search", json!({"query": "allow-once-first"}))
+                .start_tool("web.query", json!({"query": "allow-once-first"}))
                 .await?;
             let approval = first.wait_permission().await?;
-            ensure!(
-                peer.requests.lock().unwrap().len() == before,
-                "search contacted provider before AllowOnce"
-            );
             approval.allow_once().await?;
             first.wait_settled().await?.assert_succeeded()?;
-            ensure!(peer.requests.lock().unwrap().len() == before + 1);
 
             let second = user
-                .start_tool("web.search", json!({"query": "allow-once-must-not-leak"}))
+                .start_tool("web.query", json!({"query": "allow-once-must-not-leak"}))
                 .await?;
             let second_approval = second.wait_permission().await?;
             second_approval.deny_once().await?;
@@ -407,26 +318,22 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                 .wait_settled()
                 .await?
                 .assert_failure_kind(ModelFeedbackKind::UserDeclined)?;
-            ensure!(
-                peer.requests.lock().unwrap().len() == before + 1,
-                "AllowOnce leaked to a subsequent call"
-            );
 
-            // 2. Cancelling a run during pending tool approval sends zero requests and clears pending state.
+            // 2. Cancelling a run during pending tool approval clears pending state.
+            set_tool_mode(&user, "agena.web.search", "ask").await?;
             let cancel_call = case
                 .model()
                 .expect(RequestMatch::user_text("cancel-while-pending"))
                 .reply(Reply::tool_call(
                     "call_cancel_pending_search",
                     "web.search",
-                    json!({"query": "cancel-while-pending"}),
+                    json!({"query": "cancel-while-pending", "engine": "duckduckgo"}),
                 ));
             let cancelled = user.send("cancel-while-pending").await?;
             let _pending = cancelled.wait_permission().await?;
             cancelled.cancel().await?;
             cancelled.wait_settled().await?.assert_cancelled()?;
             cancel_call.finished().await?;
-            ensure!(peer.requests.lock().unwrap().len() == before + 1);
             ensure!(
                 user.snapshot()
                     .await?
@@ -437,16 +344,16 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                 "cancelled permission remained pending"
             );
 
-            // 3. `tools: auto` model-review approves once, then rejects once with zero outbound HTTP.
-            set_tool_mode(&user, "agena.web.search", "auto").await?;
+            // 3. `tools: auto` model-review approves once, then rejects once.
+            set_tool_mode(&user, "agena.web.query", "auto").await?;
             {
                 let model = case.model();
                 let call = model
-                    .expect(RequestMatch::user_text("auto-search-approve").streaming(true))
+                    .expect(RequestMatch::user_text("auto-query-approve").streaming(true))
                     .reply(Reply::tool_call(
-                        "call_auto_search_ok",
-                        "web.search",
-                        json!({"query": "auto-approved-search"}),
+                        "call_auto_query_ok",
+                        "web.query",
+                        json!({"query": "auto-approved-query"}),
                     ));
                 let review = model
                     .expect(
@@ -457,21 +364,20 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                     .after(&call)
                     .reply(Reply::approve("controlled local approval"));
                 model
-                    .expect(RequestMatch::tool_output("call_auto_search_ok"))
+                    .expect(RequestMatch::tool_output("call_auto_query_ok"))
                     .after(&review)
-                    .reply(Reply::text("auto-search-approved"));
-                let run = user.send("auto-search-approve").await?;
+                    .reply(Reply::text("auto-query-approved"));
+                let run = user.send("auto-query-approve").await?;
                 run.wait_settled().await?.assert_succeeded()?;
-                ensure!(peer.requests.lock().unwrap().len() == before + 2);
             }
             {
                 let model = case.model();
                 let call = model
-                    .expect(RequestMatch::user_text("auto-search-reject").streaming(true))
+                    .expect(RequestMatch::user_text("auto-query-reject").streaming(true))
                     .reply(Reply::tool_call(
-                        "call_auto_search_deny",
-                        "web.search",
-                        json!({"query": "auto-rejected-search"}),
+                        "call_auto_query_deny",
+                        "web.query",
+                        json!({"query": "auto-rejected-query"}),
                     ));
                 let review = model
                     .expect(
@@ -485,28 +391,26 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
                         "controlled local rejection",
                     ));
                 model
-                    .expect(RequestMatch::tool_output("call_auto_search_deny"))
+                    .expect(RequestMatch::tool_output("call_auto_query_deny"))
                     .after(&review)
-                    .check_tool_output_contains("call_auto_search_deny", "permission")
-                    .reply(Reply::text("auto-search-rejected"));
-                let run = user.send("auto-search-reject").await?;
+                    .check_tool_output_contains("call_auto_query_deny", "permission")
+                    .reply(Reply::text("auto-query-rejected"));
+                let run = user.send("auto-query-reject").await?;
                 run.wait_settled().await?.assert_succeeded()?;
-                ensure!(
-                    peer.requests.lock().unwrap().len() == before + 2,
-                    "auto-rejected web.search contacted provider"
-                );
             }
 
             // 4. `web.fetch_many` AllowOnce still enforces the private/loopback guard.
             set_tool_mode(&user, "agena.web.fetch_many", "ask").await?;
             let private_url = format!(
                 "{}/private",
-                peer.endpoint.get().context("fixture endpoint")?
+                peer.endpoint
+                    .get()
+                    .context("private fixture endpoint missing")?
             );
             let fetch_many = user
                 .start_tool(
                     "web.fetch_many",
-                    json!({"urls": [private_url], "render_js": false}),
+                    json!({"urls": [private_url], "render_js": false, "use_cache": false}),
                 )
                 .await?;
             let fm_approval = fetch_many.wait_permission().await?;
@@ -535,13 +439,7 @@ async fn web_tool_approval_auto_allow_once_cancel_fetch_many_and_remote_dns_prox
             let mut config: Value =
                 serde_json::from_slice(&tokio::fs::read(&case.paths().global_config).await?)?;
             config["plugins"]["list"]["agena.web"]["settings"] = json!({
-                "network": {"proxy": proxy.base_url()},
-                "search": {
-                    "provider": "searxng",
-                    "endpoint": "http://192.0.2.1/search",
-                    "allow_private_endpoint": false
-                },
-                "browser": {"enabled": false}
+                "network": {"proxy": proxy.base_url()}
             });
             case.write_config(SettingsLayer::Global, config).await?;
             case.settings().reload_and_wait().await?;

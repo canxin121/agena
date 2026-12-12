@@ -68,7 +68,6 @@ impl WebPlugin {
         url: &url::Url,
         use_cache: bool,
         render_js: Option<bool>,
-        extractor: Option<agena_web::ExtractionBackend>,
     ) -> SdkResult<Arc<FetchedPage>> {
         let state = self.state()?;
         let config = &state.config;
@@ -78,18 +77,12 @@ impl WebPlugin {
                 "Enable fetch.enabled to retrieve web pages.",
             ));
         }
-        if render_js == Some(true) && !config.browser.enabled {
-            return Err(PluginError::configuration_required(
-                "web.fetch",
-                "Enable browser.enabled to use render_js: true.",
-            ));
+        if render_js == Some(true) {
+            rendered_fetch::require_runtime(self)?;
         }
-        let mut options = self.web_fetch_options()?;
-        options.extractor = extractor.unwrap_or(config.fetch.extractor);
+        let options = self.web_fetch_options()?;
         let deadline = Deadline::new(options.timeout);
-        let use_cache = use_cache && options.extractor == config.fetch.extractor;
-        let auto =
-            render_js.is_none() && config.browser.enabled && rendered_fetch::runtime_available();
+        let auto = render_js.is_none() && rendered_fetch::runtime_available(self);
         let plain = deadline
             .run(Box::pin(async {
                 if auto
@@ -138,7 +131,7 @@ impl WebPlugin {
         deadline: &Deadline,
     ) -> SdkResult<Arc<FetchedPage>> {
         if render {
-            rendered_fetch::require_runtime()?;
+            rendered_fetch::require_runtime(self)?;
         }
         let state = self.state()?;
         let require = |target: String| async move {
@@ -180,7 +173,7 @@ impl WebPlugin {
                             },
                         )
                         .await?;
-                    fetch_transport::extract(source, url.clone(), options.extractor).await?
+                    fetch_transport::extract(source, url.clone()).await?
                 };
                 fresh = true;
                 Ok(page)
@@ -260,7 +253,7 @@ impl WebPlugin {
             "url": page.url, "canonical_url": page.canonical_url, "final_url": page.final_url,
             "title": page.title, "markdown": slice.markdown, "content_type": page.content_type,
             "status": page.status, "truncated": page.truncated, "rendered": page.rendered,
-            "extraction_backend": page.extraction_backend, "extraction_strategy": page.extraction_strategy,
+            "extraction_strategy": page.extraction_strategy,
             "content_status": page.content_status, "raw_html_hash": page.raw_html_hash,
             "page_id": id, "offset": slice.offset, "returned_chars": slice.returned_chars,
             "total_chars": slice.total_chars, "next_offset": slice.next_offset,

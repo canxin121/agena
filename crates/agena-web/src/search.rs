@@ -11,6 +11,7 @@ use std::{fmt, str::FromStr};
 use base64::{Engine as _, engine::general_purpose};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{CrawlError, canonicalize_url};
 
@@ -83,6 +84,52 @@ impl WebSearchEngine {
         }
     }
 
+    /// Returns all HTML engines ordered by query-language affinity for RRF tie-breaking.
+    pub fn auto_order(query: &str) -> Vec<Self> {
+        match detect_query_language(query) {
+            QueryLanguage::Chinese => vec![
+                Self::Bing,
+                Self::Baidu,
+                Self::DuckDuckGo,
+                Self::Google,
+                Self::Brave,
+                Self::Yahoo,
+                Self::Yandex,
+                Self::Naver,
+            ],
+            QueryLanguage::Japanese => vec![
+                Self::Bing,
+                Self::DuckDuckGo,
+                Self::Google,
+                Self::Yahoo,
+                Self::Brave,
+                Self::Baidu,
+                Self::Yandex,
+                Self::Naver,
+            ],
+            QueryLanguage::Korean => vec![
+                Self::Bing,
+                Self::Naver,
+                Self::Google,
+                Self::DuckDuckGo,
+                Self::Brave,
+                Self::Yahoo,
+                Self::Yandex,
+                Self::Baidu,
+            ],
+            QueryLanguage::Default => vec![
+                Self::DuckDuckGo,
+                Self::Bing,
+                Self::Brave,
+                Self::Google,
+                Self::Yahoo,
+                Self::Yandex,
+                Self::Baidu,
+                Self::Naver,
+            ],
+        }
+    }
+
     pub fn permission_url(self) -> &'static str {
         match self {
             Self::Bing => BING_BASE,
@@ -133,8 +180,36 @@ impl Default for WebSearchOptions {
             limit: 10,
             max_pages: 1,
             timeout: DEFAULT_SEARCH_TIMEOUT,
-            user_agent: format!("agena-web/{}", env!("CARGO_PKG_VERSION")),
+            user_agent: crate::DEFAULT_BROWSER_USER_AGENT.to_owned(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryLanguage {
+    Chinese,
+    Japanese,
+    Korean,
+    Default,
+}
+
+pub(crate) fn detect_query_language(query: &str) -> QueryLanguage {
+    let mut has_han = false;
+    for ch in query.chars() {
+        match ch as u32 {
+            // Hiragana / Katakana
+            0x3040..=0x30FF | 0x31F0..=0x31FF => return QueryLanguage::Japanese,
+            // Hangul Syllables / Jamo
+            0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => return QueryLanguage::Korean,
+            // CJK Unified Ideographs
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF => has_han = true,
+            _ => {}
+        }
+    }
+    if has_han {
+        QueryLanguage::Chinese
+    } else {
+        QueryLanguage::Default
     }
 }
 
@@ -299,7 +374,14 @@ fn parse_baidu_results(doc: &Html, limit: usize) -> Vec<WebSearchResult> {
         let Some(link) = el.select(&sel_title).next() else {
             continue;
         };
-        let Some(url) = link.value().attr("href").and_then(normalize_result_url) else {
+        let mu_url = el
+            .value()
+            .attr("mu")
+            .or_else(|| el.value().attr("data-url"))
+            .and_then(normalize_result_url)
+            .filter(|url| !is_baidu_redirect_url(url));
+        let Some(url) = mu_url.or_else(|| link.value().attr("href").and_then(normalize_result_url))
+        else {
             continue;
         };
         if !seen.insert(url.clone()) {
@@ -401,10 +483,107 @@ fn normalize_result_url(raw: &str) -> Option<String> {
         .filter(|url| url.len() <= 8192)
 }
 
+fn is_baidu_redirect_url(raw: &str) -> bool {
+    Url::parse(raw).ok().is_some_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("www.baidu.com") || host.eq_ignore_ascii_case("baidu.com")
+        }) && url.path().starts_with("/link")
+    })
+}
+
 fn normalize_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn selector(value: &str) -> Selector {
     Selector::parse(value).expect("static CSS selector parses")
+}
+
+/// Exact hostname or subdomain matching; never matches `badexample.com`.
+pub fn search_domain_allowed(url: &str, allowed: &[String], blocked: &[String]) -> bool {
+    let Ok(url) = Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let matches = |domain: &String| {
+        let Ok(domain) = url::Host::parse(domain.trim().trim_end_matches('.')) else {
+            return false;
+        };
+        let domain = domain.to_string().to_ascii_lowercase();
+        !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    };
+    (allowed.is_empty() || allowed.iter().any(matches)) && !blocked.iter().any(matches)
+}
+
+#[cfg(test)]
+mod domain_filter_tests {
+    use super::{WebSearchEngine, parse_baidu_results, search_domain_allowed};
+    use scraper::Html;
+
+    #[test]
+    fn domain_filter_matches_subdomains_and_prefers_exclusions() {
+        let allow = vec!["example.com".to_owned()];
+        let block = vec!["blocked.example.com".to_owned()];
+        assert!(search_domain_allowed(
+            "https://example.com/a",
+            &allow,
+            &block
+        ));
+        assert!(search_domain_allowed(
+            "https://docs.example.com/a",
+            &allow,
+            &block
+        ));
+        assert!(!search_domain_allowed(
+            "https://badexample.com/a",
+            &allow,
+            &block
+        ));
+        assert!(!search_domain_allowed(
+            "https://blocked.example.com/a",
+            &allow,
+            &block
+        ));
+        assert!(!search_domain_allowed(
+            "https://other.org/a",
+            &allow,
+            &block
+        ));
+    }
+
+    #[test]
+    fn baidu_parser_prefers_direct_mu_url_over_redirect_wrapper() {
+        let html = Html::parse_document(
+            r#"
+            <div class="result c-container" mu="https://docs.rs/tokio/latest/tokio/">
+                <h3 class="t"><a href="http://www.baidu.com/link?url=opaque123">Tokio Docs</a></h3>
+                <span class="c-font-normal c-color-text">Async runtime for Rust</span>
+            </div>
+            <div class="result c-container">
+                <h3 class="t"><a href="http://www.baidu.com/link?url=fallback456">Fallback</a></h3>
+            </div>
+            "#,
+        );
+        let results = parse_baidu_results(&html, 10);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].url, "https://docs.rs/tokio/latest/tokio/");
+        assert_eq!(results[1].url, "http://www.baidu.com/link?url=fallback456");
+    }
+
+    #[test]
+    fn auto_order_prioritizes_engines_by_query_language() {
+        let zh = WebSearchEngine::auto_order("Rust 异步运行时");
+        assert_eq!(zh.len(), WebSearchEngine::ALL.len());
+        assert_eq!(zh[0], WebSearchEngine::Bing);
+        assert_eq!(zh[1], WebSearchEngine::Baidu);
+
+        let en = WebSearchEngine::auto_order("rust async runtime");
+        assert_eq!(en.len(), WebSearchEngine::ALL.len());
+        assert_eq!(en[0], WebSearchEngine::DuckDuckGo);
+        assert_eq!(en[1], WebSearchEngine::Bing);
+        assert_eq!(en[2], WebSearchEngine::Brave);
+    }
 }

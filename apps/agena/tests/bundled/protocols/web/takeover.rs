@@ -1,8 +1,12 @@
 use super::*;
 use agena_testkit::{EditOptions, Reply, RequestMatch, UserSession};
-use axum::{http::Method, response::Html};
+use axum::{
+    http::{HeaderMap, Method},
+    response::{Html, IntoResponse},
+};
 use base64::Engine as _;
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::PermissionsExt,
     time::Duration,

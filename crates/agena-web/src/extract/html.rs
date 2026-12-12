@@ -99,10 +99,19 @@ pub(super) fn extract(body: &str, final_url: &Url) -> ExtractedHtml {
         .select("script:not([type='application/ld+json']):not([type='application/json'])")
         .exists();
     let noscript = document.select("noscript").text().to_lowercase();
-    let js_notice = noscript.contains("enable javascript")
-        || noscript.contains("javascript is required")
-        || noscript.contains("启用 javascript");
-    document.select("script, style, noscript, template, iframe, canvas, svg, form, input, button, nav, [role='navigation'], [hidden], [aria-hidden='true'], body > header, body > footer").remove();
+    let js_notice = has_js_required_phrase(&noscript);
+    document.select("script, style, noscript, template, iframe, canvas, svg, form, input, button, nav, [role='navigation'], [role='complementary'], [role='banner'], [role='contentinfo'], [role='search'], [hidden], [aria-hidden='true'], body > header, body > footer, body > aside").remove();
+    let spa_mount =
+        document.select("#root, #app, #__next, #__nuxt, #svelte, [data-reactroot], app-root");
+    let spa_mount_empty = spa_mount.exists()
+        && spa_mount
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .count()
+            < 80;
 
     // Resolve inline Markdown links against the actual document/base URL,
     // never the publisher's potentially unrelated canonical hint.
@@ -200,16 +209,12 @@ pub(super) fn extract(body: &str, final_url: &Url) -> ExtractedHtml {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
+    let shell_chars = shell_text.chars().count();
     let sparse_shell = shell_text.is_empty()
-        || (shell_text.chars().count() < 200
-            && (shell_text.starts_with("enable javascript")
-                || shell_text.starts_with("please enable javascript")
-                || shell_text.starts_with("you need to enable javascript")
-                || shell_text.starts_with("javascript is required")
-                || matches!(
-                    shell_text.trim_end_matches(['.', '…']),
-                    "loading" | "please wait" | "加载中"
-                )));
+        || (shell_chars < 240 && js_notice)
+        || (shell_chars < 200
+            && (has_js_required_phrase(&shell_text) || is_loading_placeholder(&shell_text)))
+        || (spa_mount_empty && shell_chars < 120);
     extracted.status = if challenge {
         PageContentStatus::Blocked
     } else if sparse_shell && (js_notice || has_script) {
@@ -226,4 +231,80 @@ pub(super) fn extract(body: &str, final_url: &Url) -> ExtractedHtml {
         _ => {}
     }
     extracted
+}
+
+fn has_js_required_phrase(text: &str) -> bool {
+    [
+        "enable javascript",
+        "javascript is required",
+        "requires javascript",
+        "turn on javascript",
+        "javascript must be enabled",
+        "please enable js",
+        "启用 javascript",
+        "启用javascript",
+        "开启 javascript",
+        "开启javascript",
+        "需要 javascript",
+        "需要javascript",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+fn is_loading_placeholder(text: &str) -> bool {
+    matches!(
+        text.trim_end_matches(['.', '…', '!', '！']),
+        "loading"
+            | "loading app"
+            | "please wait"
+            | "initializing"
+            | "redirecting"
+            | "加载中"
+            | "正在加载"
+            | "跳转中"
+            | "请稍候"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract;
+    use crate::PageContentStatus;
+    use url::Url;
+
+    #[test]
+    fn spa_shell_detection_catches_empty_mounts_without_false_positives() {
+        let url = Url::parse("https://example.org/app").unwrap();
+
+        let spa = extract(
+            "<html><head><title>App</title></head><body><header>Brand</header><div id=\"root\"></div><script src=\"/bundle.js\"></script></body></html>",
+            &url,
+        );
+        assert_eq!(spa.status, PageContentStatus::RequiresJavascript);
+
+        let ssr = extract(
+            "<html><body><div id=\"__next\"><main><h1>Docs</h1><p>This server-rendered page already contains plenty of real readable text for agents to read directly without launching Chrome.</p></main></div><script src=\"/app.js\"></script></body></html>",
+            &url,
+        );
+        assert_eq!(ssr.status, PageContentStatus::Readable);
+
+        let short_static = extract(
+            "<html><body><main><h1>Status</h1><p>Service operational.</p></main><script src=\"/metrics.js\"></script></body></html>",
+            &url,
+        );
+        assert_eq!(short_static.status, PageContentStatus::Readable);
+    }
+
+    #[test]
+    fn denoising_strips_page_chrome_while_preserving_in_main_callouts() {
+        let url = Url::parse("https://example.org/docs").unwrap();
+        let html = "<html><body><aside>Global sidebar ads</aside><main><div role=\"complementary\">Related links</div><h1>Guide</h1><aside>Important callout note</aside><p>Main content.</p></main></body></html>";
+        let result = extract(html, &url);
+        assert_eq!(result.status, PageContentStatus::Readable);
+        assert!(!result.markdown.contains("Global sidebar ads"));
+        assert!(!result.markdown.contains("Related links"));
+        assert!(result.markdown.contains("Important callout note"));
+        assert!(result.markdown.contains("Main content."));
+    }
 }

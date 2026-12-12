@@ -33,6 +33,9 @@ pub struct ChromeOptions {
     /// Active native MXC network policy to enforce on the sandboxed Chrome
     /// process. When `None`, falls back to direct Chrome launch.
     pub sandbox_network: Option<SandboxNetwork>,
+    /// Fail closed if MXC sandboxed Chrome is unavailable or an existing
+    /// managed Chrome is running directly on the host.
+    pub require_mxc_sandbox: bool,
 }
 
 impl ChromeOptions {
@@ -50,6 +53,7 @@ impl ChromeOptions {
             profile_dir: None,
             mxc_sandbox: true,
             sandbox_network: None,
+            require_mxc_sandbox: false,
         }
     }
 
@@ -65,6 +69,11 @@ impl ChromeOptions {
 
     pub fn with_sandbox_network(mut self, network: Option<SandboxNetwork>) -> Self {
         self.sandbox_network = network;
+        self
+    }
+
+    pub fn with_require_mxc_sandbox(mut self, required: bool) -> Self {
+        self.require_mxc_sandbox = required;
         self
     }
 
@@ -112,6 +121,10 @@ impl ManagedChrome {
             Self::Direct(process) => process.graceful_shutdown(timeout),
             Self::Sandboxed(process) => process.terminate_gracefully(timeout),
         }
+    }
+
+    fn is_sandboxed(&self) -> bool {
+        matches!(self, Self::Sandboxed(_))
     }
 }
 
@@ -176,6 +189,13 @@ fn start_browser(options: &ChromeOptions) -> SdkResult<ManagedChrome> {
         })?;
         tracing::info!(ws_url = %process.ws_url, "launched Chrome inside MXC sandbox");
         return Ok(ManagedChrome::Sandboxed(process));
+    }
+
+    if options.require_mxc_sandbox {
+        return Err(PluginError::from_kind(
+            PluginErrorKind::HostUnavailable,
+            "MXC-sandboxed Chrome is required for this invocation, but native browser sandboxing is unavailable.",
+        ));
     }
 
     launch_chrome_with_profile(
@@ -257,6 +277,17 @@ impl ChromeRuntime {
             .as_mut()
             .and_then(|browser| (!browser.has_exited()).then(|| browser.ws_url().to_owned()));
         if endpoint.is_some() {
+            if options.require_mxc_sandbox
+                && state
+                    .browser
+                    .as_ref()
+                    .is_some_and(|browser| !browser.is_sandboxed())
+            {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::HostUnavailable,
+                    "Active Chrome process is running without MXC sandbox isolation.",
+                ));
+            }
             state.idle_timeout = options.idle_timeout;
             lock(&self.0.activity)?.last_used = Some(Instant::now());
             if options.idle_timeout.is_some() {
@@ -272,6 +303,16 @@ impl ChromeRuntime {
             state.browser = None;
             state.browser = Some(start_browser(options)?);
             state.persistent = options.profile_dir.is_some();
+        } else if options.require_mxc_sandbox
+            && state
+                .browser
+                .as_ref()
+                .is_some_and(|browser| !browser.is_sandboxed())
+        {
+            return Err(PluginError::from_kind(
+                PluginErrorKind::HostUnavailable,
+                "Active Chrome process is running without MXC sandbox isolation.",
+            ));
         }
         state.idle_timeout = options.idle_timeout;
         lock(&self.0.activity)?.last_used = Some(Instant::now());

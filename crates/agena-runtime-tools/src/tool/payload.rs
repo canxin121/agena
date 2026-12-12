@@ -942,7 +942,7 @@ mod output_tests {
 
     #[test]
     fn web_plugin_results_keep_their_engine_and_descriptions_in_typed_projection() {
-        for engine in ["auto", "duckduckgo", "brave", "searxng"] {
+        for engine in ["auto", "duckduckgo", "bing", "brave"] {
             let output = ToolOutput::from(
                 StructuredObject::try_from(serde_json::json!({
                     "query": "fixture query",

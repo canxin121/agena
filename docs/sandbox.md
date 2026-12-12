@@ -509,7 +509,7 @@ TUI 使用 `Tab` 切换面板，`Ctrl+N` 新增规则，`Enter` 编辑字段，`
 
 ### 浏览器交互与页面渲染
 
-`agena.browser` 直接在宿主机启动带原生沙盒的 Chrome，通过本机 CDP 控制浏览器。切换 MXC 的 `sandbox` 设置时，打开的页面和人工接管状态可以继续使用。浏览器导航和受 CDP 拦截的请求按会话网络权限检查。
+在 Linux 上默认启用 `mxc_sandbox` 时，`agena.browser` 会通过 MXC（Bubblewrap）隔离 Chrome 进程的文件系统（仅挂载浏览器配置目录和私有 IPC 目录）与网络命名空间，并经 `ipc_dir` 内的 `0o600` Unix 域套接字桥接 CDP；在非 Linux 平台或关闭 `mxc_sandbox` 时，回退为宿主机直接启动带 Chrome 原生沙盒的进程。浏览器导航和受 CDP 拦截的请求同时按会话网络权限检查。
 
 需要读取页面内容时，可使用普通 HTTP 抓取：
 
@@ -520,7 +520,7 @@ TUI 使用 `Tab` 切换面板，`Ctrl+N` 新增规则，`Enter` 编辑字段，`
 }
 ```
 
-`agena.web` 的 `render_js: true` 和搜索的 JavaScript 渲染回退要求直接执行模式。启用 MXC 时，普通 HTTP 抓取通过 MXC HTTP worker 执行。
+`agena.web` 直接复用 `agena.browser` 的托管 Chrome 运行时，不再维护独立的浏览器进程或 `browser.*` 配置。启用 MXC 时，普通 HTTP 抓取通过 MXC HTTP worker 执行；`render_js: true` 和搜索的 JavaScript 渲染回退则通过 `agena.browser` 的 Linux MXC 沙盒浏览器执行，如果 `agena.browser` 未启用、关闭了 `mxc_sandbox` 或当前平台不支持 Linux MXC 浏览器隔离，会按 fail-closed 拒绝回退（可改用 `render_js: false` 或直接执行模式）。
 
 ### 各平台的原生网络能力
 
@@ -556,7 +556,7 @@ Agena 不会为不支持的规则改用代理，也不会降级为不受沙盒�
 | ChatGPT / Gemini 实时语音                                 | 有界语音 turn 的 WebSocket 连接、输入发送和响应收集在 MXC worker；宿主只准备已授权输入和发布校验后的音频             |
 | Skills 目录、资源与安装                                   | 列表、读取、修改、安装预览及安装在离线 worker；目录扫描、归档解包与包校验也在 worker，远程下载使用 HTTP worker       |
 | Memory 存储与搜索                                         | 读取、列表、搜索、写入、删除、恢复在离线 worker；保留原有锁、修订和事务日志，派生搜索索引放在任务私有目录            |
-| 浏览器渲染和交互                                          | Browser 在宿主启动带原生沙盒的 Chrome，Web JavaScript 渲染要求直接执行模式                                          |
+| 浏览器渲染和交互                                          | `agena.browser` 在 Linux 上默认经 MXC（Bubblewrap + UDS CDP 桥）隔离 Chrome，非 Linux 回退至原生沙盒；`agena.web` 复用 `agena.browser` 运行时并在沙盒下要求 Linux MXC 浏览器隔离 |
 
 PTY 和其他常驻子进程的内核权限在创建时固定。需要新增目录或网络目标时，先修改 `permission.path`、`permission.network`，再创建新的终端或进程。已有终端的执行模式或资源策略改变后，`shell.write` 会拒绝输入，仍可读取输出或停止进程；修改设置不会给运行中的进程追加挂载或网络权限。
 
@@ -643,7 +643,7 @@ MCP 配置位于 `plugins.list["agena.mcp"]`。该插件的 `settings.servers.<n
 
 cdylib 插件与 Agena 宿主在同一进程中运行，必须作为受信任代码配置；对子进程的 MXC 启动包装不能隔离已载入的动态库。需要加载不受信任动态库的能力时，应迁移到受限工作进程。
 
-Chrome 沙盒隔离网页进程。Chrome 主进程在宿主机自行建立网络连接。
+在 Linux 上启用 `agena.browser` 的 `mxc_sandbox`（默认开启）时，Chrome 主进程和网页进程都运行在 MXC（Bubblewrap）文件系统与网络命名空间内，宿主仅通过私有 UDS 桥接 CDP；在非 Linux 平台或关闭 `mxc_sandbox` 时，仅由 Chrome 自身沙盒隔离网页进程，主进程在宿主机自行建立网络连接。
 
 ## 平台要求与当前部署状态
 

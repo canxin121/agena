@@ -1,7 +1,7 @@
-//! Direct-mode JavaScript rendering in disposable contexts. Chrome resolves
-//! destinations itself. CDP gates HTTP requests, pauses new targets, and
-//! disables WebSocket, WebTransport and WebRTC page APIs. Use pinned HTTP
-//! fetch when the invocation requires sandbox enforcement.
+//! Ephemeral JavaScript rendering powered by `agena.browser`'s shared managed
+//! Chrome runtime (including Linux MXC process and network sandboxing when
+//! active). CDP gates HTTP requests, pauses new targets, and disables
+//! WebSocket, WebTransport and WebRTC page APIs.
 use super::*;
 use agena_plugin_browser::driver::{
     BrowserDriver, BrowserRequestPolicy, CdpEvent, DomFormat, PageEvents,
@@ -24,20 +24,12 @@ fn lock_unpoisoned<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(super) fn runtime_available() -> bool {
-    !agena_process::sandbox::enabled()
-        || agena_plugin_host::sdk::host_api::current_host_callback_context()
-            .is_some_and(|context| context.sandbox_enabled == Some(false))
+pub(super) fn runtime_available(plugin: &WebPlugin) -> bool {
+    plugin.browser.render_runtime_available()
 }
 
-pub(super) fn require_runtime() -> SdkResult<()> {
-    if runtime_available() {
-        return Ok(());
-    }
-    Err(PluginError::from_kind(
-        agena_plugin_host::sdk::PluginErrorKind::HostUnavailable,
-        "JavaScript rendering in agena.web requires direct execution mode. Use render_js: false for HTTP fetch or browser.open for an interactive page.",
-    ))
+pub(super) fn require_runtime(plugin: &WebPlugin) -> SdkResult<()> {
+    plugin.browser.require_render_runtime()
 }
 
 pub(super) async fn fetch(
@@ -45,9 +37,9 @@ pub(super) async fn fetch(
     url: &url::Url,
     options: &WebFetchOptions,
 ) -> SdkResult<FetchedPage> {
-    require_runtime()?;
+    require_runtime(plugin)?;
     let source = fetch_source(plugin, url, options, None).await?;
-    let mut page = fetch_transport::extract(source, url.clone(), options.extractor).await?;
+    let mut page = fetch_transport::extract(source, url.clone()).await?;
     page.rendered = true;
     Ok(page)
 }
@@ -57,12 +49,11 @@ pub(super) async fn search_source(
     url: &url::Url,
     remaining: Duration,
 ) -> SdkResult<agena_web::WebSearchPage> {
-    require_runtime()?;
+    require_runtime(plugin)?;
     let mut options = plugin.web_fetch_options()?;
     options.timeout = remaining;
     options.max_body_bytes = 4 * 1024 * 1024;
     options.respect_robots_txt = false;
-    options.user_agent.clear();
     options.browser.wait_timeout = options.browser.wait_timeout.min(remaining);
     options.browser.wait_for_selector = None;
     options.browser.delay = Some(Duration::from_millis(500));
@@ -165,7 +156,7 @@ async fn fetch_source(
         .await
         .map_err(|error| PluginError::internal_error(&error))?;
     let admission = fetch_transport::admit(options.max_body_bytes).await?;
-    let _lease = plugin.renderer.lease()?;
+    let _lease = plugin.browser.lease()?;
     let state = plugin.state()?;
     let policy = Arc::new(RenderPolicy {
         host: state.host.clone(),
@@ -178,10 +169,7 @@ async fn fetch_source(
         search_origin,
     });
     policy.verify(url.as_str(), true).await?;
-    let endpoint = plugin
-        .renderer
-        .endpoint(state.config.browser.chrome_options())
-        .await?;
+    let endpoint = plugin.browser.render_endpoint(&state.host).await?;
     render(&endpoint, url, options, policy, admission).await
 }
 
@@ -250,19 +238,21 @@ async fn render(
                 let policy = request_policy.clone();
                 Box::pin(async move {
                     let target = policy.verify(&raw, document).await?;
-                    policy.pacing.wait_for_url_host(&target).await;
+                    if document {
+                        policy.pacing.wait_for_url_host(&target).await;
+                    }
                     Ok(())
                 })
             });
             let _authorization = page.authorize(authorize)?;
             let traffic = SyncMutex::new(Traffic::new(options.max_body_bytes));
             let content = async {
-                let (final_url, status, body) =
+                let (final_url, status, body, warnings) =
                     capture_document(&page, url, options, &traffic).await?;
                 policy.verify(final_url.as_str(), true).await?;
-                Ok::<_, PluginError>((final_url, status, body))
+                Ok::<_, PluginError>((final_url, status, body, warnings))
             };
-            let (final_url, status, body) = {
+            let (final_url, status, body, warnings) = {
                 let meter = async {
                     while let Some(event) = stream.recv().await {
                         lock_unpoisoned(&traffic).record(event)?;
@@ -289,6 +279,7 @@ async fn render(
                 etag: None,
                 last_modified: None,
                 decoding_errors: false,
+                warnings,
                 admission,
             })
         };
@@ -347,14 +338,12 @@ async fn capture_document(
     url: &url::Url,
     options: &WebFetchOptions,
     traffic: &SyncMutex<Traffic>,
-) -> SdkResult<(url::Url, u16, agena_plugin_browser::driver::ResponseBody)> {
-    if !options.user_agent.is_empty() {
-        page.command(
-            "Network.setUserAgentOverride",
-            json!({"userAgent":options.user_agent}),
-        )
-        .await?;
-    }
+) -> SdkResult<(
+    url::Url,
+    u16,
+    agena_plugin_browser::driver::ResponseBody,
+    Vec<String>,
+)> {
     let navigation = page
         .command("Page.navigate", json!({"url":url.as_str()}))
         .await?;
@@ -366,8 +355,12 @@ async fn capture_document(
     let ready = format!(
         "document.readyState === 'complete' && ({selector} === null || document.querySelector({selector}) !== null)"
     );
+    let fallback_ready = format!(
+        "(document.readyState === 'complete' || document.readyState === 'interactive') && ({selector} === null || document.querySelector({selector}) !== null)"
+    );
+    let mut warnings = Vec::new();
     let readiness = Deadline::new(options.browser.wait_timeout);
-    readiness
+    match readiness
         .run(async {
             loop {
                 let frame = page.main_frame().await?;
@@ -380,7 +373,22 @@ async fn capture_document(
             }
         })
         .await
-        .map_err(|_| content::fetch_timeout())??;
+    {
+        Ok(result) => result?,
+        Err(_) => {
+            // If the main document finished navigating and the DOM is ready, capture
+            // the rendered page instead of discarding it due to long-polling or analytics.
+            let frame = page.main_frame().await?;
+            let dom_ready = lock_unpoisoned(traffic).status(&frame).is_some()
+                && page.evaluate(&fallback_ready).await?.as_bool() == Some(true);
+            if !dom_ready {
+                return Err(content::fetch_timeout());
+            }
+            warnings.push(
+                "Rendered page was captured before background network activity went idle.".into(),
+            );
+        }
+    }
     if let Some(delay) = options.browser.delay {
         tokio::time::sleep(delay).await;
     }
@@ -413,7 +421,7 @@ async fn capture_document(
     let status = lock_unpoisoned(traffic).status(&after).ok_or_else(|| {
         PluginError::internal("No HTTP response matched the captured rendered document")
     })?;
-    Ok((final_url, status, document))
+    Ok((final_url, status, document, warnings))
 }
 
 struct Traffic {

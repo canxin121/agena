@@ -36,7 +36,8 @@ pub(super) fn apply_setup_response(state: &mut ExternalAgentState, response: &Va
         || response.get("modes").is_some()
         || response.get("models").is_some()
     {
-        state.options = super::options::config_options(response);
+        let parsed = super::options::config_options(response);
+        state.options = super::options::preserve_missing_model_options(&state.options, parsed);
     }
     if v2 {
         state.commands = available_commands(&response["availableCommands"]).unwrap_or_default();

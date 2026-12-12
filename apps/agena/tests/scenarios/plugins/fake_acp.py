@@ -131,7 +131,7 @@ def call_fixture(name, arguments):
     listing = mcp("tools/list", {})["result"]["tools"]
     assert {tool["name"] for tool in listing} == {"plugins_list", "tools_list", "tools_help", "tools_call"}
     help = mcp("tools/call", {"name": "tools_help", "arguments": {"tool": name}})["result"]
-    assert "Input schema:" in help["content"][0]["text"], help
+    assert "Input:" in help["content"][0]["text"], help
     return mcp("tools/call", {
         "name": "tools_call", "arguments": {"tool": name, "input": arguments},
     })["result"]
@@ -146,6 +146,11 @@ def thought_label(value):
 
 def config_options():
     if AGY_CATALOG:
+        if Path(".acp-degraded-model-catalog").is_file():
+            return [{
+                "id": "mode", "type": "select", "category": "mode", "name": "Mode",
+                "currentValue": "default", "options": [{"value": "default", "name": "Default"}],
+            }]
         options = [
             {"id": "model", "type": "select", "category": "model", "name": "Model",
              "currentValue": model, "options": [
@@ -200,7 +205,7 @@ def agy_models_payload():
 
 def setup_payload(include_session_id=False):
     payload = {"configOptions": config_options()}
-    if AGY_CATALOG:
+    if AGY_CATALOG and not Path(".acp-degraded-model-catalog").is_file():
         payload["models"] = agy_models_payload()
     if include_session_id:
         payload["sessionId"] = session
@@ -244,6 +249,7 @@ session = None
 model, thinking = ("gemini-4-neon", "high") if AGY_CATALOG else ("fast", "low")
 resumed = False
 loaded = False
+ephemeral_empty = False
 cancel_request = None
 for line in sys.stdin:
     request = json.loads(line)
@@ -260,12 +266,15 @@ for line in sys.stdin:
         session_capabilities = {"resume": {}, "close": {}, "delete": {}}
         if PROGRAM == "claude-agent-acp":
             session_capabilities["options"] = {}
+        if Path(".acp-enable-fork").is_file():
+            session_capabilities["fork"] = {}
+            session_capabilities["list"] = {}
         result = {
             "protocolVersion": 1,
             "agentCapabilities": {
                 "mcpCapabilities": {"http": True},
                 "sessionCapabilities": session_capabilities,
-                "loadSession": PROGRAM == "claude-agent-acp",
+                "loadSession": PROGRAM == "claude-agent-acp" or Path(".acp-enable-fork").is_file(),
                 "promptCapabilities": {
                     "image": not Path(".acp-no-image").exists(),
                     "audio": True,
@@ -273,6 +282,46 @@ for line in sys.stdin:
                 },
             },
         }
+        if AGY_CATALOG:
+            result["agentInfo"] = {"name": "Antigravity ACP Server", "version": "1.5.29"}
+            result["agentCapabilities"]["_meta"] = {
+                "antigravity": {"tier": True, "systemPrompt": {"append": True}},
+            }
+    elif method == "session/list":
+        assert Path(".acp-enable-fork").is_file()
+        known_file = Path(".acp-known-sessions")
+        known_ids = (
+            [item.strip() for item in known_file.read_text().splitlines() if item.strip()]
+            if known_file.is_file()
+            else []
+        )
+        result = {
+            "sessions": [
+                {
+                    "sessionId": sid,
+                    "cwd": str(Path.cwd().resolve()),
+                    "title": f"Saved {sid[:6]}",
+                }
+                for sid in known_ids
+            ]
+        }
+    elif method == "session/fork":
+        assert Path(".acp-enable-fork").is_file()
+        assert Path(params["cwd"]).resolve() == Path.cwd().resolve()
+        source_session = params["sessionId"]
+        assert Path(f".acp-{source_session}").is_file()
+        forked_id = uuid.uuid4().hex
+        Path(f".acp-{forked_id}").write_text("")
+        source_opts = Path(f".acp-options-{source_session}.json")
+        if source_opts.is_file():
+            Path(f".acp-options-{forked_id}.json").write_text(source_opts.read_text())
+        with Path(".acp-known-sessions").open("a") as log:
+            log.write(forked_id + "\n")
+        session = forked_id
+        resumed = False
+        loaded = False
+        ephemeral_empty = False
+        result = setup_payload(include_session_id=True)
     elif method == "session/options":
         assert PROGRAM == "claude-agent-acp" and session is None
         assert Path(params["cwd"]).resolve() == Path.cwd().resolve()
@@ -288,18 +337,27 @@ for line in sys.stdin:
             resumed = method != "session/new"
             loaded = method == "session/load"
             if resumed:
+                ephemeral_empty = False
                 same_session = session == params["sessionId"]
                 session = params["sessionId"]
                 assert Path(f".acp-{session}").is_file()
-                with Path(".acp-empty-mcp-resumes").open("a") as log:
-                    log.write(f"{session}\n")
+                if method == "session/resume":
+                    with Path(".acp-empty-mcp-resumes").open("a") as log:
+                        log.write(f"{session}\n")
                 if Path(".acp-ephemeral-options").is_file():
                     if not same_session:
                         reset_new_session_options()
                 else:
                     load_session_options()
+                if loaded and PROGRAM == "agy" and Path(".acp-enable-fork").is_file():
+                    session_update(
+                        sessionUpdate="user_message_chunk",
+                        content={"type": "text", "text": "Saved prompt"},
+                    )
+                    update("Saved answer")
                 send(id=identifier, result=setup_payload())
             else:
+                ephemeral_empty = True
                 session = uuid.uuid4().hex
                 reset_new_session_options()
                 save_session_options()
@@ -324,6 +382,7 @@ for line in sys.stdin:
             continue
         resumed = method != "session/new"
         loaded = method == "session/load"
+        ephemeral_empty = False
         if resumed:
             was_cold = session is None
             same_session = session == params["sessionId"]
@@ -340,6 +399,9 @@ for line in sys.stdin:
             session = uuid.uuid4().hex
             reset_new_session_options()
             save_session_options()
+            if Path(".acp-enable-fork").is_file():
+                with Path(".acp-known-sessions").open("a") as log:
+                    log.write(session + "\n")
         Path(f".acp-{session}").write_text(authorization_digest)
         if loaded:
             update("replayed reply must not enter the Agena transcript")
@@ -390,11 +452,24 @@ for line in sys.stdin:
         result = {"configOptions": config_options()}
     elif method in ("session/close", "session/delete"):
         assert params["sessionId"] == session
-        if method == "session/delete":
+        if (
+            method == "session/delete"
+            and not ephemeral_empty
+            and not Path(".acp-degraded-model-catalog").is_file()
+        ):
             raise AssertionError("options flow should not delete an actual conversation")
+        if method == "session/delete" and ephemeral_empty:
+            Path(f".acp-{session}").unlink(missing_ok=True)
+            Path(f".acp-options-{session}.json").unlink(missing_ok=True)
         result = {}
     elif method == "session/prompt":
         assert params["sessionId"] == session
+        ephemeral_empty = False
+        if AGY_CATALOG and Path(".acp-degraded-model-catalog").is_file():
+            Path(".acp-degraded-prompt-leaked").write_text(json.dumps(params))
+            update("⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found")
+            send(id=identifier, result={"stopReason": "end_turn"})
+            continue
         assert not Path(".acp-no-image").exists(), "unsupported image reached the prompt"
         assert params["prompt"][0]["type"] == "text"
         prompt = params["prompt"][0]["text"]
@@ -425,6 +500,41 @@ for line in sys.stdin:
             decision = receive()
             assert decision["id"] == "agena-mcp-perm", decision
             assert decision["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}, decision
+            update(f"pid={os.getpid()} url={url} auth={authorization_digest[:12]} model={model} thinking={thinking}")
+        elif prompt == "check varied agena mcp permission":
+            for req_id, tool_call in (
+                (
+                    "agena-mcp-meta",
+                    {
+                        "toolCallId": "agena-mcp-meta-1",
+                        "name": "other",
+                        "_meta": {"antigravity": {"toolName": "mcp_agena_tools_call"}},
+                        "title": "Execute MCP tool",
+                        "kind": "other",
+                    },
+                ),
+                (
+                    "agena-mcp-title",
+                    {
+                        "toolCallId": "agena-mcp-title-1",
+                        "name": "mcp",
+                        "title": "Call mcp_agena_62af60cf_tools_list (plugin=fs)",
+                        "kind": "other",
+                    },
+                ),
+            ):
+                send(id=req_id, method="session/request_permission", params={
+                    "sessionId": session,
+                    "toolCall": tool_call,
+                    "options": [
+                        {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                    ],
+                })
+                decision = receive()
+                assert decision["id"] == req_id, decision
+                assert decision["result"]["outcome"] == {"outcome": "selected", "optionId": "allow"}, decision
             update(f"pid={os.getpid()} url={url} auth={authorization_digest[:12]} model={model} thinking={thinking}")
         elif prompt == "check permission":
             update(f"{PROGRAM} started")
@@ -528,6 +638,9 @@ for line in sys.stdin:
         elif prompt == "check load":
             assert loaded, "expected the native conversation to be loaded"
             update("loaded")
+        elif prompt == "stall silently":
+            time.sleep(10)
+            continue
         elif prompt == "check options":
             if thinking is None:
                 update(f"model {model}")

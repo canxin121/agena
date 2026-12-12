@@ -227,18 +227,14 @@ impl AcpClient {
             if context
                 .cleared_option_kinds
                 .contains(&ExternalAgentOptionKind::Model)
+                || prev_model.is_none()
             {
                 self.apply_native_default_options(session, response, context, cancel)
                     .await?;
                 applied_cli_default = true;
             } else if let Some(model) = prev_model {
-                self.try_restore_option(
-                    session,
-                    &ExternalAgentOptionKind::Model,
-                    model,
-                    cancel,
-                )
-                .await?;
+                self.try_restore_option(session, &ExternalAgentOptionKind::Model, model, cancel)
+                    .await?;
             }
         }
         let model_switching_away = context.overrides_option(&ExternalAgentOptionKind::Model)
@@ -251,13 +247,15 @@ impl AcpClient {
             && !model_switching_away
             && !context.overrides_option(&ExternalAgentOptionKind::ThoughtLevel)
         {
+            let prev_thought = prev_value(&ExternalAgentOptionKind::ThoughtLevel);
             if context
                 .cleared_option_kinds
                 .contains(&ExternalAgentOptionKind::ThoughtLevel)
+                || prev_thought.is_none()
             {
                 self.apply_antigravity_cli_default_thought_level(session, response, cancel)
                     .await?;
-            } else if let Some(thought) = prev_value(&ExternalAgentOptionKind::ThoughtLevel) {
+            } else if let Some(thought) = prev_thought {
                 self.try_restore_option(
                     session,
                     &ExternalAgentOptionKind::ThoughtLevel,
@@ -296,41 +294,49 @@ impl AcpClient {
         }
         match kind {
             ExternalAgentOptionKind::Model => {
-                let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await
-                else {
-                    return Ok(false);
-                };
-                let Some(target) =
-                    resolve_antigravity_cli_model(&configured, &Value::Null, &session.options)
-                else {
-                    return Ok(false);
-                };
-                if !session.offers(&ExternalAgentOptionKind::Model, &target.model) {
-                    return Ok(false);
-                }
-                self.set_option(
-                    session,
-                    &ExternalAgentOptionKind::Model,
-                    &target.model,
-                    cancel,
-                )
-                .await?;
-                if let Some(candidate_thought) = target.thought_level.as_deref()
-                    && let Some(thought_value) = session
-                        .options
-                        .iter()
-                        .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
-                        .and_then(|option| resolve_thought_level_choice(option, candidate_thought))
+                if let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await
+                    && let Some(target) =
+                        resolve_antigravity_cli_model(&configured, &Value::Null, &session.options)
+                    && session.offers(&ExternalAgentOptionKind::Model, &target.model)
                 {
-                    self.try_restore_option(
+                    self.set_option(
                         session,
-                        &ExternalAgentOptionKind::ThoughtLevel,
-                        &thought_value,
+                        &ExternalAgentOptionKind::Model,
+                        &target.model,
                         cancel,
                     )
                     .await?;
+                    if let Some(candidate_thought) = target.thought_level.as_deref()
+                        && let Some(thought_value) = session
+                            .options
+                            .iter()
+                            .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
+                            .and_then(|option| {
+                                resolve_thought_level_choice(option, candidate_thought)
+                            })
+                    {
+                        self.try_restore_option(
+                            session,
+                            &ExternalAgentOptionKind::ThoughtLevel,
+                            &thought_value,
+                            cancel,
+                        )
+                        .await?;
+                    }
+                    return Ok(true);
                 }
-                Ok(true)
+                let fallback_model = session
+                    .options
+                    .iter()
+                    .find(|option| option.kind == ExternalAgentOptionKind::Model)
+                    .and_then(|option| option.choices.first())
+                    .map(|choice| choice.value.clone());
+                if let Some(model) = fallback_model {
+                    self.set_option(session, &ExternalAgentOptionKind::Model, &model, cancel)
+                        .await?;
+                    return Ok(true);
+                }
+                Ok(false)
             }
             ExternalAgentOptionKind::ThoughtLevel => {
                 if let Some(configured) = policy::antigravity_cli_default_model(&self.spec).await
@@ -362,17 +368,34 @@ impl AcpClient {
                         return Ok(true);
                     }
                 }
-                if session.offers(&ExternalAgentOptionKind::ThoughtLevel, "high") {
+                for preferred in ["high", "medium"] {
+                    if session.offers(&ExternalAgentOptionKind::ThoughtLevel, preferred) {
+                        self.set_option(
+                            session,
+                            &ExternalAgentOptionKind::ThoughtLevel,
+                            preferred,
+                            cancel,
+                        )
+                        .await?;
+                        return Ok(true);
+                    }
+                }
+                if let Some(first) = session
+                    .options
+                    .iter()
+                    .find(|option| option.kind == ExternalAgentOptionKind::ThoughtLevel)
+                    .and_then(|option| option.choices.first())
+                    .map(|choice| choice.value.clone())
+                {
                     self.set_option(
                         session,
                         &ExternalAgentOptionKind::ThoughtLevel,
-                        "high",
+                        &first,
                         cancel,
                     )
                     .await?;
-                    return Ok(true);
                 }
-                Ok(false)
+                Ok(true)
             }
             ExternalAgentOptionKind::Mode => {
                 if session.offers(&ExternalAgentOptionKind::Mode, "default") {
@@ -380,9 +403,19 @@ impl AcpClient {
                         .await?;
                     return Ok(true);
                 }
-                Ok(false)
+                if let Some(first) = session
+                    .options
+                    .iter()
+                    .find(|option| option.kind == ExternalAgentOptionKind::Mode)
+                    .and_then(|option| option.choices.first())
+                    .map(|choice| choice.value.clone())
+                {
+                    self.set_option(session, &ExternalAgentOptionKind::Mode, &first, cancel)
+                        .await?;
+                }
+                Ok(true)
             }
-            ExternalAgentOptionKind::Config(_) => Ok(false),
+            ExternalAgentOptionKind::Config(_) => Ok(true),
         }
     }
 

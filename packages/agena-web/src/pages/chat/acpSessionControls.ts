@@ -1,5 +1,5 @@
 import type { NativeSessionStatus } from '@/features/sessions/api/nativeAgentSessions'
-import type { ExternalAgentSuggestion } from '@/types/chat'
+import type { ExternalAgent, ExternalAgentOptions, ExternalAgentSuggestion } from '@/types/chat'
 
 export const MAX_ACP_ADDITIONAL_DIRECTORIES = 16
 
@@ -107,4 +107,58 @@ export function groupAcpOptionChoices<T extends { group?: string }>(
     bucket.choices.push(choice)
   }
   return [...buckets.values()]
+}
+
+export function hasAcpModelOption(options: readonly ExternalAgentOptions['options'][number][] | undefined): boolean {
+  return Boolean(options?.some((option) => option.kind === 'model' && option.choices.length > 0))
+}
+
+/**
+ * Merges incoming live ACP options without allowing a degraded update that
+ * dropped the model catalog to wipe previously known `model` / `thought_level`
+ * controls from the composer.
+ */
+export function mergeLiveAcpOptions(
+  current: ExternalAgentOptions | undefined,
+  incoming: ExternalAgentOptions | undefined,
+): ExternalAgentOptions | undefined {
+  if (!incoming) return current
+  if (!current || !hasAcpModelOption(current.options) || hasAcpModelOption(incoming.options)) {
+    return incoming
+  }
+  if (!incoming.options.length) {
+    return {
+      ...incoming,
+      options: current.options,
+    }
+  }
+  const preserved = current.options.filter(
+    (option) =>
+      (option.kind === 'model' || option.kind === 'thought_level') &&
+      !incoming.options.some((next) => next.kind === option.kind),
+  )
+  return {
+    ...incoming,
+    options: [...preserved, ...incoming.options],
+  }
+}
+
+export function shouldRefreshAcpOptionsForMenu(
+  options: ExternalAgentOptions | undefined,
+  kind: string,
+): { load: boolean; refresh: boolean } {
+  if (!options?.options.length) {
+    return { load: true, refresh: false }
+  }
+  if (kind === 'model' && !hasAcpModelOption(options.options)) {
+    return { load: true, refresh: true }
+  }
+  return { load: false, refresh: false }
+}
+
+export function shouldAutoRefreshMissingModel(
+  agent: ExternalAgent | undefined,
+  options: ExternalAgentOptions | undefined,
+): boolean {
+  return agent === 'antigravity' && Boolean(options?.options.length) && !hasAcpModelOption(options?.options)
 }

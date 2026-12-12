@@ -13,9 +13,13 @@ import {
   externalAgentSuggestionLabel,
   groupAcpOptionChoices,
   MAX_ACP_ADDITIONAL_DIRECTORIES,
+  mergeLiveAcpOptions,
   normalizeAdditionalDirectories,
   orderExtraAcpOptions,
+  shouldAutoRefreshMissingModel,
+  shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
+import type { ExternalAgentOptions } from '@/types/chat'
 
 function makeStatus(overrides: Partial<NativeSessionStatus> = {}): NativeSessionStatus {
   return {
@@ -193,5 +197,96 @@ describe('acpSessionControls', () => {
         choices: [{ value: 'c1', name: 'Claude', group: 'Anthropic' }],
       },
     ])
+  })
+
+  it('preserves model and thought_level when incoming ACP options drop the model catalog', () => {
+    const full: ExternalAgentOptions = {
+      selection: {},
+      options: [
+        {
+          id: 'model',
+          kind: 'model',
+          name: 'Model',
+          type: 'select',
+          current_value: 'gemini-4-neon',
+          choices: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'orchestrator', name: 'Orchestrator' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          kind: 'thought_level',
+          name: 'Thinking Level',
+          type: 'select',
+          current_value: 'xhigh',
+          choices: [
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'Extra' },
+          ],
+        },
+        {
+          id: 'mode',
+          kind: 'mode',
+          name: 'Mode',
+          type: 'select',
+          current_value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+    }
+    const degradedModeOnly: ExternalAgentOptions = {
+      selection: {},
+      options: [
+        {
+          id: 'mode',
+          kind: 'mode',
+          name: 'Mode',
+          type: 'select',
+          current_value: 'plan',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+    }
+
+    const merged = mergeLiveAcpOptions(full, degradedModeOnly)
+    expect(merged?.options.map((o) => [o.kind, o.current_value])).toEqual([
+      ['model', 'gemini-4-neon'],
+      ['thought_level', 'xhigh'],
+      ['mode', 'plan'],
+    ])
+
+    expect(mergeLiveAcpOptions(full, { selection: {}, options: [] })?.options).toEqual(full.options)
+    expect(mergeLiveAcpOptions(full, undefined)).toEqual(full)
+
+    const switchedNoThinking: ExternalAgentOptions = {
+      selection: { model: 'orchestrator' },
+      options: [
+        {
+          id: 'model',
+          kind: 'model',
+          name: 'Model',
+          type: 'select',
+          current_value: 'orchestrator',
+          choices: [{ value: 'orchestrator', name: 'Orchestrator' }],
+        },
+      ],
+    }
+    expect(mergeLiveAcpOptions(full, switchedNoThinking)).toEqual(switchedNoThinking)
+
+    expect(shouldRefreshAcpOptionsForMenu(undefined, 'model')).toEqual({ load: true, refresh: false })
+    expect(shouldRefreshAcpOptionsForMenu(degradedModeOnly, 'model')).toEqual({ load: true, refresh: true })
+    expect(shouldRefreshAcpOptionsForMenu(degradedModeOnly, 'mode')).toEqual({ load: false, refresh: false })
+    expect(shouldRefreshAcpOptionsForMenu(full, 'model')).toEqual({ load: false, refresh: false })
+
+    expect(shouldAutoRefreshMissingModel('antigravity', degradedModeOnly)).toBe(true)
+    expect(shouldAutoRefreshMissingModel('antigravity', full)).toBe(false)
+    expect(shouldAutoRefreshMissingModel('claude-code', degradedModeOnly)).toBe(false)
   })
 })

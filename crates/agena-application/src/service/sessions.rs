@@ -269,7 +269,7 @@ impl ApplicationService {
             ApplicationError::internal("Session execution commands are unavailable.")
         })?;
         commands
-            .external_agent_options(session_id, request.change, request.preview)
+            .external_agent_options(session_id, request.change, request.preview, request.refresh)
             .await
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }

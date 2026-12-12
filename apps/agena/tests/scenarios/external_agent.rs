@@ -4,11 +4,16 @@ use agena_api::{
     Scope,
     commands::CreateSessionParams,
     live::ToolDetailSection,
-    resource::{SessionUsageLimitBasis, UserInputReplyKind},
+    resource::{
+        PermissionMode, PermissionReplyKind, PermissionScope, SessionUsageLimitBasis,
+        UserInputReplyKind,
+    },
 };
 use agena_client::SubscriptionEvent;
 use agena_domain::{
-    ActivityId, ComposerDocument, ExternalAgent, ExternalAgentOptionChange, ExternalAgentOptionKind,
+    ActivityId, ComposerDocument, ExternalAgent, ExternalAgentOptionChange,
+    ExternalAgentOptionKind, ExternalAgentSessionAction, ExternalAgentSessionResult,
+    ExternalAgentWorkspaceAction, ExternalAgentWorkspaceResult,
 };
 use agena_testkit::{Reply, RequestMatch, TestAgenaBuilder, TestResult, UserSession};
 use anyhow::{Context, Result, ensure};
@@ -1422,6 +1427,182 @@ async fn antigravity_ephemeral_resume_preserves_extra_high_across_turns_and_clea
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_preserves_options_and_blocks_prompt_when_model_catalog_unavailable()
+-> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .env("AGENA_ACP_PROMPT_IDLE_TIMEOUT_SECS", "2")
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .seed_file("workspace/.acp-ephemeral-options", Vec::new())
+        .seed_file(
+            "home/.gemini/antigravity-cli/settings.json",
+            br#"{"model":"Gemini 4 Neon (XHigh)"}"#.to_vec(),
+        )
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let create = |title: &str| {
+                ordinary
+                    .client()
+                    .create_session_configured(CreateSessionParams {
+                        external_agent: Some(ExternalAgent::Antigravity),
+                        workspace_id,
+                        title: title.into(),
+                        parent_id: None,
+                        auto_title: false,
+                        profile: None,
+                        prompts: None,
+                    })
+            };
+            let model_kind = ExternalAgentOptionKind::Model;
+            let thought_kind = ExternalAgentOptionKind::ThoughtLevel;
+            let current = |options: &agena_domain::ExternalAgentOptions,
+                           kind: &ExternalAgentOptionKind| {
+                options
+                    .options
+                    .iter()
+                    .find(|option| &option.kind == kind)
+                    .map(|option| option.current_value.clone())
+            };
+
+            // 1. Establish a healthy Antigravity session on Gemini 4 Neon (XHigh).
+            let created = create("Outage recovery").await?;
+            let user = case.user().attach_session(created.id).await?;
+            let initial = user
+                .client()
+                .external_agent_options(created.id, None)
+                .await?;
+            ensure!(current(&initial, &model_kind).as_deref() == Some("gemini-4-neon"));
+            ensure!(current(&initial, &thought_kind).as_deref() == Some("xhigh"));
+
+            // 2. First turn hits prompt_inactive before external_agent_resume is saved:
+            //    session options must survive the failed uncommitted turn.
+            let first_timeout = user.send("stall silently").await?.wait_settled().await?;
+            first_timeout.assert_failed()?;
+            ensure!(user.parts().await?.iter().any(|part| part.kind == "error"
+                && part.message_id == Some(first_timeout.status.message_id)
+                && part.content["problem"]["code"] == "external_agent.prompt_inactive"));
+            let after_first_timeout = user
+                .snapshot()
+                .await?
+                .execution
+                .external_agent_options
+                .context("options preserved after first-turn prompt_inactive")?;
+            ensure!(
+                current(&after_first_timeout, &model_kind).as_deref() == Some("gemini-4-neon")
+                    && current(&after_first_timeout, &thought_kind).as_deref() == Some("xhigh"),
+                "unexpected options after first-turn timeout: {:?}",
+                after_first_timeout.options
+            );
+
+            // 3. Complete a healthy turn, then trigger prompt_inactive so the warm worker closes.
+            let healthy = user.send("check options").await?.wait_settled().await?;
+            healthy.assert_succeeded()?;
+            healthy.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            let stalled = user.send("stall silently").await?.wait_settled().await?;
+            stalled.assert_failed()?;
+
+            // 4. Simulate `agy` booting while `FetchAvailableModels` fails:
+            //    `session/resume` returns only `mode` with no `model`/`thought_level`.
+            let degraded_flag = case.workspace().join(".acp-degraded-model-catalog");
+            tokio::fs::write(&degraded_flag, b"").await?;
+
+            let continued = user.send("continue").await?.wait_settled().await?;
+            continued.assert_failed()?;
+            ensure!(
+                !case
+                    .workspace()
+                    .join(".acp-degraded-prompt-leaked")
+                    .exists(),
+                "Agena must not send session/prompt into an agy peer with no loaded model catalog"
+            );
+            let parts = user.parts().await?;
+            ensure!(
+                parts.iter().any(|part| part.kind == "error"
+                    && part.message_id == Some(continued.status.message_id)
+                    && part.content["problem"]["code"] == "provider.connection_failed"),
+                "expected retryable provider.connection_failed error, got: {parts:?}"
+            );
+            let preserved = user
+                .snapshot()
+                .await?
+                .execution
+                .external_agent_options
+                .context("options preserved during model catalog outage")?;
+            ensure!(
+                current(&preserved, &model_kind).as_deref() == Some("gemini-4-neon")
+                    && current(&preserved, &thought_kind).as_deref() == Some("xhigh"),
+                "composer options were wiped or downgraded: {:?}",
+                preserved.options
+            );
+
+            // Explicit refresh during outage fails cleanly without wiping saved options.
+            ensure!(
+                user.client()
+                    .refresh_external_agent_options(created.id)
+                    .await
+                    .is_err()
+            );
+            let still_preserved = user
+                .snapshot()
+                .await?
+                .execution
+                .external_agent_options
+                .context("options still preserved after failed refresh")?;
+            ensure!(
+                current(&still_preserved, &model_kind).as_deref() == Some("gemini-4-neon")
+                    && current(&still_preserved, &thought_kind).as_deref() == Some("xhigh")
+            );
+
+            // Brand-new Antigravity session during outage also refuses degraded setup.
+            let brand_new = create("New during outage").await?;
+            let brand_new_user = case.user().attach_session(brand_new.id).await?;
+            let new_failed = brand_new_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            new_failed.assert_failed()?;
+            ensure!(
+                !case
+                    .workspace()
+                    .join(".acp-degraded-prompt-leaked")
+                    .exists()
+            );
+
+            // 5. Once upstream recovers, refresh and follow-up turns resume cleanly on XHigh.
+            tokio::fs::remove_file(&degraded_flag).await?;
+            let refreshed = user
+                .client()
+                .refresh_external_agent_options(created.id)
+                .await?;
+            ensure!(current(&refreshed, &model_kind).as_deref() == Some("gemini-4-neon"));
+            ensure!(current(&refreshed, &thought_kind).as_deref() == Some("xhigh"));
+
+            let recovered = user.send("check options").await?.wait_settled().await?;
+            recovered.assert_succeeded()?;
+            recovered.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            let new_recovered = brand_new_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            new_recovered.assert_succeeded()?;
+            new_recovered.assert_assistant_text("model gemini-4-neon, thinking xhigh")?;
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn antigravity_fences_cancelled_tools_and_keeps_native_history() -> TestResult {
     let (_bin, builder) = peers()?;
     builder
@@ -2024,6 +2205,401 @@ async fn custom_generic_acp_agent_catalog_and_execution() -> TestResult {
                 }
                 other => anyhow::bail!("unexpected index_list after delete: {other:?}"),
             }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_cold_option_changes_and_refresh_avoid_empty_mcp_resumes_and_auto_approve_varied_mcp_prompts()
+-> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .env("AGENA_ACP_PROMPT_IDLE_TIMEOUT_SECS", "2")
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    workspace_id,
+                    title: "Antigravity cold options & MCP auto-approve".into(),
+                    parent_id: None,
+                    auto_title: false,
+                    profile: None,
+                    prompts: None,
+                })
+                .await?;
+            let user = case.user().attach_session(created.id).await?;
+            let model = ExternalAgentOptionKind::Model;
+            let thought = ExternalAgentOptionKind::ThoughtLevel;
+            let parse_field = |text: &str, key: &str| -> Option<String> {
+                text.split_whitespace()
+                    .find_map(|token| token.strip_prefix(key).map(str::to_owned))
+            };
+
+            // 1. Turn 1 establishes the warm peer and proves varied Agena MCP permission
+            //    payload shapes (generic `name` + `_meta.antigravity.toolName`, and
+            //    generic `name` + `Call mcp_agena_<hash>_...` title) auto-approve without
+            //    surfacing a manual prompt.
+            let turn1 = user
+                .send("check varied agena mcp permission")
+                .await?
+                .wait_settled()
+                .await?;
+            turn1.assert_succeeded()?;
+            let reply1 = turn1.assistant_text;
+            ensure!(reply1.contains("model=gemini-4-neon"), "{reply1}");
+
+            // 2. Refreshing options and clearing `Model` without CLI settings.json must keep
+            //    the warm peer intact and never issue `session/resume(mcpServers: [])`.
+            let refreshed = user
+                .client()
+                .refresh_external_agent_options(created.id)
+                .await?;
+            ensure!(
+                refreshed
+                    .options
+                    .iter()
+                    .any(|option| option.kind == model && option.current_value == "gemini-4-neon"),
+                "{refreshed:?}"
+            );
+            let switched = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model.clone(),
+                        value: Some("claude-opus-5-5".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                switched.selection.get(&model).map(String::as_str) == Some("claude-opus-5-5"),
+                "{switched:?}"
+            );
+            let cleared = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model.clone(),
+                        value: None,
+                    }),
+                )
+                .await?;
+            ensure!(!cleared.selection.contains_key(&model), "{cleared:?}");
+            ensure!(
+                !case.workspace().join(".acp-empty-mcp-resumes").exists(),
+                "warm refresh/clear must not resume Antigravity with mcpServers: []"
+            );
+
+            // 3. Turn 2 must reuse the exact same warm PID, persistent MCP URL, and auth token.
+            let turn2 = user
+                .send("check varied agena mcp permission")
+                .await?
+                .wait_settled()
+                .await?;
+            turn2.assert_succeeded()?;
+            let reply2 = turn2.assistant_text;
+            ensure!(
+                parse_field(&reply1, "pid=") == parse_field(&reply2, "pid="),
+                "warm peer PID changed after refresh/clear: turn1={reply1} turn2={reply2}"
+            );
+            ensure!(
+                parse_field(&reply1, "url=") == parse_field(&reply2, "url="),
+                "persistent MCP URL changed after refresh/clear: turn1={reply1} turn2={reply2}"
+            );
+            ensure!(
+                parse_field(&reply1, "auth=") == parse_field(&reply2, "auth="),
+                "persistent MCP auth changed after refresh/clear: turn1={reply1} turn2={reply2}"
+            );
+
+            // 4. Drop the warm peer via inactivity timeout, then exercise cold model switch,
+            //    cold thought_level switch, and cold refresh: none may send `mcpServers: []`
+            //    resume to the established conversation.
+            let stalled = user.send("stall silently").await?.wait_settled().await?;
+            stalled.assert_failed()?;
+
+            let cold_model = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: model.clone(),
+                        value: Some("claude-opus-5-5".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                cold_model.selection.get(&model).map(String::as_str) == Some("claude-opus-5-5"),
+                "{cold_model:?}"
+            );
+            let cold_thought = user
+                .client()
+                .external_agent_options(
+                    created.id,
+                    Some(ExternalAgentOptionChange {
+                        kind: thought.clone(),
+                        value: Some("low".into()),
+                    }),
+                )
+                .await?;
+            ensure!(
+                cold_thought.selection.get(&thought).map(String::as_str) == Some("low"),
+                "{cold_thought:?}"
+            );
+            let cold_refresh = user
+                .client()
+                .refresh_external_agent_options(created.id)
+                .await?;
+            ensure!(
+                cold_refresh
+                    .options
+                    .iter()
+                    .find(|option| option.kind == model)
+                    .map(|option| option.current_value.as_str())
+                    == Some("claude-opus-5-5")
+                    && cold_refresh
+                        .options
+                        .iter()
+                        .find(|option| option.kind == thought)
+                        .map(|option| option.current_value.as_str())
+                        == Some("low"),
+                "cold refresh lost selected options: {:?}",
+                cold_refresh.options
+            );
+            ensure!(
+                !case.workspace().join(".acp-empty-mcp-resumes").exists(),
+                "cold Antigravity option changes/refresh must not call session/resume with mcpServers: []"
+            );
+
+            // 5. Turn 3 resumes with MCP intact under the newly selected model/thought_level.
+            let turn3 = user
+                .send("check varied agena mcp permission")
+                .await?
+                .wait_settled()
+                .await?;
+            turn3.assert_succeeded()?;
+            ensure!(
+                turn3.assistant_text.contains("model=claude-opus-5-5")
+                    && turn3.assistant_text.contains("thinking=low"),
+                "unexpected turn 3 options: {}",
+                turn3.assistant_text
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_acp_session_permissions_and_remembered_rules_survive_fork_reopen_and_restart()
+-> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .seed_file("workspace/.acp-antigravity-catalog", Vec::new())
+        .seed_file("workspace/.acp-enable-fork", Vec::new())
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    workspace_id,
+                    title: "ACP permission durability".into(),
+                    parent_id: None,
+                    auto_title: false,
+                    profile: None,
+                    prompts: None,
+                })
+                .await?;
+            let user = case.user().attach_session(created.id).await?;
+
+            // Configure an explicit ACP session permission overlay where `agena.fs.read` asks.
+            user.client()
+                .set_session_permission(
+                    created.id,
+                    serde_json::from_value(json!({
+                        "tools": {
+                            "default": "allow",
+                            "names": { "agena.fs.read": "ask" }
+                        },
+                        "path": { "workspace": "readonly" }
+                    }))?,
+                )
+                .await?;
+
+            // Turn 1: `agena.fs.read` prompts once; reply AllowAlways with Session scope.
+            let pending = user.send("read fixture").await?;
+            let approval = pending.wait_permission().await?;
+            approval
+                .reply_permission(
+                    PermissionReplyKind::AllowAlways,
+                    None,
+                    Some(PermissionScope::Session),
+                )
+                .await?;
+            let turn1 = pending.wait_settled().await?;
+            turn1.assert_succeeded()?;
+            turn1.assert_assistant_text("MCP returned the file contents")?;
+
+            // Turn 2: remembered session rule allows `agena.fs.read` with zero prompts.
+            let turn2 = user.send("read fixture").await?.wait_settled().await?;
+            turn2.assert_succeeded()?;
+            turn2.assert_assistant_text("MCP returned the file contents")?;
+
+            let ExternalAgentSessionResult::Status {
+                session: Some(original_link),
+                ..
+            } = user
+                .client()
+                .external_agent_session(created.id, ExternalAgentSessionAction::Status)
+                .await?
+            else {
+                anyhow::bail!("expected linked Antigravity session");
+            };
+            let original_native_id = original_link.native_id;
+
+            let http = case.http().await;
+            let rules_before_fork: Value = http
+                .get("/api/v1/acp/permission-rules")
+                .await?
+                .require_success()?
+                .json()?;
+            let has_session_rule = |rules: &Value, sid: i64| {
+                rules["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["scope"] == "session"
+                            && item["session_id"] == sid
+                            && item["mode"] == "allow"
+                            && item["revoked_at_ms"].is_null()
+                    })
+                })
+            };
+            ensure!(
+                has_session_rule(&rules_before_fork, created.id),
+                "expected active session rule before fork: {rules_before_fork}"
+            );
+
+            // Fork the ACP session: both `selected_permission` and the remembered session rule
+            // must carry over to the forked session without prompting again.
+            let ExternalAgentSessionResult::Forked {
+                session_id: forked_id,
+            } = user
+                .client()
+                .external_agent_session(
+                    created.id,
+                    ExternalAgentSessionAction::Fork {
+                        title: Some("Forked permissions".into()),
+                        before_message_id: None,
+                    },
+                )
+                .await?
+            else {
+                anyhow::bail!("expected forked Antigravity session");
+            };
+            let forked = case.user().attach_session(forked_id).await?;
+            let forked_snapshot = forked.snapshot().await?;
+            ensure!(
+                forked_snapshot
+                    .execution
+                    .selected_permission
+                    .tools
+                    .as_ref()
+                    .and_then(|tools| tools.names.get("agena.fs.read"))
+                    == Some(&PermissionMode::Ask),
+                "fork lost selected_permission overlay: {:?}",
+                forked_snapshot.execution.selected_permission
+            );
+            let rules_after_fork: Value = http
+                .get("/api/v1/acp/permission-rules")
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                has_session_rule(&rules_after_fork, forked_id),
+                "fork lost remembered session permission rule: {rules_after_fork}"
+            );
+            let forked_turn = forked.send("read fixture").await?.wait_settled().await?;
+            forked_turn.assert_succeeded()?;
+            forked_turn.assert_assistant_text("MCP returned the file contents")?;
+
+            let ExternalAgentSessionResult::Status {
+                session: Some(forked_link),
+                ..
+            } = forked
+                .client()
+                .external_agent_session(forked_id, ExternalAgentSessionAction::Status)
+                .await?
+            else {
+                anyhow::bail!("expected linked forked Antigravity session");
+            };
+            let forked_native_id = forked_link.native_id;
+
+            // Restart the server and reopen both original and forked conversations from history:
+            // persisted permissions and remembered session rules must rehydrate cleanly.
+            case.restart().await?;
+            let http = case.http().await;
+            let ordinary_after = case.user().attach_session(ordinary.id()).await?;
+            for (label, native_id) in [
+                ("original", original_native_id),
+                ("forked", forked_native_id),
+            ] {
+                let ExternalAgentWorkspaceResult::Opened {
+                    session_id: reopened_id,
+                } = ordinary_after
+                    .client()
+                    .external_agent_workspace(
+                        workspace_id,
+                        ExternalAgentWorkspaceAction::Open {
+                            agent: ExternalAgent::Antigravity,
+                            native_id,
+                        },
+                    )
+                    .await?
+                else {
+                    anyhow::bail!("expected reopened {label} Antigravity view");
+                };
+                let reopened = case.user().attach_session(reopened_id).await?;
+                let reopened_snapshot = reopened.snapshot().await?;
+                ensure!(
+                    reopened_snapshot
+                        .execution
+                        .selected_permission
+                        .tools
+                        .as_ref()
+                        .and_then(|tools| tools.names.get("agena.fs.read"))
+                        == Some(&PermissionMode::Ask),
+                    "reopened {label} lost selected_permission after restart: {:?}",
+                    reopened_snapshot.execution.selected_permission
+                );
+                let reopened_rules: Value = http
+                    .get("/api/v1/acp/permission-rules")
+                    .await?
+                    .require_success()?
+                    .json()?;
+                ensure!(
+                    has_session_rule(&reopened_rules, reopened_id),
+                    "reopened {label} lost remembered session rule after restart: {reopened_rules}"
+                );
+                let post_restart_turn = reopened.send("read fixture").await?.wait_settled().await?;
+                post_restart_turn.assert_succeeded()?;
+                post_restart_turn.assert_assistant_text("MCP returned the file contents")?;
+            }
+
             Ok(())
         })
         .await

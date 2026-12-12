@@ -104,6 +104,7 @@ pub trait SessionExecutionCommandService: Send + Sync {
         session_id: i64,
         change: Option<agena_domain::ExternalAgentOptionChange>,
         preview: bool,
+        refresh: bool,
     ) -> Result<agena_domain::ExternalAgentOptions, SessionExecutionCommandError>;
 
     async fn external_agent_workspace(

@@ -125,6 +125,9 @@ pub struct ExternalAgentOptionsParams {
     /// Read startup options without opening a native session, even on older peers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
+    /// Bypass cached session options and re-query the installed agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -16,6 +16,7 @@ use agena_prompt_layers::PromptLayer;
 use agena_storage::{
     PermissionRuleBatchScope, PermissionRuleListQuery, PermissionRuleRecord,
     PermissionRuleRepository, PermissionRuleRepositoryError, PersistedPermissionRule,
+    instance_state::InstanceStateError,
     kernel::{MetadataChange, RequestId, SessionConfigurationChange, SessionId},
 };
 use sha2::Digest;
@@ -25,6 +26,63 @@ use crate::AppError;
 
 const ACP_SESSION_PERMISSION_KEY_PREFIX: &str = "acp-session-permission/";
 const ACP_SESSION_PERMISSION_SCHEMA_VERSION: u32 = 1;
+const ACP_PERMISSION_RETRY_DELAYS_MS: &[u64] = &[10, 25, 50, 100];
+
+fn is_transient_sqlite_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("database is locked")
+        || lower.contains("database is busy")
+        || lower.contains("sqlite_busy")
+        || lower.contains("sqlite_locked")
+}
+
+async fn retry_instance_state<T, F, Fut>(mut op: F) -> Result<T, InstanceStateError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, InstanceStateError>>,
+{
+    let mut attempt = 0;
+    loop {
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(InstanceStateError::Backend(message))
+                if attempt < ACP_PERMISSION_RETRY_DELAYS_MS.len()
+                    && is_transient_sqlite_error(&message) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    ACP_PERMISSION_RETRY_DELAYS_MS[attempt],
+                ))
+                .await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn retry_permission_rules<T, F, Fut>(mut op: F) -> Result<T, PermissionRuleRepositoryError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, PermissionRuleRepositoryError>>,
+{
+    let mut attempt = 0;
+    loop {
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(PermissionRuleRepositoryError::Backend(message))
+                if attempt < ACP_PERMISSION_RETRY_DELAYS_MS.len()
+                    && is_transient_sqlite_error(&message) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    ACP_PERMISSION_RETRY_DELAYS_MS[attempt],
+                ))
+                .await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 struct PersistedAcpSessionPermissions {
@@ -89,17 +147,49 @@ impl SessionManager {
     /// Persist the current ACP view's session-level permission overlay,
     /// `permission_profile`, and active session-scoped remembered rules into
     /// the durable main database, keyed by `(workspace_id, agent, native_id)`.
+    ///
+    /// Use this for explicit user mutations (permission edits, rule revokes,
+    /// prompt/profile/directory edits), where an empty view removes the record.
     pub(super) async fn sync_persisted_acp_session_permissions(&self, session: SessionId) {
+        self.sync_persisted_acp_session_permissions_inner(session, true)
+            .await;
+    }
+
+    /// Persist non-empty session-level permissions without deleting any already
+    /// persisted record when the current in-memory view happens to be empty
+    /// (for example during link-bind or pre-reopen safety syncs).
+    pub(super) async fn sync_persisted_acp_session_permissions_preserving_existing(
+        &self,
+        session: SessionId,
+    ) {
+        self.sync_persisted_acp_session_permissions_inner(session, false)
+            .await;
+    }
+
+    async fn sync_persisted_acp_session_permissions_inner(
+        &self,
+        session: SessionId,
+        delete_when_empty: bool,
+    ) {
         let Some(source) = self.acp_workspace_source.as_ref() else {
             return;
         };
-        let Ok(metadata) = self.kernel().reader.metadata(session).await else {
+        let Ok(metadata) = super::read_with_busy_retry(session, "acp_permissions_metadata", || {
+            self.kernel().reader.metadata(session)
+        })
+        .await
+        else {
             return;
         };
         let Some(workspace_id) = metadata.workspace_id else {
             return;
         };
-        let Ok(configuration) = self.kernel().reader.configuration(session).await else {
+        let Ok(configuration) =
+            super::read_with_busy_retry(session, "acp_permissions_configuration", || {
+                self.kernel().reader.configuration(session)
+            })
+            .await
+        else {
             return;
         };
         let Some(agent) = configuration.external_agent.clone() else {
@@ -114,11 +204,12 @@ impl SessionManager {
         }
 
         let session_raw = session.get();
-        let mut session_rules = match self
-            .kernel_runtime
-            .permissions
-            .resolve_snapshot(Some(session_raw), None)
-            .await
+        let mut session_rules = match retry_permission_rules(|| {
+            self.kernel_runtime
+                .permissions
+                .resolve_snapshot(Some(session_raw), None)
+        })
+        .await
         {
             Ok(rules) => rules
                 .into_iter()
@@ -163,7 +254,12 @@ impl SessionManager {
         };
         let key = acp_session_permission_state_key(workspace_id, &agent, native_id);
         if record.is_empty() {
-            if let Err(error) = source.instance_state.delete_payload(&key).await {
+            if !delete_when_empty {
+                return;
+            }
+            if let Err(error) =
+                retry_instance_state(|| source.instance_state.delete_payload(&key)).await
+            {
                 tracing::warn!(
                     session_id = session_raw,
                     workspace_id,
@@ -185,7 +281,9 @@ impl SessionManager {
                 return;
             }
         };
-        if let Err(error) = source.instance_state.set_payload(&key, payload).await {
+        if let Err(error) =
+            retry_instance_state(|| source.instance_state.set_payload(&key, payload.clone())).await
+        {
             tracing::warn!(
                 session_id = session_raw,
                 workspace_id,
@@ -219,7 +317,7 @@ impl SessionManager {
             return Ok(());
         }
         let key = acp_session_permission_state_key(workspace_id, agent, native_id);
-        let payload = match source.instance_state.get_payload(&key).await {
+        let payload = match retry_instance_state(|| source.instance_state.get_payload(&key)).await {
             Ok(payload) => payload,
             Err(error) => {
                 tracing::warn!(
@@ -229,7 +327,7 @@ impl SessionManager {
                     %error,
                     "failed to load persisted ACP session permissions"
                 );
-                return Ok(());
+                return Err(AppError::PersistenceBusy);
             }
         };
         let Some(payload) = payload.filter(|raw| !raw.trim().is_empty() && raw.trim() != "null")
@@ -311,7 +409,9 @@ impl SessionManager {
                 revoked_reason: None,
                 revoked_by: None,
             };
-            if let Err(error) = self.kernel_runtime.permissions.upsert(&persisted).await {
+            if let Err(error) =
+                retry_permission_rules(|| self.kernel_runtime.permissions.upsert(&persisted)).await
+            {
                 tracing::warn!(
                     session_id = session.get(),
                     workspace_id,

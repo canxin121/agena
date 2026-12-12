@@ -273,11 +273,18 @@ type OpeningStates = HashMap<String, OpeningState>;
 struct OpeningState {
     state: ExternalAgentState,
     activity: ActivitySnapshot,
+    observed_model_option: bool,
 }
 
 impl OpeningState {
     fn observe(&mut self, root: &str, source: &str, update: &Value) -> bool {
         let current_activity = root == source && self.activity.observe(update);
+        if root == source
+            && update["sessionUpdate"] == "config_option_update"
+            && super::options::has_model_option(&config_options(update))
+        {
+            self.observed_model_option = true;
+        }
         let changed = super::state::apply_native_update(&mut self.state, root, source, update);
         current_activity || changed
     }
@@ -1154,7 +1161,14 @@ impl AcpClient {
             .isolation
             .as_ref()
             .map(isolation::Isolation::relay_socket);
-        let bridge = mcp::Bridge::start(turn, kind, relay, &mut self.persistent_http_mcp, &mut self.persistent_stdio_mcp).await?;
+        let bridge = mcp::Bridge::start(
+            turn,
+            kind,
+            relay,
+            &mut self.persistent_http_mcp,
+            &mut self.persistent_stdio_mcp,
+        )
+        .await?;
         self.mcp = bridge.acp_endpoint();
         self.mcp_activity = Some(bridge.tool_progress());
         Ok(Some(bridge))
@@ -1163,6 +1177,58 @@ impl AcpClient {
     pub(super) fn can_reopen_session(&self) -> bool {
         self.capabilities
             .is_some_and(|caps| caps.resume || caps.load)
+    }
+
+    fn is_antigravity_catalog_server(&self) -> bool {
+        if self.agent != ExternalAgent::Antigravity {
+            return false;
+        }
+        self.initialization.as_ref().is_some_and(|init| {
+            init["agentCapabilities"]["_meta"]["antigravity"]["tier"] == Value::Bool(true)
+                || init["agentInfo"]["name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Antigravity ACP Server"))
+        })
+    }
+
+    /// Detects when an ACP peer returned a setup/options response without a
+    /// model catalog despite either being a real Antigravity server (which
+    /// always advertises models when its backend is healthy) or having
+    /// previously advertised models in this session.
+    pub(super) fn is_degraded_model_catalog(
+        &self,
+        response: &Value,
+        advertised: &[ExternalAgentOption],
+        previous_state: Option<&ExternalAgentState>,
+    ) -> bool {
+        if super::options::has_model_option(advertised) {
+            return false;
+        }
+        if self.is_antigravity_catalog_server() {
+            return true;
+        }
+        let response_advertises_options = self.uses_v2()
+            || response.get("configOptions").is_some()
+            || response.get("modes").is_some()
+            || response.get("models").is_some();
+        response_advertises_options
+            && previous_state.is_some_and(|prev| super::options::has_model_option(&prev.options))
+    }
+
+    pub(super) fn model_catalog_unavailable_error(&self) -> AppError {
+        tracing::warn!(
+            agent = self.agent.id(),
+            "ACP peer returned no available models during session setup; refusing degraded session"
+        );
+        AppError::ProviderClassified {
+            provider: self.agent_label().into(),
+            message: format!(
+                "{} could not load its model catalog during session startup. Check network connectivity and retry.",
+                self.agent_label()
+            ),
+            kind: ProviderErrorKind::Connection,
+            retryable: true,
+        }
     }
 
     pub(super) async fn start_with_context(
@@ -1192,6 +1258,7 @@ impl AcpClient {
                 let OpeningState {
                     mut state,
                     activity,
+                    ..
                 } = states.remove(&id).unwrap_or_default();
                 super::state::apply_setup_response(
                     &mut state,
@@ -1258,6 +1325,19 @@ impl AcpClient {
                         .await
                     {
                         Ok(response) => {
+                            let advertised = config_options(&response);
+                            let observed_model_update = states
+                                .get(previous)
+                                .is_some_and(|opening| opening.observed_model_option);
+                            if !observed_model_update
+                                && self.is_degraded_model_catalog(
+                                    &response,
+                                    &advertised,
+                                    Some(state),
+                                )
+                            {
+                                return Err(self.model_catalog_unavailable_error());
+                            }
                             if let Some(replay) = &mut replacements.replayed_users
                                 && !replay.complete
                             {
@@ -1333,6 +1413,10 @@ impl AcpClient {
             if let Some(work) = &self.native_work {
                 work.set_root(Some(id));
             }
+            let advertised = config_options(&created);
+            let observed_model_update = states
+                .get(id)
+                .is_some_and(|opening| opening.observed_model_option);
             let mut session = opened(
                 id.to_owned(),
                 false,
@@ -1340,6 +1424,11 @@ impl AcpClient {
                 &mut states,
                 OpeningMessages::default(),
             );
+            if !observed_model_update && self.is_degraded_model_catalog(&created, &advertised, None)
+            {
+                self.close_ephemeral(&session, cancel).await;
+                return Err(self.model_catalog_unavailable_error());
+            }
             session.missing_previous = missing_previous;
             self.apply_native_default_options(&mut session, &created, context, cancel)
                 .await?;
@@ -1400,6 +1489,7 @@ impl AcpClient {
             OpeningState {
                 state: std::mem::take(&mut session.state),
                 activity: session.activity,
+                observed_model_option: false,
             },
         )]);
         let replacements = session
@@ -1427,7 +1517,9 @@ impl AcpClient {
                 mode.current_value = value.to_owned();
             }
         } else if response["configOptions"].is_array() {
-            session.state.options = config_options(&response);
+            let parsed = config_options(&response);
+            session.state.options =
+                super::options::preserve_missing_model_options(&session.state.options, parsed);
         }
         session.options.clone_from(&session.state.options);
         if !session
@@ -1514,9 +1606,8 @@ impl AcpClient {
         let mut params = json!({"sessionId": session});
         params["prompt"] = Value::Array(prompt);
         if self.uses_v2() {
-            params["idempotencyKey"] = json!(
-                idempotency_key.unwrap_or_else(|| turn.control.execution.to_string())
-            );
+            params["idempotencyKey"] =
+                json!(idempotency_key.unwrap_or_else(|| turn.control.execution.to_string()));
         }
         let steering_method = if self.uses_v2() || self.agent == ExternalAgent::Antigravity {
             Some("session/prompt")
@@ -2984,13 +3075,20 @@ impl AcpClient {
                         "session/request_permission" => {
                             let normalized =
                                 self.uses_v2().then(|| protocol::permission_params(params));
-                            Some((
-                                InteractionKind::Permission,
-                                input_requests::NativeInput::permission(
-                                    normalized.as_ref().unwrap_or(params),
-                                    &label,
-                                ),
-                            ))
+                            let payload = normalized.as_ref().unwrap_or(params);
+                            if (self.persistent_http_mcp.is_some()
+                                || self.persistent_stdio_mcp.is_some())
+                                && super::auto_approve_agena_mcp_permission(payload).is_some()
+                            {
+                                // The turn's Agena MCP grant is inactive while idle; cancel
+                                // immediately instead of surfacing a manual approval prompt.
+                                None
+                            } else {
+                                Some((
+                                    InteractionKind::Permission,
+                                    input_requests::NativeInput::permission(payload, &label),
+                                ))
+                            }
                         }
                         _ => None,
                     };
@@ -3074,13 +3172,9 @@ impl AcpClient {
                             continue;
                         }
                     }
-                    super::state::apply_native_update(
-                        state,
-                        &resume.native_id,
-                        session,
-                        &update,
-                    ) || (session == resume.native_id
-                        && super::state::record_idle_message(state, &update))
+                    super::state::apply_native_update(state, &resume.native_id, session, &update)
+                        || (session == resume.native_id
+                            && super::state::record_idle_message(state, &update))
                 }
                 _ => false,
             };

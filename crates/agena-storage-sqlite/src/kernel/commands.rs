@@ -1432,10 +1432,12 @@ pub(super) async fn finish(
         settle_children(connection, &view, now).await?;
         if view.phase == ExecutionPhase::Running {
             sqlx::query("UPDATE agena_sessions SET configuration_json=CASE
-                    WHEN json_extract(configuration_json,'$.external_agent_state.antigravity_legacy_history')=1
-                    THEN json_set(configuration_json,'$.external_agent_state',json_object(
-                        'antigravity_legacy_history',json('true')))
-                    ELSE json_remove(configuration_json,'$.external_agent_state') END
+                    WHEN json_type(configuration_json,'$.external_agent_state')!='object'
+                      OR json_remove(json_extract(configuration_json,'$.external_agent_state'),'$.plans','$.context','$.details','$.cursor_tail')='{}'
+                    THEN json_remove(configuration_json,'$.external_agent_state')
+                    ELSE json_set(configuration_json,'$.external_agent_state',json(
+                      json_remove(json_extract(configuration_json,'$.external_agent_state'),'$.plans','$.context','$.details','$.cursor_tail')))
+                    END
                 WHERE id=? AND json_type(configuration_json,'$.external_agent_state') IS NOT NULL
                     AND json_extract(configuration_json,'$.external_agent_resume') IS NULL")
                 .bind(view.session_id.get())
@@ -1809,7 +1811,7 @@ pub(super) async fn recover(database: &sea_orm::DatabaseConnection) -> Result<()
         "UPDATE agena_background_activities SET phase='interrupted',outcome_json='{\"outcome\":\"interrupted\",\"diagnostic\":\"service restarted; external activity outcome is unknown\"}',finished_at_ms=MAX(?,created_at_ms) WHERE phase='running'",
         "UPDATE agena_session_statistics SET running_executions=0,last_message_at_ms=MAX(?,COALESCE(last_message_at_ms,?)) WHERE session_id IN (SELECT session_id FROM agena_attempts WHERE phase='running')",
         "UPDATE agena_sessions SET updated_at_ms=MAX(?,updated_at_ms+1) WHERE id IN (SELECT session_id FROM agena_attempts WHERE phase='running')",
-        "UPDATE agena_sessions SET configuration_json=json_remove(configuration_json,'$.external_agent_state') WHERE id IN (SELECT session_id FROM agena_attempts WHERE phase='running') AND json_type(configuration_json,'$.external_agent_state') IS NOT NULL AND json_extract(configuration_json,'$.external_agent_resume') IS NULL",
+        "UPDATE agena_sessions SET configuration_json=CASE WHEN json_type(configuration_json,'$.external_agent_state')!='object' OR json_remove(json_extract(configuration_json,'$.external_agent_state'),'$.plans','$.context','$.details','$.cursor_tail')='{}' THEN json_remove(configuration_json,'$.external_agent_state') ELSE json_set(configuration_json,'$.external_agent_state',json(json_remove(json_extract(configuration_json,'$.external_agent_state'),'$.plans','$.context','$.details','$.cursor_tail'))) END WHERE id IN (SELECT session_id FROM agena_attempts WHERE phase='running') AND json_type(configuration_json,'$.external_agent_state') IS NOT NULL AND json_extract(configuration_json,'$.external_agent_resume') IS NULL",
         "UPDATE agena_interactions SET decision_json='{\"kind\":\"cancel\"}',decided_at_ms=? WHERE decision_json IS NULL AND tool_id IN (SELECT id FROM agena_tool_calls WHERE phase IN ('preparing','running'))",
         "UPDATE agena_entries SET revision=revision+1 WHERE tool_id IN (SELECT id FROM agena_tool_calls WHERE phase IN ('preparing','running'))",
         "UPDATE agena_tool_calls SET phase='interrupted',result_json='null',finished_at_ms=? WHERE phase IN ('preparing','running')",

@@ -1002,6 +1002,22 @@ async fn fork(
         .await
         .map_err(sql_error)?;
     sqlx::query(
+        "INSERT INTO agena_permission_rules (
+             action_key, mode, scope, session_id, workspace_id,
+             source, reason, operator, created_at_ms, updated_at_ms
+         )
+         SELECT action_key, mode, scope, ?1, NULL,
+                source, reason, operator, ?2, ?2
+         FROM agena_permission_rules
+         WHERE session_id=?3 AND scope='session' AND revoked_at_ms IS NULL",
+    )
+    .bind(id)
+    .bind(now)
+    .bind(session.get())
+    .execute(&mut *connection)
+    .await
+    .map_err(sql_error)?;
+    sqlx::query(
         "INSERT INTO agena_session_segments (
              session_id,sequence,segment_id,first_ordinal,end_ordinal,since_generation,
              user_message_count,max_entry_created_at_ms

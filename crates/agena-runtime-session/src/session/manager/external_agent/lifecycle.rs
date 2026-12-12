@@ -58,6 +58,64 @@ fn active_history_view(
     }
 }
 
+fn reconcile_reopened_state(
+    agent: &ExternalAgent,
+    previous: &ExternalAgentState,
+    next: &mut ExternalAgentState,
+) {
+    let replayed_had_model = super::options::has_model_option(&next.options);
+    if !replayed_had_model && next.commands.is_empty() && !previous.commands.is_empty() {
+        next.commands = previous.commands.clone();
+    }
+    next.options = super::options::preserve_missing_model_options(
+        &previous.options,
+        std::mem::take(&mut next.options),
+    );
+    // `agy acp` resets configOptions to its built-in defaults (`high`, `default`)
+    // on cross-process `session/load`. When refreshing an already-open view,
+    // preserve the view's last known values if they are still offered.
+    if *agent == ExternalAgent::Antigravity && replayed_had_model {
+        let prev_value = |kind: &agena_domain::ExternalAgentOptionKind| {
+            previous
+                .options
+                .iter()
+                .find(|option| &option.kind == kind)
+                .map(|option| option.current_value.as_str())
+        };
+        let prev_model = prev_value(&agena_domain::ExternalAgentOptionKind::Model);
+        if let Some(model) = prev_model
+            && let Some(option) = next
+                .options
+                .iter_mut()
+                .find(|option| option.kind == agena_domain::ExternalAgentOptionKind::Model)
+            && option.choices.iter().any(|choice| choice.value == model)
+        {
+            option.current_value = model.to_owned();
+        }
+        let current_model = next
+            .options
+            .iter()
+            .find(|option| option.kind == agena_domain::ExternalAgentOptionKind::Model)
+            .map(|option| option.current_value.clone());
+        for option in &mut next.options {
+            if option.kind == agena_domain::ExternalAgentOptionKind::Model {
+                continue;
+            }
+            if option.kind == agena_domain::ExternalAgentOptionKind::ThoughtLevel
+                && prev_model.is_some()
+                && current_model.as_deref() != prev_model
+            {
+                continue;
+            }
+            if let Some(value) = prev_value(&option.kind)
+                && option.choices.iter().any(|choice| choice.value == value)
+            {
+                option.current_value = value.to_owned();
+            }
+        }
+    }
+}
+
 pub(super) fn apply_info_update(state: &mut ExternalAgentState, update: &Value) -> bool {
     let Some(next) = update.as_object() else {
         return false;
@@ -295,6 +353,7 @@ impl SessionManager {
                     submission,
                     execution,
                     snapshot.configuration.external_agent_directories.clone(),
+                    snapshot.configuration.external_agent_state.clone(),
                 )),
                 Err(KernelError::NotFound(_)) => None,
                 Err(error) => return Err(kernel_error(error)),
@@ -311,7 +370,7 @@ impl SessionManager {
         } else {
             None
         };
-        let replay_context = if let Some((id, _, _, directories)) = &held {
+        let replay_context = if let Some((id, _, _, directories, _)) = &held {
             let state = self.state_for_session(*id).await?;
             let context = self
                 .execution_context_for_execution(*id, &state, None)
@@ -332,7 +391,7 @@ impl SessionManager {
         };
         let (native_id, access) = native.expect("list handled above");
         if replay_context.additional_directories.is_empty() {
-            if let Some((id, _, _, _)) = &held
+            if let Some((id, _, _, _, _)) = &held
                 && !(control_plane::supports_concurrent_control_plane(&spec)
                     && matches!(access, HistoryAccess::Preview(_)))
             {
@@ -404,8 +463,10 @@ impl SessionManager {
                         .unwrap_or_else(|| format!("{} conversation", spec.name));
                     state.metadata.title = state.metadata.title.or(record.title);
                     state.metadata.updated_at = state.metadata.updated_at.or(record.updated_at);
-                    if let Some((old_id, _, _, _)) = held.as_ref() {
-                        self.sync_persisted_acp_session_permissions(*old_id).await;
+                    if let Some((old_id, _, _, _, previous_state)) = held.as_ref() {
+                        reconcile_reopened_state(&agent, previous_state, &mut state);
+                        self.sync_persisted_acp_session_permissions_preserving_existing(*old_id)
+                            .await;
                     }
                     let link = ExternalAgentLink {
                         native_id: native_id.clone(),
@@ -421,7 +482,7 @@ impl SessionManager {
                         link,
                         turns: turns.into(),
                         state,
-                        replace_view: held.as_ref().map(|(id, _, _, _)| *id),
+                        replace_view: held.as_ref().map(|(id, _, _, _, _)| *id),
                     };
                     let created = persist(|| {
                         self.kernel()
@@ -499,7 +560,7 @@ impl SessionManager {
                 }
                 Err(error) => return Err(error),
             };
-            if let Some((id, _, _, _)) = &held {
+            if let Some((id, _, _, _, _)) = &held {
                 // Browsing needs the connection slot. A session/close would
                 // also stop the native session's independent background work.
                 self.close_idle_external_agent(*id).await;
@@ -521,8 +582,10 @@ impl SessionManager {
                 .unwrap_or_else(|| format!("{} conversation", spec.name));
             state.metadata.title = state.metadata.title.or(record.title);
             state.metadata.updated_at = state.metadata.updated_at.or(record.updated_at);
-            if let Some((old_id, _, _, _)) = held.as_ref() {
-                self.sync_persisted_acp_session_permissions(*old_id).await;
+            if let Some((old_id, _, _, _, previous_state)) = held.as_ref() {
+                reconcile_reopened_state(&agent, previous_state, &mut state);
+                self.sync_persisted_acp_session_permissions_preserving_existing(*old_id)
+                    .await;
             }
             let link = ExternalAgentLink {
                 native_id: native_id.clone(),
@@ -538,7 +601,7 @@ impl SessionManager {
                 link,
                 turns: turns.into(),
                 state,
-                replace_view: held.as_ref().map(|(id, _, _, _)| *id),
+                replace_view: held.as_ref().map(|(id, _, _, _, _)| *id),
             };
             let created = persist(|| {
                 self.kernel()
@@ -1236,4 +1299,130 @@ fn validated_title(title: String) -> Result<String, AppError> {
         ));
     }
     Ok(title.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_domain::{ExternalAgentCommand, ExternalAgentOptionKind};
+
+    fn sample_options(
+        model: &str,
+        thought: &str,
+        mode: &str,
+    ) -> Vec<agena_domain::ExternalAgentOption> {
+        super::super::options::config_options(&json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": model,
+                    "options": [
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"}
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "name": "Thinking Level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": thought,
+                    "options": [
+                        {"value": "high", "name": "High"},
+                        {"value": "xhigh", "name": "Extra"}
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": mode,
+                    "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "plan", "name": "Plan"}
+                    ]
+                }
+            ]
+        }))
+    }
+
+    #[test]
+    fn reconcile_reopened_state_preserves_antigravity_values_and_survives_degraded_replay() {
+        let previous = ExternalAgentState {
+            options: sample_options("gemini-4-neon", "xhigh", "plan"),
+            commands: vec![ExternalAgentCommand {
+                name: "compact".into(),
+                description: "Compact".into(),
+                argument_hint: None,
+                skill: false,
+                skill_inline: false,
+                skill_path: None,
+            }],
+            ..Default::default()
+        };
+
+        // Healthy Antigravity replay resets to built-in `high` / `default`; reopen preserves `xhigh` / `plan`.
+        let mut healthy_replayed = ExternalAgentState {
+            options: sample_options("gemini-4-neon", "high", "default"),
+            commands: previous.commands.clone(),
+            ..Default::default()
+        };
+        reconcile_reopened_state(
+            &ExternalAgent::Antigravity,
+            &previous,
+            &mut healthy_replayed,
+        );
+        fn value(state: &ExternalAgentState, kind: ExternalAgentOptionKind) -> Option<&str> {
+            state
+                .options
+                .iter()
+                .find(|option| option.kind == kind)
+                .map(|option| option.current_value.as_str())
+        }
+        assert_eq!(
+            value(&healthy_replayed, ExternalAgentOptionKind::Model),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            value(&healthy_replayed, ExternalAgentOptionKind::ThoughtLevel),
+            Some("xhigh")
+        );
+        assert_eq!(
+            value(&healthy_replayed, ExternalAgentOptionKind::Mode),
+            Some("plan")
+        );
+
+        // Degraded Antigravity replay (only `mode`, no `model`, no commands) preserves prior model/thought & commands.
+        let mut degraded_replayed = ExternalAgentState {
+            options: super::super::options::config_options(&json!({
+                "configOptions": [{
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "default",
+                    "options": [{"value": "default", "name": "Default"}]
+                }]
+            })),
+            ..Default::default()
+        };
+        reconcile_reopened_state(
+            &ExternalAgent::Antigravity,
+            &previous,
+            &mut degraded_replayed,
+        );
+        assert_eq!(
+            value(&degraded_replayed, ExternalAgentOptionKind::Model),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            value(&degraded_replayed, ExternalAgentOptionKind::ThoughtLevel),
+            Some("xhigh")
+        );
+        assert_eq!(degraded_replayed.commands.len(), 1);
+    }
 }

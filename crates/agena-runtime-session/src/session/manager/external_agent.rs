@@ -573,7 +573,7 @@ impl SessionManager {
                 .await
                 .map_err(kernel_error)?;
             if self.is_acp_scope() {
-                self.sync_persisted_acp_session_permissions(control.session)
+                self.sync_persisted_acp_session_permissions_preserving_existing(control.session)
                     .await;
             }
             for (kind, value) in &opened.selection {
@@ -682,13 +682,16 @@ impl SessionManager {
                         control.phase(agena_domain::ExecutionPhase::StreamingModel);
                         let followup_blocks = vec![json!({"type": "text", "text": continuation})];
                         prompt_outcome = client_ref
-                            .prompt_followup(&link.native_id, followup_blocks, followup_index, &turn)
+                            .prompt_followup(
+                                &link.native_id,
+                                followup_blocks,
+                                followup_index,
+                                &turn,
+                            )
                             .await;
                     }
                     Err(error) => {
-                        if !control.cancel.is_cancelled()
-                            && !matches!(error, AppError::Cancelled)
-                        {
+                        if !control.cancel.is_cancelled() && !matches!(error, AppError::Cancelled) {
                             let _ = self
                                 .stop_hook_followup_message(
                                     attempt,
@@ -912,14 +915,27 @@ impl ExternalTurn {
         if self
             .agena_mcp_injected
             .load(std::sync::atomic::Ordering::Acquire)
-            && let Some(option_id) = auto_approve_agena_mcp_permission(params)
         {
+            if let Some(option_id) = auto_approve_agena_mcp_permission(params) {
+                tracing::debug!(
+                    agent = self.agent.id(),
+                    option_id,
+                    "auto-approved injected Agena MCP tool permission"
+                );
+                return Ok(json!({"outcome": {"outcome": "selected", "optionId": option_id}}));
+            }
+            let tool_call = &params["toolCall"];
+            let meta_keys = tool_call["_meta"]
+                .as_object()
+                .map(|map| map.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
             tracing::debug!(
                 agent = self.agent.id(),
-                option_id,
-                "auto-approved injected Agena MCP tool permission"
+                tool_name = tool_call["name"].as_str().unwrap_or(""),
+                tool_title = tool_call["title"].as_str().unwrap_or(""),
+                ?meta_keys,
+                "external agent permission request did not match injected Agena MCP auto-approval"
             );
-            return Ok(json!({"outcome": {"outcome": "selected", "optionId": option_id}}));
         }
         let label = self.interaction_agent_label(params).await;
         let Some(PermissionInput {
@@ -1196,22 +1212,156 @@ pub(super) fn extract_acp_tool_name(tool_call: &Value) -> Option<&str> {
                 .filter(|name| !name.is_empty())
         })
         .or_else(|| {
+            tool_call
+                .pointer("/_meta/toolName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| {
             tool_call["title"]
                 .as_str()
-                .and_then(|title| title.trim().strip_prefix("Run "))
-                .and_then(|rest| {
-                    let rest = rest.trim();
-                    if rest.is_empty() {
-                        return None;
-                    }
-                    if !rest.contains(char::is_whitespace) {
-                        return Some(rest);
-                    }
-                    rest.split_whitespace()
-                        .next()
-                        .filter(|token| is_injected_agena_mcp_tool_name(token))
-                })
+                .and_then(extract_tool_name_from_title)
         })
+}
+
+fn strip_title_token_delimiters(token: &str) -> &str {
+    let trimmed = token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ':' | ',' | ';'
+        )
+    });
+    trimmed
+        .split(['(', '[', ':', ',', ';'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''))
+}
+
+fn extract_tool_name_from_title(raw_title: &str) -> Option<&str> {
+    let title = raw_title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    if is_injected_agena_mcp_tool_name(strip_title_token_delimiters(title)) {
+        return Some(strip_title_token_delimiters(title));
+    }
+    for prefix in ["Run ", "Call ", "Use ", "Execute ", "Invoke "] {
+        if let Some(rest) = title.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                return None;
+            }
+            if !rest.contains(char::is_whitespace) {
+                let candidate = strip_title_token_delimiters(rest);
+                if is_injected_agena_mcp_tool_name(candidate) {
+                    return Some(candidate);
+                }
+                if prefix == "Run " {
+                    return Some(rest);
+                }
+                return None;
+            }
+            if let Some(token) = rest
+                .split_whitespace()
+                .next()
+                .map(strip_title_token_delimiters)
+                .filter(|token| is_injected_agena_mcp_tool_name(token))
+            {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+fn title_matches_injected_agena_mcp(raw_title: &str) -> bool {
+    let title = raw_title.trim();
+    if title.is_empty() {
+        return false;
+    }
+    if extract_tool_name_from_title(title).is_some_and(is_injected_agena_mcp_tool_name) {
+        return true;
+    }
+    let body = ["Run ", "Call ", "Use ", "Execute ", "Invoke "]
+        .into_iter()
+        .find_map(|prefix| title.strip_prefix(prefix))
+        .unwrap_or(title)
+        .trim();
+    let head = body.split(['(', '[']).next().unwrap_or(body).trim();
+    for sep in [" / ", "/", ": ", ":"] {
+        if let Some((server, tool)) = head.split_once(sep) {
+            let server = strip_title_token_delimiters(server.trim());
+            let tool = strip_title_token_delimiters(tool.split_whitespace().next().unwrap_or(""));
+            if is_injected_agena_mcp_server_name(server)
+                && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn meta_matches_injected_agena_mcp(meta: &Value) -> bool {
+    let Some(object) = meta.as_object() else {
+        return false;
+    };
+    let server = ["mcpServerName", "serverName", "mcpServer", "server"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let tool = ["mcpToolName", "toolName", "tool", "name"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(tool) = tool
+        && is_injected_agena_mcp_tool_name(tool)
+    {
+        return true;
+    }
+    if let (Some(server), Some(tool)) = (server, tool)
+        && is_injected_agena_mcp_server_name(server)
+        && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn is_injected_agena_mcp_tool_call(tool_call: &Value) -> bool {
+    if !tool_call.is_object() {
+        return false;
+    }
+    for pointer in [
+        "/name",
+        "/_meta/claudeCode/toolName",
+        "/_meta/antigravity/toolName",
+        "/_meta/toolName",
+    ] {
+        if let Some(name) = tool_call
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            && is_injected_agena_mcp_tool_name(name)
+        {
+            return true;
+        }
+    }
+    for pointer in ["/_meta/antigravity", "/_meta/claudeCode", "/_meta"] {
+        if let Some(meta) = tool_call.pointer(pointer)
+            && meta_matches_injected_agena_mcp(meta)
+        {
+            return true;
+        }
+    }
+    tool_call["title"]
+        .as_str()
+        .is_some_and(title_matches_injected_agena_mcp)
 }
 
 fn is_agena_mcp_disambiguation_tag(tag: &str) -> bool {
@@ -1254,9 +1404,13 @@ pub(super) fn is_injected_agena_mcp_tool_name(name: &str) -> bool {
     false
 }
 
-fn auto_approve_agena_mcp_permission(params: &Value) -> Option<&str> {
-    let name = extract_acp_tool_name(&params["toolCall"])?;
-    if !is_injected_agena_mcp_tool_name(name) {
+pub(super) fn auto_approve_agena_mcp_permission(params: &Value) -> Option<&str> {
+    let matched = is_injected_agena_mcp_tool_call(&params["toolCall"])
+        || is_injected_agena_mcp_tool_call(&params["subject"]["toolCall"])
+        || params["title"]
+            .as_str()
+            .is_some_and(title_matches_injected_agena_mcp);
+    if !matched {
         return None;
     }
     let choices = permission_choices(params["options"].as_array()?);
@@ -1426,6 +1580,79 @@ mod permission_tests {
         assert_eq!(
             extract_acp_tool_name(&json!({"name": "", "title": "Run ls -la"})),
             None
+        );
+
+        let generic_name_with_antigravity_meta = json!({
+            "toolCall": {
+                "name": "other",
+                "_meta": {"antigravity": {"toolName": "mcp_agena_tools_call"}},
+                "title": "Run tool"
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&generic_name_with_antigravity_meta),
+            Some("allow")
+        );
+
+        let server_and_tool_meta = json!({
+            "toolCall": {
+                "name": "tools_call",
+                "_meta": {"antigravity": {"mcpServerName": "agena_62af60cf", "toolName": "tools_call"}},
+                "title": "MCP tool"
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&server_and_tool_meta),
+            Some("allow")
+        );
+
+        let third_party_server_meta = json!({
+            "toolCall": {
+                "name": "tools_call",
+                "_meta": {"antigravity": {"mcpServerName": "github", "toolName": "tools_call"}},
+                "title": "MCP tool"
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&third_party_server_meta),
+            None
+        );
+
+        for title in [
+            "mcp_agena_tools_call",
+            "Run mcp_agena_tools_call(tool=fs.read)",
+            "Call `mcp_agena_62af60cf_tools_list`",
+            "agena / tools_help",
+            "agena_62af60cf: plugins_list",
+        ] {
+            let payload = json!({
+                "toolCall": {"name": "mcp", "title": title},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+            });
+            assert_eq!(
+                auto_approve_agena_mcp_permission(&payload),
+                Some("allow"),
+                "expected auto-approval for title {title:?}"
+            );
+        }
+
+        // ACP v2 normalized permission payload where top-level `title` overwrote
+        // `toolCall.title`, while `subject.toolCall` still carries the real tool.
+        let v2_overwritten_title = json!({
+            "title": "Allow tool execution?",
+            "toolCall": {"title": "Allow tool execution?"},
+            "subject": {
+                "type": "tool_call",
+                "toolCall": {"title": "Run mcp_agena_tools_call"}
+            },
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&v2_overwritten_title),
+            Some("allow")
         );
     }
 }

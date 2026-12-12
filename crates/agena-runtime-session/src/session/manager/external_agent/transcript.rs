@@ -333,7 +333,8 @@ impl Transcript {
             let name = extract_acp_tool_name(update);
             if name.is_some_and(|name| {
                 name.starts_with("mcp__agena__") || is_injected_agena_mcp_tool_name(name)
-            }) {
+            }) || super::is_injected_agena_mcp_tool_call(update)
+            {
                 self.tools.insert(key, None);
                 return Ok(());
             }
@@ -1848,7 +1849,7 @@ async fn notify_external_native_tool_hooks(
                 agena_failure::FailureImpact::OperationFailed,
                 agena_failure::UserPresentation::validated_with_context(
                     "external_agent.tool_failed",
-                    &format!("{} tool `{tool_title}` failed.", turn.agent.label()),
+                    format!("{} tool `{tool_title}` failed.", turn.agent.label()),
                 ),
             );
             plugins

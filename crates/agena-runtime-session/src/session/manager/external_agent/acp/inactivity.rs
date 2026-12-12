@@ -66,6 +66,9 @@ impl PromptIdle {
                 | "terminal_update"
                 | "terminal_output_chunk",
             ) => true,
+            Some("notice") => update["title"]
+                .as_str()
+                .is_some_and(|title| !title.trim().is_empty()),
             _ => false,
         };
         if progress {
@@ -129,5 +132,26 @@ fn has_substantive_content(content: &Value) -> bool {
                     .is_some_and(|text| !text.is_empty())
         }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn substantive_notice_counts_as_prompt_progress() {
+        let mut idle = PromptIdle::new(Duration::from_secs(60), None);
+        let before = idle.last_progress;
+        idle.observe_update(true, &json!({"sessionUpdate": "notice", "title": "   "}));
+        assert_eq!(idle.last_progress, before);
+
+        std::thread::sleep(Duration::from_millis(2));
+        idle.observe_update(
+            true,
+            &json!({"sessionUpdate": "notice", "severity": "info", "title": "Retrying upstream request"}),
+        );
+        assert!(idle.last_progress > before);
     }
 }

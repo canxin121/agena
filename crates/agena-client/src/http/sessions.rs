@@ -243,6 +243,24 @@ impl AgenaClient {
             agena_api::commands::ExternalAgentOptionsParams {
                 change,
                 preview: false,
+                refresh: false,
+            },
+        )
+        .await
+    }
+
+    /// Re-queries runtime options directly from the external agent backend,
+    /// bypassing cached session options.
+    pub async fn refresh_external_agent_options(
+        &self,
+        session_id: i64,
+    ) -> Result<agena_domain::ExternalAgentOptions, ClientError> {
+        self.request_external_agent_options(
+            session_id,
+            agena_api::commands::ExternalAgentOptionsParams {
+                change: None,
+                preview: false,
+                refresh: true,
             },
         )
         .await
@@ -258,6 +276,7 @@ impl AgenaClient {
             agena_api::commands::ExternalAgentOptionsParams {
                 change: None,
                 preview: true,
+                refresh: false,
             },
         )
         .await

@@ -38,7 +38,11 @@ import { inferAcpAgentIdFromError, isMissingAcpCommandError } from '@/lib/acpIns
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { MAX_ACP_ADDITIONAL_DIRECTORIES, normalizeAdditionalDirectories } from '@/pages/chat/acpSessionControls'
+import {
+  MAX_ACP_ADDITIONAL_DIRECTORIES,
+  mergeLiveAcpOptions,
+  normalizeAdditionalDirectories,
+} from '@/pages/chat/acpSessionControls'
 import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
@@ -196,7 +200,7 @@ const rows = computed(() => {
 watch(
   () => props.liveOptions,
   (live) => {
-    if (live) options.value = live
+    if (live) options.value = mergeLiveAcpOptions(options.value, live)
   },
   { immediate: true },
 )
@@ -247,16 +251,18 @@ function emptyLabelForRow(row: (typeof rows.value)[number]): string {
     : String(t('chat.composer.picker.agentSettings'))
 }
 
-async function load(change?: { kind: string; value: string | null }) {
+async function load(change?: { kind: string; value: string | null }, opts?: { refresh?: boolean }) {
   if (loading.value) return
   loading.value = true
   error.value = ''
   try {
-    options.value = await apiJson<ExternalAgentOptions>(`${sessionApiPath(props.sessionId)}/agent-options`, {
+    const body = change ? { change } : opts?.refresh ? { refresh: true } : {}
+    const next = await apiJson<ExternalAgentOptions>(`${sessionApiPath(props.sessionId)}/agent-options`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(change ? { change } : {}),
+      body: JSON.stringify(body),
     })
+    options.value = mergeLiveAcpOptions(options.value, next)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
@@ -409,7 +415,7 @@ watch([open, authOpen], ([panel, account], _previous, onCleanup) => {
         :disabled="loading"
         @click="
           () => {
-            void load()
+            void load(undefined, { refresh: true })
             emit('refreshStatus')
           }
         "

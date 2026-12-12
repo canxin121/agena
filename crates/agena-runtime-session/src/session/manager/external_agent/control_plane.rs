@@ -201,6 +201,7 @@ pub(super) struct ControlOptionsRequest<'a> {
     pub agent: &'a ExternalAgent,
     pub cwd: &'a Path,
     pub previous: Option<&'a str>,
+    pub avoid_empty_mcp_resume: bool,
     pub previous_state: &'a ExternalAgentState,
     pub selection: BTreeMap<ExternalAgentOptionKind, String>,
     pub change: Option<&'a ExternalAgentOptionChange>,
@@ -1333,9 +1334,17 @@ impl ControlPlane {
             let mut selection = request.selection.clone();
             let rpc_result = async {
                 pooled.client.prepare_provider_routes(cancel).await?;
+                let avoid_empty_mcp_resume = request.avoid_empty_mcp_resume;
+                let clearing_option = request.change.is_some_and(|item| item.value.is_none());
+                let cleared_kinds = request
+                    .session_context
+                    .as_ref()
+                    .map(|ctx| ctx.cleared_option_kinds.clone())
+                    .unwrap_or_default();
                 if request.preview
                     || request.previous.is_none()
-                    || (request.change.is_none() && selection.is_empty())
+                    || request.change.is_none()
+                    || (avoid_empty_mcp_resume && !request.model_changed && !clearing_option)
                 {
                     match pooled
                         .client
@@ -1344,6 +1353,13 @@ impl ControlPlane {
                     {
                         Ok(Some(response)) => {
                             let mut advertised = super::options::config_options(&response);
+                            if pooled.client.is_degraded_model_catalog(
+                                &response,
+                                &advertised,
+                                Some(request.previous_state),
+                            ) {
+                                return Err(pooled.client.model_catalog_unavailable_error());
+                            }
                             if request.preview {
                                 let commands = if !request.native_linked && pooled.client.uses_v2()
                                 {
@@ -1359,7 +1375,14 @@ impl ControlPlane {
                                     new_link: None,
                                 });
                             }
-                            if request.change.is_none() && selection.is_empty() {
+                            if request.change.is_none() {
+                                super::options::apply_advertised_option_overlay(
+                                    request.agent,
+                                    &request.previous_state.options,
+                                    &selection,
+                                    &cleared_kinds,
+                                    &mut advertised,
+                                );
                                 return Ok(ControlOptionsOutcome {
                                     selection,
                                     options: advertised,
@@ -1367,7 +1390,11 @@ impl ControlPlane {
                                     new_link: None,
                                 });
                             }
-                            if request.previous.is_none() {
+                            if request.previous.is_none()
+                                || (avoid_empty_mcp_resume
+                                    && !request.model_changed
+                                    && !clearing_option)
+                            {
                                 if request.model_changed
                                     && let Some(thought) =
                                         selection.get(&ExternalAgentOptionKind::ThoughtLevel)
@@ -1399,7 +1426,7 @@ impl ControlPlane {
                                                     && option.current_value != *value
                                             })
                                     });
-                                    if !parent_changed {
+                                    if !parent_changed && !avoid_empty_mcp_resume {
                                         return Err(AppError::Config(format!(
                                             "{} no longer offers the selected {}. Open its options and choose an available value.",
                                             request.agent.label(),
@@ -1407,14 +1434,13 @@ impl ControlPlane {
                                         )));
                                     }
                                 } else {
-                                    for (kind, value) in &selection {
-                                        if let Some(option) = advertised
-                                            .iter_mut()
-                                            .find(|option| &option.kind == kind)
-                                        {
-                                            option.current_value = value.clone();
-                                        }
-                                    }
+                                    super::options::apply_advertised_option_overlay(
+                                        request.agent,
+                                        &request.previous_state.options,
+                                        &selection,
+                                        &cleared_kinds,
+                                        &mut advertised,
+                                    );
                                     return Ok(ControlOptionsOutcome {
                                         selection,
                                         options: advertised,
@@ -1445,12 +1471,16 @@ impl ControlPlane {
                     .session_context
                     .as_ref()
                     .expect("non-preview option inspection provides session context");
+                let probe_previous = (!avoid_empty_mcp_resume)
+                    .then_some(request.previous)
+                    .flatten()
+                    .map(|id| (id, request.previous_state));
                 let mut opened = pooled
                     .client
                     .start_with_context(
                         request.cwd,
                         None,
-                        request.previous.map(|id| (id, request.previous_state)),
+                        probe_previous,
                         false,
                         acp::OpenPurpose::Prompt,
                         session_context,
@@ -1458,6 +1488,27 @@ impl ControlPlane {
                     )
                     .await?;
                 let result = async {
+                    if avoid_empty_mcp_resume
+                        && !selection.contains_key(&ExternalAgentOptionKind::Model)
+                        && !cleared_kinds.contains(&ExternalAgentOptionKind::Model)
+                        && let Some(prev_model) = request
+                            .previous_state
+                            .options
+                            .iter()
+                            .find(|option| option.kind == ExternalAgentOptionKind::Model)
+                            .map(|option| option.current_value.clone())
+                        && opened.offers(&ExternalAgentOptionKind::Model, &prev_model)
+                    {
+                        pooled
+                            .client
+                            .set_option(
+                                &mut opened,
+                                &ExternalAgentOptionKind::Model,
+                                &prev_model,
+                                cancel,
+                            )
+                            .await?;
+                    }
                     for (kind, value) in selection.clone() {
                         if !opened.offers(&kind, &value) {
                             if request.change.is_none() {
@@ -1502,6 +1553,15 @@ impl ControlPlane {
                     pooled.client.close_ephemeral(&opened, cancel).await;
                 }
                 result?;
+                if avoid_empty_mcp_resume {
+                    super::options::apply_advertised_option_overlay(
+                        request.agent,
+                        &request.previous_state.options,
+                        &selection,
+                        &cleared_kinds,
+                        &mut opened.options,
+                    );
+                }
                 Ok(ControlOptionsOutcome {
                     selection,
                     options: opened.options,

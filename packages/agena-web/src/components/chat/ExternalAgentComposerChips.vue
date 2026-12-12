@@ -16,7 +16,13 @@ import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { optionOpenEdge } from '@/lib/keyboardNavigation'
-import { groupAcpOptionChoices, orderExtraAcpOptions } from '@/pages/chat/acpSessionControls'
+import {
+  groupAcpOptionChoices,
+  mergeLiveAcpOptions,
+  orderExtraAcpOptions,
+  shouldAutoRefreshMissingModel,
+  shouldRefreshAcpOptionsForMenu,
+} from '@/pages/chat/acpSessionControls'
 import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
 import type { ExternalAgent, ExternalAgentOption, ExternalAgentOptions } from '@/types/chat'
@@ -65,6 +71,7 @@ const modeTriggerRef = ref<HTMLElement | null>(null)
 
 let loadController: AbortController | null = null
 let requestToken = 0
+let autoRefreshedMissingModelSession = ''
 
 const rows = computed<OptionRow[]>(() => {
   if (!options.value) return []
@@ -253,7 +260,7 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
   return groups
 })
 
-async function load(change?: { kind: string; value: string | null }) {
+async function load(change?: { kind: string; value: string | null }, opts?: { refresh?: boolean }) {
   const sid = props.sessionId
   if (!sid) return
   if (!change) {
@@ -266,15 +273,16 @@ async function load(change?: { kind: string; value: string | null }) {
   if (change) savingKind.value = change.kind
   error.value = ''
   try {
+    const body = change ? { change } : opts?.refresh ? { refresh: true } : {}
     const next = await apiJson<ExternalAgentOptions>(`${sessionApiPath(sid)}/agent-options`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(change ? { change } : {}),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
     if (controller.signal.aborted || props.sessionId !== sid) return
     if (token === requestToken || change) {
-      options.value = next
+      options.value = mergeLiveAcpOptions(options.value, next)
     }
   } catch (reason) {
     if (controller.signal.aborted || props.sessionId !== sid) return
@@ -317,8 +325,9 @@ function toggleOptionMenu(kind: string, event?: Event) {
   searchQuery.value = ''
   activeAnchorEl.value = anchorForKind(kind, event)
   openKind.value = kind
-  if (!options.value?.options.length) {
-    void load()
+  const menuLoad = shouldRefreshAcpOptionsForMenu(options.value, kind)
+  if (menuLoad.load) {
+    void load(undefined, { refresh: menuLoad.refresh })
   }
 }
 
@@ -331,8 +340,9 @@ function handleChipKeydown(kind: string, event: KeyboardEvent) {
   searchQuery.value = ''
   activeAnchorEl.value = anchorForKind(kind, event)
   openKind.value = kind
-  if (!options.value?.options.length) {
-    void load()
+  const menuLoad = shouldRefreshAcpOptionsForMenu(options.value, kind)
+  if (menuLoad.load) {
+    void load(undefined, { refresh: menuLoad.refresh })
   }
 }
 
@@ -384,7 +394,18 @@ function toggleBooleanOption(row: OptionRow) {
 watch(
   () => props.liveOptions,
   (live) => {
-    if (live) options.value = live
+    if (live) {
+      options.value = mergeLiveAcpOptions(options.value, live)
+      if (
+        props.sessionId &&
+        props.executionReady &&
+        shouldAutoRefreshMissingModel(props.agent, options.value) &&
+        autoRefreshedMissingModelSession !== props.sessionId
+      ) {
+        autoRefreshedMissingModelSession = props.sessionId
+        void load(undefined, { refresh: true })
+      }
+    }
   },
   { immediate: true },
 )
@@ -395,10 +416,16 @@ watch(
     if (sid !== prevSid) {
       closeMenu()
       error.value = ''
+      autoRefreshedMissingModelSession = ''
       options.value = props.liveOptions
     }
-    if (sid && ready && !options.value?.options?.length && !props.liveOptions?.options?.length) {
-      void load()
+    if (sid && ready) {
+      if (!options.value?.options?.length && !props.liveOptions?.options?.length) {
+        void load()
+      } else if (shouldAutoRefreshMissingModel(props.agent, options.value) && autoRefreshedMissingModelSession !== sid) {
+        autoRefreshedMissingModelSession = sid
+        void load(undefined, { refresh: true })
+      }
     }
   },
   { immediate: true },
@@ -547,7 +574,7 @@ onBeforeUnmount(() => {
       :helper-text="menuHelperText"
       :loading="loading && !activeRow"
       :refreshable="true"
-      :on-refresh="() => load()"
+      :on-refresh="() => load(undefined, { refresh: true })"
       :is-compact-touch="ui.isCompactTouch"
       :desktop-fixed="true"
       :desktop-anchor-el="activeAnchorEl"

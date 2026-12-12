@@ -295,12 +295,16 @@ function ruleBatchTarget() {
   }
 }
 
+const permissionRulesEndpoint = computed(() =>
+  props.scope === 'session' && activeSessionIsAcp.value ? '/api/v1/acp/permission-rules' : '/api/v1/permission-rules',
+)
+
 function writeRuleBatch(
   ids: number[],
   operation: { action: 'delete' } | { action: 'set_mode'; mode: string },
   target: ReturnType<typeof ruleBatchTarget>,
 ) {
-  return apiJson<{ affected?: PermissionRule[]; missing_ids?: number[] }>('/api/v1/permission-rules/batch', {
+  return apiJson<{ affected?: PermissionRule[]; missing_ids?: number[] }>(`${permissionRulesEndpoint.value}/batch`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ rule_ids: ids, ...target, operation }),
@@ -389,7 +393,7 @@ async function createRule() {
   createError.value = ''
   try {
     const qualifier = newQualifier.value.trim()
-    await apiJson('/api/v1/permission-rules', {
+    await apiJson(permissionRulesEndpoint.value, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -424,7 +428,7 @@ async function removeRule(id: number) {
       if (result.missing_ids?.length) toasts.push('info', st('Some selected rules had changed and were skipped.'))
       else toasts.push('success', st('Permission rule removed'))
     } else {
-      await apiJson(`/api/v1/permission-rules/${id}`, { method: 'DELETE' })
+      await apiJson(`${permissionRulesEndpoint.value}/${id}`, { method: 'DELETE' })
       toasts.push('success', st('Permission rule removed'))
     }
     await refresh()

@@ -15,6 +15,7 @@ impl SessionManager {
         id: i64,
         change: Option<ExternalAgentOptionChange>,
         preview: bool,
+        refresh: bool,
     ) -> Result<ExternalAgentOptions, AppError> {
         if preview && change.is_some() {
             return Err(AppError::Config(
@@ -35,13 +36,16 @@ impl SessionManager {
         let expected = &configuration.external_agent_selection;
         let link = configuration.native_session_link();
         let native_linked = link.is_some();
+        let cached_options = &configuration.external_agent_state.options;
+        let cached_ready = !cached_options.is_empty()
+            && (agent != ExternalAgent::Antigravity || has_model_option(cached_options));
         if change.is_none()
-            && ((!preview && !configuration.external_agent_state.options.is_empty())
-                || (preview && native_linked))
+            && !refresh
+            && ((!preview && cached_ready) || (preview && native_linked))
         {
             return Ok(ExternalAgentOptions {
                 selection: expected.clone(),
-                options: configuration.external_agent_state.options.clone(),
+                options: cached_options.clone(),
                 preview_commands: Vec::new(),
             });
         }
@@ -62,6 +66,15 @@ impl SessionManager {
             .as_ref()
             .filter(|prior| prior.cwd == cwd)
             .map(|prior| prior.native_id.as_str());
+        let is_unturned_prelinked = configuration.external_agent_resume.is_none()
+            && link.as_ref().is_some_and(|prior| {
+                matches!(
+                    prior.resume_at,
+                    Some(agena_storage::kernel::ExternalAgentHistoryAnchor { tail: None })
+                )
+            });
+        let avoid_empty_mcp_resume =
+            agent == ExternalAgent::Antigravity && previous.is_some() && !is_unturned_prelinked;
 
         let mut selection = expected.clone();
         if let Some(change) = &change {
@@ -87,13 +100,17 @@ impl SessionManager {
         }
         let cancel = self.shutdown.child_token();
         let warm_outcome = if !preview
+            && !(refresh && change.is_none())
             && let Some(previous_id) = previous
             && control_plane::supports_concurrent_control_plane(&spec)
             && let Some(mut reclaimed) = self
                 .take_idle_external_agent(session, &spec, &cwd, &additional_directories)
                 .await
         {
-            if reclaimed.resume.native_id == previous_id && !reclaimed.state.options.is_empty() {
+            let warm_options_ready = !reclaimed.state.options.is_empty()
+                && (agent != ExternalAgent::Antigravity
+                    || has_model_option(&reclaimed.state.options));
+            if reclaimed.resume.native_id == previous_id && warm_options_ready {
                 let mut opened = acp::OpenedSession::from_reclaimed(
                     reclaimed.resume.native_id.clone(),
                     reclaimed.state,
@@ -113,71 +130,71 @@ impl SessionManager {
                     }
                 }
                 if can_finish_warm && apply_result.is_ok() {
-                for (kind, value) in selection.clone() {
-                    if !opened.offers(&kind, &value) {
-                        if change.is_none() {
-                            continue;
+                    for (kind, value) in selection.clone() {
+                        if !opened.offers(&kind, &value) {
+                            if change.is_none() {
+                                continue;
+                            }
+                            if kind == Kind::ThoughtLevel && model_changed {
+                                next_selection.remove(&kind);
+                                continue;
+                            }
                         }
-                        if kind == Kind::ThoughtLevel && model_changed {
-                            next_selection.remove(&kind);
-                            continue;
+                        if let Err(error) = reclaimed
+                            .client
+                            .set_option(&mut opened, &kind, &value, &cancel)
+                            .await
+                        {
+                            apply_result = Err(error);
+                            break;
                         }
                     }
-                    if let Err(error) = reclaimed
-                        .client
-                        .set_option(&mut opened, &kind, &value, &cancel)
-                        .await
-                    {
-                        apply_result = Err(error);
-                        break;
-                    }
-                }
                 }
                 if !can_finish_warm && apply_result.is_ok() {
                     reclaimed.client.close().await;
                     None
                 } else {
-                match apply_result {
-                    Ok(()) => {
-                        selection = next_selection;
-                        let options = opened.options;
-                        self.park_external_agent(
-                            reclaimed.client,
-                            &spec,
-                            &cwd,
-                            &additional_directories,
-                            reclaimed.resume,
-                            opened.state,
-                        )
-                        .await;
-                        Some((options, Vec::new(), None))
+                    match apply_result {
+                        Ok(()) => {
+                            selection = next_selection;
+                            let options = opened.options;
+                            self.park_external_agent(
+                                reclaimed.client,
+                                &spec,
+                                &cwd,
+                                &additional_directories,
+                                reclaimed.resume,
+                                opened.state,
+                            )
+                            .await;
+                            Some((options, Vec::new(), None))
+                        }
+                        Err(error @ AppError::Config(_)) => {
+                            self.park_external_agent(
+                                reclaimed.client,
+                                &spec,
+                                &cwd,
+                                &additional_directories,
+                                reclaimed.resume,
+                                opened.state,
+                            )
+                            .await;
+                            return Err(error);
+                        }
+                        Err(AppError::Cancelled) => {
+                            reclaimed.client.close().await;
+                            return Err(AppError::Cancelled);
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                agent = agent.id(),
+                                %error,
+                                "reclaimed idle ACP peer failed in-place option update; falling back to control plane"
+                            );
+                            reclaimed.client.close().await;
+                            None
+                        }
                     }
-                    Err(error @ AppError::Config(_)) => {
-                        self.park_external_agent(
-                            reclaimed.client,
-                            &spec,
-                            &cwd,
-                            &additional_directories,
-                            reclaimed.resume,
-                            opened.state,
-                        )
-                        .await;
-                        return Err(error);
-                    }
-                    Err(AppError::Cancelled) => {
-                        reclaimed.client.close().await;
-                        return Err(AppError::Cancelled);
-                    }
-                    Err(error) => {
-                        tracing::debug!(
-                            agent = agent.id(),
-                            %error,
-                            "reclaimed idle ACP peer failed in-place option update; falling back to control plane"
-                        );
-                        reclaimed.client.close().await;
-                        None
-                    }
-                }
                 }
             } else {
                 reclaimed.client.close().await;
@@ -189,66 +206,79 @@ impl SessionManager {
         let (options, preview_commands, new_link) = if let Some(outcome) = warm_outcome {
             outcome
         } else {
-            if !preview && previous.is_some() {
+            if !preview && previous.is_some() && change.is_some() {
                 self.close_idle_external_agent(session).await;
             }
             if additional_directories.is_empty() {
-            let session_context = if preview {
-                None
-            } else {
-                let mut session_context = self
-                    .external_agent_session_context(
-                        &agent,
-                        session,
-                        &executor,
-                        &state,
-                        &context,
-                        additional_directories,
+                let session_context = if preview {
+                    None
+                } else {
+                    let mut session_context = self
+                        .external_agent_session_context(
+                            &agent,
+                            session,
+                            &executor,
+                            &state,
+                            &context,
+                            additional_directories,
+                        )
+                        .await;
+                    session_context.overridden_option_kinds = selection.keys().cloned().collect();
+                    session_context.cleared_option_kinds = cleared_option_kinds.clone();
+                    Some(session_context)
+                };
+                let outcome = self
+                    .external_control_plane
+                    .inspect_options(
+                        &spec,
+                        super::control_plane::ControlOptionsRequest {
+                            agent: &agent,
+                            cwd: &cwd,
+                            previous,
+                            avoid_empty_mcp_resume,
+                            previous_state: &configuration.external_agent_state,
+                            selection: selection.clone(),
+                            change: change.as_ref(),
+                            model_changed,
+                            preview,
+                            native_linked,
+                            session_context,
+                        },
+                        &self.control_tasks,
+                        &self.shutdown,
+                        &cancel,
                     )
-                    .await;
-                session_context.overridden_option_kinds = selection.keys().cloned().collect();
-                session_context.cleared_option_kinds = cleared_option_kinds.clone();
-                Some(session_context)
-            };
-            let outcome = self
-                .external_control_plane
-                .inspect_options(
-                    &spec,
-                    super::control_plane::ControlOptionsRequest {
-                        agent: &agent,
-                        cwd: &cwd,
-                        previous,
-                        previous_state: &configuration.external_agent_state,
-                        selection: selection.clone(),
-                        change: change.as_ref(),
-                        model_changed,
-                        preview,
-                        native_linked,
-                        session_context,
-                    },
-                    &self.control_tasks,
-                    &self.shutdown,
-                    &cancel,
-                )
-                .await?;
-            selection = outcome.selection;
-            (outcome.options, outcome.preview_commands, outcome.new_link)
-        } else {
-            self.prepare_exclusive_external_agent_spawn(&spec).await;
-            let mut client = self.spawn_external_agent_with_directories(
-                spec.clone(),
-                &cwd,
-                &additional_directories,
-            )?;
-            let outcome = async {
+                    .await?;
+                selection = outcome.selection;
+                (outcome.options, outcome.preview_commands, outcome.new_link)
+            } else {
+                self.prepare_exclusive_external_agent_spawn(&spec).await;
+                let mut client = self.spawn_external_agent_with_directories(
+                    spec.clone(),
+                    &cwd,
+                    &additional_directories,
+                )?;
+                let outcome = async {
                 client.prepare_provider_routes(&cancel).await?;
-                if preview || previous.is_none() || (change.is_none() && selection.is_empty()) {
+                let clearing_option = change.as_ref().is_some_and(|item| item.value.is_none());
+                if preview
+                    || previous.is_none()
+                    || change.is_none()
+                    || (avoid_empty_mcp_resume && !model_changed && !clearing_option)
+                {
                     match client
                         .session_options(&cwd, previous, &additional_directories, &cancel)
                         .await
                     {
                         Ok(Some(response)) => {
                             let mut advertised = config_options(&response);
+                            if client.is_degraded_model_catalog(
+                                &response,
+                                &advertised,
+                                Some(&configuration.external_agent_state),
+                            ) {
+                                return Err(client.model_catalog_unavailable_error());
+                            }
                             if preview {
                                 let commands = if !native_linked && client.uses_v2() {
                                     super::state::available_commands(&response["availableCommands"])
@@ -258,10 +288,19 @@ impl SessionManager {
                                 };
                                 return Ok((advertised, commands, None));
                             }
-                            if change.is_none() && selection.is_empty() {
+                            if change.is_none() {
+                                apply_advertised_option_overlay(
+                                    &agent,
+                                    &configuration.external_agent_state.options,
+                                    &selection,
+                                    &cleared_option_kinds,
+                                    &mut advertised,
+                                );
                                 return Ok((advertised, Vec::new(), None));
                             }
-                            if previous.is_none() {
+                            if previous.is_none()
+                                || (avoid_empty_mcp_resume && !model_changed && !clearing_option)
+                            {
                                 if model_changed
                                     && let Some(thought) = selection.get(&Kind::ThoughtLevel)
                                     && !option_offers(&advertised, &Kind::ThoughtLevel, thought)
@@ -281,7 +320,7 @@ impl SessionManager {
                                                 &option.kind == kind && option.current_value != *value
                                             })
                                     });
-                                    if !parent_changed {
+                                    if !parent_changed && !avoid_empty_mcp_resume {
                                         return Err(AppError::Config(format!(
                                             "{} no longer offers the selected {}. Open its options and choose an available value.",
                                             agent.label(),
@@ -289,13 +328,13 @@ impl SessionManager {
                                         )));
                                     }
                                 } else {
-                                    for (kind, value) in &selection {
-                                        if let Some(option) =
-                                            advertised.iter_mut().find(|option| &option.kind == kind)
-                                        {
-                                            option.current_value = value.clone();
-                                        }
-                                    }
+                                    apply_advertised_option_overlay(
+                                        &agent,
+                                        &configuration.external_agent_state.options,
+                                        &selection,
+                                        &cleared_option_kinds,
+                                        &mut advertised,
+                                    );
                                     return Ok((advertised, Vec::new(), None));
                                 }
                             }
@@ -324,11 +363,15 @@ impl SessionManager {
                     .await;
                 session_context.overridden_option_kinds = selection.keys().cloned().collect();
                 session_context.cleared_option_kinds = cleared_option_kinds.clone();
+                let probe_previous = (!avoid_empty_mcp_resume)
+                    .then_some(previous)
+                    .flatten()
+                    .map(|id| (id, &configuration.external_agent_state));
                 let mut opened = client
                     .start_with_context(
                         &cwd,
                         None,
-                        previous.map(|id| (id, &configuration.external_agent_state)),
+                        probe_previous,
                         false,
                         acp::OpenPurpose::Prompt,
                         &session_context,
@@ -336,6 +379,21 @@ impl SessionManager {
                     )
                     .await?;
                 let result = async {
+                    if avoid_empty_mcp_resume
+                        && !selection.contains_key(&Kind::Model)
+                        && !cleared_option_kinds.contains(&Kind::Model)
+                        && let Some(prev_model) = configuration
+                            .external_agent_state
+                            .options
+                            .iter()
+                            .find(|option| option.kind == Kind::Model)
+                            .map(|option| option.current_value.clone())
+                        && opened.offers(&Kind::Model, &prev_model)
+                    {
+                        client
+                            .set_option(&mut opened, &Kind::Model, &prev_model, &cancel)
+                            .await?;
+                    }
                     for (kind, value) in selection.clone() {
                         if !opened.offers(&kind, &value) {
                             if change.is_none() {
@@ -370,12 +428,21 @@ impl SessionManager {
                     client.close_ephemeral(&opened, &cancel).await;
                 }
                 result?;
+                if avoid_empty_mcp_resume {
+                    apply_advertised_option_overlay(
+                        &agent,
+                        &configuration.external_agent_state.options,
+                        &selection,
+                        &cleared_option_kinds,
+                        &mut opened.options,
+                    );
+                }
                 Ok::<_, AppError>((opened.options, opened.state.commands, new_link))
             }
             .await;
-            self.record_external_agent_memo(&spec, &client);
-            self.retire_external_agent_client(client).await;
-            outcome?
+                self.record_external_agent_memo(&spec, &client);
+                self.retire_external_agent_client(client).await;
+                outcome?
             }
         };
         if new_link.is_some() {
@@ -386,7 +453,7 @@ impl SessionManager {
         if !preview
             && (change.is_some()
                 || new_link.is_some()
-                || (!options.is_empty() && configuration.external_agent_state.options.is_empty()))
+                || (!options.is_empty() && configuration.external_agent_state.options != options))
         {
             let request = RequestId::new();
             let update = SessionConfigurationChange {
@@ -407,7 +474,8 @@ impl SessionManager {
             .await
             .map_err(kernel_error)?;
             if bound_new_link && self.is_acp_scope() {
-                self.sync_persisted_acp_session_permissions(session).await;
+                self.sync_persisted_acp_session_permissions_preserving_existing(session)
+                    .await;
             }
         }
         Ok(ExternalAgentOptions {
@@ -422,6 +490,82 @@ pub(super) fn option_offers(options: &[ExternalAgentOption], kind: &Kind, value:
     options.iter().any(|option| {
         &option.kind == kind && option.choices.iter().any(|choice| choice.value == value)
     })
+}
+
+pub(super) fn has_model_option(options: &[ExternalAgentOption]) -> bool {
+    options
+        .iter()
+        .any(|option| option.kind == Kind::Model && !option.choices.is_empty())
+}
+
+pub(super) fn apply_advertised_option_overlay(
+    agent: &ExternalAgent,
+    previous_options: &[ExternalAgentOption],
+    selection: &std::collections::BTreeMap<Kind, String>,
+    cleared: &BTreeSet<Kind>,
+    advertised: &mut [ExternalAgentOption],
+) {
+    if *agent == ExternalAgent::Antigravity {
+        let prev_model = previous_options
+            .iter()
+            .find(|option| option.kind == Kind::Model)
+            .map(|option| option.current_value.as_str());
+        let selected_model = selection.get(&Kind::Model).map(String::as_str);
+        for prev in previous_options {
+            if selection.contains_key(&prev.kind) || cleared.contains(&prev.kind) {
+                continue;
+            }
+            if prev.kind == Kind::ThoughtLevel
+                && selected_model.is_some()
+                && selected_model != prev_model
+            {
+                continue;
+            }
+            if let Some(option) = advertised
+                .iter_mut()
+                .find(|option| option.kind == prev.kind)
+                && option
+                    .choices
+                    .iter()
+                    .any(|choice| choice.value == prev.current_value)
+            {
+                option.current_value.clone_from(&prev.current_value);
+            }
+        }
+    }
+    for (kind, value) in selection {
+        if let Some(option) = advertised.iter_mut().find(|option| &option.kind == kind)
+            && option.choices.iter().any(|choice| choice.value == *value)
+        {
+            option.current_value = value.clone();
+        }
+    }
+}
+
+/// Preserves previously known `model` and `thought_level` options when a later
+/// setup response or `config_option_update` omits the model catalog entirely
+/// (for example when `agy` fails to fetch its model catalog during an upstream
+/// network outage).
+pub(super) fn preserve_missing_model_options(
+    previous: &[ExternalAgentOption],
+    next: Vec<ExternalAgentOption>,
+) -> Vec<ExternalAgentOption> {
+    if !has_model_option(previous) || has_model_option(&next) {
+        return next;
+    }
+    if next.is_empty() {
+        return previous.to_vec();
+    }
+    let mut merged = Vec::with_capacity(previous.len().max(next.len()));
+    for option in previous {
+        if matches!(option.kind, Kind::Model | Kind::ThoughtLevel)
+            && !next.iter().any(|item| item.kind == option.kind)
+        {
+            merged.push(option.clone());
+        }
+    }
+    merged.extend(next);
+    merged
 }
 
 pub(super) fn config_options(response: &Value) -> Vec<ExternalAgentOption> {
@@ -617,7 +761,7 @@ pub(super) fn apply_options_update(state: &mut ExternalAgentState, update: &Valu
         let Some(options) = update["configOptions"].as_array() else {
             return false;
         };
-        let next = parse_options(options);
+        let next = preserve_missing_model_options(&state.options, parse_options(options));
         if state.options == next {
             return false;
         }
@@ -758,5 +902,122 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].current_value, "modern-model");
         assert!(!parsed[0].legacy_model);
+    }
+
+    #[test]
+    fn preserve_missing_model_options_retains_model_and_thought_when_catalog_drops() {
+        let full = config_options(&json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator"}
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "name": "Thinking Level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "xhigh",
+                    "options": [
+                        {"value": "high", "name": "High"},
+                        {"value": "xhigh", "name": "Extra"}
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "default",
+                    "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "plan", "name": "Plan"}
+                    ]
+                }
+            ]
+        }));
+
+        // Degraded empty response retains full prior options.
+        let after_empty = preserve_missing_model_options(&full, Vec::new());
+        assert_eq!(after_empty, full);
+
+        // Degraded mode-only response preserves model & thought_level while keeping updated mode.
+        let mode_only = config_options(&json!({
+            "configOptions": [{
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "plan",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "plan", "name": "Plan"}
+                ]
+            }]
+        }));
+        let merged = preserve_missing_model_options(&full, mode_only);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].kind, Kind::Model);
+        assert_eq!(merged[0].current_value, "gemini-4-neon");
+        assert_eq!(merged[1].kind, Kind::ThoughtLevel);
+        assert_eq!(merged[1].current_value, "xhigh");
+        assert_eq!(merged[2].kind, Kind::Mode);
+        assert_eq!(merged[2].current_value, "plan");
+
+        // Legitimate switch to a model without thought_level removes thought_level normally.
+        let no_thought = config_options(&json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-pro-orchestrator-neon",
+                    "options": [
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator"}
+                    ]
+                },
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "default",
+                    "options": [{"value": "default", "name": "Default"}]
+                }
+            ]
+        }));
+        let switched = preserve_missing_model_options(&full, no_thought.clone());
+        assert_eq!(switched, no_thought);
+
+        // When previous options never had a model option, an empty update still clears them.
+        let non_model = config_options(&json!({
+            "configOptions": [{
+                "id": "fast",
+                "name": "Fast",
+                "type": "boolean",
+                "currentValue": true
+            }]
+        }));
+        assert!(preserve_missing_model_options(&non_model, Vec::new()).is_empty());
+
+        // `apply_options_update` also protects against degraded config_option_update frames.
+        let mut state = ExternalAgentState {
+            options: full.clone(),
+            ..Default::default()
+        };
+        assert!(!apply_options_update(
+            &mut state,
+            &json!({"sessionUpdate": "config_option_update", "configOptions": []})
+        ));
+        assert_eq!(state.options, full);
     }
 }

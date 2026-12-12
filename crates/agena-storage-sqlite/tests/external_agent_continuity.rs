@@ -240,3 +240,119 @@ async fn imported_native_session_over_8_mib_supports_anchor_and_consecutive_resu
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn failed_uncommitted_turn_clears_transient_state_but_preserves_session_options() {
+    use agena_domain::{
+        ExternalAgentCommand, ExternalAgentOption, ExternalAgentOptionKind,
+        ExternalAgentOptionType, ExternalAgentOptionValue, ExternalAgentSessionMetadata,
+    };
+
+    let runtime = open_acp_kernel().await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .ensure_id("/external-agent-failure-options")
+        .await
+        .unwrap();
+    let cwd = PathBuf::from("/external-agent-failure-options");
+    let option = ExternalAgentOption {
+        id: "model".into(),
+        kind: ExternalAgentOptionKind::Model,
+        name: "Model".into(),
+        description: None,
+        category: Some("model".into()),
+        value_type: ExternalAgentOptionType::Select,
+        legacy_mode: false,
+        legacy_model: false,
+        current_value: "gemini-4-neon".into(),
+        choices: vec![ExternalAgentOptionValue {
+            value: "gemini-4-neon".into(),
+            name: "Gemini 4 Neon".into(),
+            description: None,
+            group: None,
+        }],
+    };
+    let command = ExternalAgentCommand {
+        name: "compact".into(),
+        description: "Compact".into(),
+        argument_hint: None,
+        skill: false,
+        skill_inline: false,
+        skill_path: None,
+    };
+    let mut initial_state = ExternalAgentState {
+        antigravity_legacy_history: true,
+        options: vec![option.clone()],
+        commands: vec![command.clone()],
+        metadata: ExternalAgentSessionMetadata {
+            title: Some("Preserved Title".into()),
+            updated_at: None,
+        },
+        context: Some(ExternalAgentContextUsage {
+            used_tokens: 100,
+            window_tokens: 4000,
+        }),
+        ..Default::default()
+    };
+    initial_state.plans.insert(
+        "p1".into(),
+        ExternalAgentPlan::Markdown {
+            content: "Uncommitted plan".into(),
+        },
+    );
+
+    let session = runtime
+        .ports
+        .sessions
+        .import_external_agent(
+            RequestId::new(),
+            ExternalAgentImport {
+                workspace_id: workspace,
+                agent: ExternalAgent::Antigravity,
+                title: "Preserved Title".into(),
+                link: ExternalAgentLink {
+                    native_id: "native-fail-1".into(),
+                    cwd,
+                    incarnation: None,
+                    resume_at: None,
+                },
+                turns: Arc::from(Vec::<ExternalAgentHistoryTurn>::new()),
+                state: initial_state,
+                replace_view: None,
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    let exec = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Failing first turn"))
+        .await
+        .unwrap()
+        .value;
+    let attempt = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec.id)
+        .await
+        .unwrap()
+        .value;
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Failed)
+        .await
+        .unwrap();
+
+    let config = runtime.ports.reader.configuration(session).await.unwrap();
+    let state = &config.external_agent_state;
+    assert!(state.antigravity_legacy_history);
+    assert_eq!(state.options, vec![option]);
+    assert_eq!(state.commands, vec![command]);
+    assert_eq!(state.metadata.title.as_deref(), Some("Preserved Title"));
+    assert!(state.plans.is_empty());
+    assert!(state.context.is_none());
+    assert!(state.details.is_empty());
+    assert!(state.cursor_tail.is_none());
+}

@@ -1704,8 +1704,9 @@ impl SessionExecutionCommandService for SessionManager {
         session_id: i64,
         change: Option<agena_domain::ExternalAgentOptionChange>,
         preview: bool,
+        refresh: bool,
     ) -> Result<agena_domain::ExternalAgentOptions, SessionExecutionCommandError> {
-        self.inspect_external_agent_options(session_id, change, preview)
+        self.inspect_external_agent_options(session_id, change, preview, refresh)
             .await
             .map_err(command_error)
     }

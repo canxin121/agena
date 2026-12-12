@@ -25,8 +25,10 @@ const props = withDefaults(
     depth?: number
     optional?: boolean
     isSet?: boolean
+    inlineOptional?: boolean
+    hideRootTitle?: boolean
   }>(),
-  { disabled: false, depth: 0, optional: false, isSet: true },
+  { disabled: false, depth: 0, optional: false, isSet: true, inlineOptional: false, hideRootTitle: false },
 )
 
 const emit = defineEmits<{
@@ -168,7 +170,35 @@ function findVariant(node: PluginSettingsNode, value: JsonValue): PluginSettings
   )
 }
 
+function isInlineOptionalText(field: PluginSettingsNode) {
+  return (
+    props.inlineOptional &&
+    !field.required &&
+    field.default === undefined &&
+    ['text', 'path', 'url', 'duration'].includes(field.kind)
+  )
+}
+
+const showUnsetButton = computed(
+  () =>
+    props.optional &&
+    !(
+      props.inlineOptional &&
+      props.node.default === undefined &&
+      ['text', 'path', 'url', 'duration'].includes(props.node.kind) &&
+      (props.modelValue === '' || props.modelValue === undefined || props.modelValue === null)
+    ),
+)
+
+const hideHeader = computed(
+  () => props.hideRootTitle && props.depth === 0 && !hasHeaderControl.value && props.isSet && !props.node.description,
+)
+
 function setField(field: PluginSettingsNode, value: JsonValue) {
+  if (isInlineOptionalText(field) && value === '') {
+    removeField(field)
+    return
+  }
   update({ ...record.value, [field.id]: value })
 }
 
@@ -284,13 +314,16 @@ function textInputType() {
       'contract-root': depth === 0,
       'contract-branch': node.kind === 'object' || node.kind === 'tagged_variant',
       'contract-unset': !isSet,
+      'contract-no-header': hideHeader,
     }"
     :disabled="disabled"
-    :aria-labelledby="hasHeaderControl ? undefined : `${fieldId}-label`"
+    :aria-label="hideHeader ? node.title || node.id : undefined"
+    :aria-labelledby="hasHeaderControl || hideHeader ? undefined : `${fieldId}-label`"
     :data-setting-path="node.path"
   >
     <div class="contract-layout">
       <div
+        v-if="!hideHeader"
         class="contract-header"
         :class="{
           'contract-row': hasHeaderControl || !isSet,
@@ -379,7 +412,13 @@ function textInputType() {
             :minlength="node.constraints?.min_length ?? undefined"
             :maxlength="node.constraints?.max_length ?? undefined"
             :pattern="node.constraints?.pattern || undefined"
-            :placeholder="node.kind === 'secret_reference' ? $st('Host-managed secret reference') : ''"
+            :placeholder="
+              node.kind === 'secret_reference'
+                ? $st('Host-managed secret reference')
+                : inlineOptional && optional && node.default === undefined
+                  ? $st('optional')
+                  : ''
+            "
             @input="update(($event.target as HTMLInputElement).value)"
           />
 
@@ -438,7 +477,7 @@ function textInputType() {
         <div v-else-if="optional || $slots.actions" class="contract-actions">
           <slot name="actions" />
           <IconButton
-            v-if="optional"
+            v-if="showUnsetButton"
             size="sm"
             class="text-muted-foreground"
             :tooltip="unsetLabel"
@@ -450,7 +489,11 @@ function textInputType() {
       </div>
 
       <template v-if="isSet">
-        <div v-if="node.kind === 'object'" class="contract-body contract-fields">
+        <div
+          v-if="node.kind === 'object'"
+          class="contract-body contract-fields"
+          :class="{ 'contract-fields-single': fields.length === 1 }"
+        >
           <p v-if="fields.length === 0" class="text-xs text-muted-foreground">{{ $st('No fields.') }}</p>
           <PluginContractEditor
             v-for="field in fields"
@@ -462,7 +505,8 @@ function textInputType() {
             :disabled="disabled"
             :depth="depth + 1"
             :optional="!field.required"
-            :is-set="field.required || hasField(field)"
+            :is-set="field.required || hasField(field) || isInlineOptionalText(field)"
+            :inline-optional="inlineOptional"
             @update:model-value="setField(field, $event)"
             @set="enableField(field)"
             @unset="removeField(field)"
@@ -581,7 +625,11 @@ function textInputType() {
           <p v-if="selectedVariant?.description" class="mb-2 text-xs leading-relaxed text-muted-foreground">
             {{ selectedVariant.description }}
           </p>
-          <div v-if="selectedVariant" class="contract-fields">
+          <div
+            v-if="selectedVariant"
+            class="contract-fields"
+            :class="{ 'contract-fields-single': (selectedVariant.fields?.length ?? 0) === 1 }"
+          >
             <PluginContractEditor
               v-for="field in selectedVariant.fields || []"
               :key="`${selectedVariant.id}:${field.id}`"
@@ -592,7 +640,8 @@ function textInputType() {
               :disabled="disabled"
               :depth="depth + 1"
               :optional="!field.required"
-              :is-set="field.required || hasField(field)"
+              :is-set="field.required || hasField(field) || isInlineOptionalText(field)"
+              :inline-optional="inlineOptional"
               @update:model-value="setField(field, $event)"
               @set="enableField(field)"
               @unset="removeField(field)"
@@ -701,6 +750,10 @@ function textInputType() {
   @apply border-t border-border/50;
   padding-block: 0.875rem;
 }
+.contract-no-header > .contract-layout > .contract-fields > .contract-field:first-child {
+  border-block-start-width: 0;
+  padding-block-start: 0.25rem;
+}
 .contract-section {
   grid-column: 1 / -1;
   padding-block: 1.25rem 0.875rem;
@@ -764,7 +817,7 @@ function textInputType() {
 }
 
 @container plugin-field (min-width: 68rem) {
-  .contract-fields {
+  .contract-fields:not(.contract-fields-single) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .contract-card
@@ -773,6 +826,14 @@ function textInputType() {
     > .contract-field:first-child:not(.contract-section)
     + .contract-field:not(.contract-section) {
     border-block-start-width: 0;
+  }
+  .contract-no-header
+    > .contract-layout
+    > .contract-fields:not(.contract-fields-single)
+    > .contract-field:first-child:not(.contract-section)
+    + .contract-field:not(.contract-section) {
+    border-block-start-width: 0;
+    padding-block-start: 0.25rem;
   }
 }
 

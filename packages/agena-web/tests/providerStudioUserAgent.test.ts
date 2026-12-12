@@ -145,9 +145,20 @@ async function openStudio(
       return handlers.credential(url.pathname, init?.method ?? 'GET')
     }
     if (url.pathname === '/api/v1/provider-studio/draft') {
-      return Response.json(
-        providers.find(({ draft }) => draft.provider_id === url.searchParams.get('provider_id'))!.draft,
-      )
+      const requestedId = url.searchParams.get('provider_id')
+      if (!requestedId) {
+        return Response.json({
+          provider_id: '',
+          source_provider_id: null,
+          enabled: true,
+          endpoint: { base_url: null, protocol_paths: { openai: '/v1', anthropic: '/v1', gemini: '/v1beta' } },
+          auth: { method: 'core.none', credential_id: null, credential_summary: null, config: {} },
+          dialect: null,
+          network: { request_timeout_secs: 60, connect_timeout_secs: 10 },
+          adapters: {},
+        } satisfies ProviderConfigDraft)
+      }
+      return Response.json(providers.find(({ draft }) => draft.provider_id === requestedId)!.draft)
     }
     const configured = providers.find(
       ({ draft }) => url.pathname === `/api/v1/providers/${draft.provider_id}/configured-models`,
@@ -691,4 +702,348 @@ test('saved credentials are scoped to the method and can be refreshed and discon
     credential_summary: null,
     config: {},
   })
+})
+
+const coreNoneMethod: authStudio.AuthMethodDescriptor = {
+  ...gatewayMethod,
+  id: 'core.none',
+  display_name: 'No authentication',
+  description: 'Connect to a server that accepts unauthenticated requests.',
+  owner_plugin: null,
+}
+
+const coreApiKeyMethod: authStudio.AuthMethodDescriptor = {
+  ...gatewayMethod,
+  id: 'core.api_key',
+  display_name: 'API Key',
+  description: 'Use a saved API key or an environment variable.',
+  owner_plugin: null,
+  config_schema: authContract('API key settings', [
+    { id: 'env_var', path: '/env_var', title: 'Environment variable', kind: 'text' },
+    { id: 'inline_api_key', path: '/inline_api_key', title: 'Inline API key', kind: 'text', sensitive: true },
+  ]),
+  login_flows: [
+    {
+      id: 'api_key',
+      label: 'API Key',
+      kind: 'form',
+      input_schema: authContract('API Key', [
+        { id: 'api_key', path: '/api_key', title: 'API key', kind: 'text', required: true, sensitive: true },
+      ]),
+    },
+  ],
+}
+
+const apiKeySummary: authStudio.CredentialSummary = {
+  kind_label: 'API Key',
+  account_label: null,
+  account_id: null,
+  enterprise_host: null,
+  expires_at_ms: null,
+  detail: null,
+}
+
+test('new provider defaults to API Key with mutually exclusive source tabs and auto-stages the key on save', async () => {
+  const authStarts: authStudio.AuthFlowStartRequest[] = []
+  const savedProviders: ReturnType<typeof provider>[] = []
+  const credentials: authStudio.ProviderAuthCredentialResource[] = []
+  const ui = await openStudio(savedProviders, {
+    methods: [coreNoneMethod, coreApiKeyMethod],
+    credentials,
+    auth: (request) => {
+      authStarts.push(request)
+      const staged: authStudio.ProviderAuthCredentialResource = {
+        credential_id: 'cred_api_1',
+        method_id: coreApiKeyMethod.id,
+        state: { state: 'staged', expires_at_ms: 999999 },
+        summary: apiKeySummary,
+        created_at_ms: 1000,
+        updated_at_ms: 1000,
+        refresh_supported: false,
+      }
+      credentials.push(staged)
+      return Response.json({
+        flow_id: 'flow_api_1',
+        method_id: coreApiKeyMethod.id,
+        step: { kind: 'completed', credential_id: staged.credential_id, summary: apiKeySummary },
+        credential: staged,
+      })
+    },
+    save: (draft) => {
+      credentials[0] = { ...credentials[0], state: { state: 'active' } }
+      savedProviders.push({
+        draft: { ...draft, source_provider_id: draft.provider_id },
+        adapterIds: [],
+        availability: { state: 'available' },
+      })
+      return Response.json({
+        kind: 'provider_draft_saved',
+        provider_id: draft.provider_id,
+        promoted_credential_id: 'cred_api_1',
+      })
+    },
+  })
+
+  await ui.action('New provider').props!.onClick()
+  // Defaults to core.api_key, renders ONLY the API Key input without PluginContractEditor or a confusing "API Key" button.
+  expect(ui.panelNodes().find((node) => node.props?.title === 'Authentication method')?.props?.['model-value']).toBe(
+    'core.api_key',
+  )
+  expect(ui.panelNodes().some((node) => componentName(node) === 'PluginContractEditor')).toBe(false)
+  expect(ui.action('API Key')).toBeUndefined()
+  expect(ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')).toBeUndefined()
+
+  const apiKeyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')!
+  expect(apiKeyInput().props?.type).toBe('password')
+
+  ui.rename('deepseek')
+  apiKeyInput().props!['onUpdate:modelValue']('sk-live-secret')
+  await ui.saveBar()!.props!.onSave()
+
+  expect(authStarts).toEqual([
+    {
+      method_id: 'core.api_key',
+      flow_id: 'api_key',
+      config: {},
+      form_values: { api_key: 'sk-live-secret' },
+      target_provider_id: 'deepseek',
+      staged: true,
+    },
+  ])
+  expect(ui.saved[0].draft.auth).toEqual({
+    method: 'core.api_key',
+    credential_id: 'cred_api_1',
+    credential_summary: apiKeySummary,
+    config: {},
+  })
+  // After reload, shows configured status card instead of an empty API key input.
+  expect(
+    ui.panelNodes().some((node) => typeof node.children === 'string' && node.children.trim() === 'API key configured'),
+  ).toBe(true)
+  expect(ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')).toBeUndefined()
+  expect(ui.action('Replace API key')).toBeDefined()
+})
+
+test('listDraftModels auto-stages a newly typed API key before discovering models and reuses it on save', async () => {
+  let authStartCount = 0
+  const listedDrafts: ProviderConfigDraft[] = []
+  const ui = await openStudio([], {
+    methods: [coreNoneMethod, coreApiKeyMethod],
+    auth: (request) => {
+      authStartCount += 1
+      expect(request.form_values).toEqual({ api_key: 'sk-discover' })
+      return Response.json({
+        flow_id: 'flow_discover',
+        method_id: 'core.api_key',
+        step: { kind: 'completed', credential_id: 'cred_staged', summary: apiKeySummary },
+        credential: {
+          credential_id: 'cred_staged',
+          method_id: 'core.api_key',
+          state: { state: 'staged', expires_at_ms: 999999 },
+          summary: apiKeySummary,
+          created_at_ms: 1000,
+          updated_at_ms: 1000,
+          refresh_supported: false,
+        },
+      })
+    },
+    list: (draft) => {
+      listedDrafts.push(draft)
+      return Response.json({
+        provider_id: draft.provider_id,
+        adapters: [{ adapter_id: 'openai_responses', enabled: true, models: [{ id: 'gpt-5' }] }],
+      })
+    },
+  })
+
+  await ui.action('New provider').props!.onClick()
+  ui.rename('openai')
+  ui.panelNodes()
+    .find((node) => node.props?.placeholder === 'Paste your API key')!
+    .props!['onUpdate:modelValue']('sk-discover')
+  // Enable openai_responses adapter via its checkbox.
+  const adapterCheckbox = nodes(ui.row('openai_responses')).find(
+    (node) => node.type === 'input' && node.props?.type === 'checkbox',
+  )!
+  adapterCheckbox.props!.onChange()
+
+  await ui.action('List provider models').props!.onClick()
+  expect(authStartCount).toBe(1)
+  expect(listedDrafts).toHaveLength(1)
+  expect(listedDrafts[0].auth.credential_id).toBe('cred_staged')
+  expect(
+    ui
+      .panelNodes()
+      .some((node) => typeof node.children === 'string' && node.children.trim() === 'API key ready to save'),
+  ).toBe(true)
+
+  await ui.saveBar()!.props!.onSave()
+  expect(authStartCount).toBe(1)
+  expect(ui.saved[0].draft.auth.credential_id).toBe('cred_staged')
+})
+
+test('switching between API Key and Environment variable detaches vault key, warns on raw secrets, and trims env var', async () => {
+  const configured = provider('openai', coreApiKeyMethod, {})
+  configured.draft.auth = {
+    method: 'core.api_key',
+    credential_id: 'cred_existing',
+    credential_summary: apiKeySummary,
+    config: {},
+  }
+  const ui = await openStudio([configured], {
+    methods: [coreNoneMethod, coreApiKeyMethod],
+    save: (draft) => {
+      configured.draft.auth = draft.auth
+      return Response.json({ kind: 'provider_draft_saved', provider_id: draft.provider_id })
+    },
+  })
+  const hasText = (text: string) =>
+    ui.panelNodes().some((node) => typeof node.children === 'string' && node.children.trim() === text)
+  const tab = (label: string) =>
+    ui
+      .panelNodes()
+      .find(
+        (node) =>
+          componentName(node) === 'SegmentedButton' &&
+          children(node).some((child) => typeof child.children === 'string' && child.children.trim() === label),
+      )!
+
+  expect(hasText('API key configured')).toBe(true)
+  expect(ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')).toBeUndefined()
+
+  // Switch to Environment variable tab -> directly shows monospace input, detaches vault credential.
+  tab('Environment variable').props!.onClick()
+  const envInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')!
+  expect(envInput()).toBeDefined()
+  expect(hasText('API key configured')).toBe(false)
+
+  // Pasting a raw key triggers the helpful warning.
+  envInput().props!['onUpdate:modelValue']('sk-pasted-secret')
+  expect(
+    ui
+      .panelNodes()
+      .some((node) => node.props?.role === 'status' && String(node.children).includes('Switch to API Key')),
+  ).toBe(true)
+
+  // Switching back to API Key before saving restores the stashed vault credential.
+  tab('API Key').props!.onClick()
+  expect(hasText('API key configured')).toBe(true)
+
+  // Switch back to Environment variable, enter a valid name with spaces, and save.
+  tab('Environment variable').props!.onClick()
+  envInput().props!['onUpdate:modelValue']('  DEEPSEEK_API_KEY  ')
+  expect(
+    ui
+      .panelNodes()
+      .some((node) => node.props?.role === 'status' && String(node.children).includes('Switch to API Key')),
+  ).toBe(false)
+
+  await ui.saveBar()!.props!.onSave()
+  expect(ui.saved[0].draft.auth).toEqual({
+    method: 'core.api_key',
+    credential_id: null,
+    credential_summary: null,
+    config: { env_var: 'DEEPSEEK_API_KEY' },
+  })
+})
+
+test('replacing an existing API key keeps the typed key on staging failure and succeeds on retry', async () => {
+  const configured = provider('openai', coreApiKeyMethod, {})
+  configured.draft.auth = {
+    method: 'core.api_key',
+    credential_id: 'cred_old',
+    credential_summary: apiKeySummary,
+    config: {},
+  }
+  let attempt = 0
+  const ui = await openStudio([configured], {
+    methods: [coreNoneMethod, coreApiKeyMethod],
+    auth: () => {
+      attempt += 1
+      if (attempt === 1) {
+        return Response.json({
+          flow_id: 'flow_fail',
+          method_id: 'core.api_key',
+          step: { kind: 'failed', message: 'Vault is temporarily unavailable', retryable: true },
+        })
+      }
+      return Response.json({
+        flow_id: 'flow_ok',
+        method_id: 'core.api_key',
+        step: { kind: 'completed', credential_id: 'cred_new', summary: apiKeySummary },
+      })
+    },
+    save: (draft) => {
+      configured.draft.auth = draft.auth
+      return Response.json({
+        kind: 'provider_draft_saved',
+        provider_id: draft.provider_id,
+        promoted_credential_id: 'cred_new',
+      })
+    },
+  })
+
+  ui.action('Replace API key').props!.onClick()
+  const keyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')!
+  keyInput().props!['onUpdate:modelValue']('sk-replacement')
+  expect(ui.saveBar()?.props?.dirty).toBe(true)
+
+  // First save fails during staging -> provider is NOT saved and input keeps the typed key.
+  await ui.saveBar()!.props!.onSave()
+  expect(ui.saved).toHaveLength(0)
+  expect(keyInput().props?.['model-value']).toBe('sk-replacement')
+
+  // Second save succeeds and updates the provider to the new credential.
+  await ui.saveBar()!.props!.onSave()
+  expect(ui.saved).toHaveLength(1)
+  expect(ui.saved[0].draft.auth.credential_id).toBe('cred_new')
+})
+
+test('built-in non-API-key auth uses verb button labels and collapses login form behind Re-authenticate when connected', async () => {
+  const awsMethod: authStudio.AuthMethodDescriptor = {
+    ...gatewayMethod,
+    id: 'builtin.aws_sigv4',
+    display_name: 'AWS Signature Version 4',
+    description: 'Sign Amazon Bedrock requests using static credentials or the AWS credential chain.',
+    owner_plugin: null,
+    compatible_protocols: ['amazon_bedrock'],
+    config_schema: authContract('AWS settings', [
+      { id: 'region', path: '/region', title: 'AWS region', kind: 'text', default: 'us-east-1' },
+    ]),
+    login_flows: [
+      {
+        id: 'static_keys',
+        label: 'AWS Static Credentials',
+        kind: 'form',
+        input_schema: authContract('AWS credentials', [
+          { id: 'access_key_id', path: '/access_key_id', title: 'Access key ID', kind: 'text', required: true },
+        ]),
+      },
+    ],
+  }
+  const configured = provider('bedrock', awsMethod, {})
+  const ui = await openStudio([configured], {
+    methods: [awsMethod],
+    auth: () =>
+      Response.json({
+        flow_id: 'flow_aws',
+        method_id: awsMethod.id,
+        step: {
+          kind: 'completed',
+          credential_id: 'cred_aws',
+          summary: { ...apiKeySummary, kind_label: 'AWS Static Credentials' },
+        },
+      }),
+  })
+
+  expect(ui.action('Save AWS credentials')).toBeDefined()
+  expect(ui.action('AWS Static Credentials')).toBeUndefined()
+  await ui.action('Save AWS credentials').props!.onClick()
+
+  // Once connected, the login form collapses behind a Re-authenticate button.
+  expect(ui.action('Save AWS credentials')).toBeUndefined()
+  expect(ui.action('Re-authenticate')).toBeDefined()
+
+  ui.action('Re-authenticate').props!.onClick()
+  expect(ui.action('Save AWS credentials')).toBeDefined()
 })

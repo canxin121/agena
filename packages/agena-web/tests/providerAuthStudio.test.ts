@@ -3,20 +3,32 @@ import { effectScope, ref } from 'vue'
 import type { PluginSettingsContract, PluginSettingsNode } from '../src/lib/pluginOperations'
 import {
   advanceAuthFlow,
+  apiKeyEnvPlaceholder,
+  apiKeySourceForDraft,
   authFlowIsActive,
   authLink,
   browserAuthContinuation,
   compatibleAdapterIds,
+  isApiKeyAuthMethod,
+  isInvalidEnvVarName,
+  localizeAuthFlowActionLabel,
+  localizeAuthFlowLabel,
+  localizeAuthMethod,
+  localizeAuthSchema,
   nextAuthPoll,
+  normalizedApiKeyConfig,
   publicAuthConfig,
   publicAuthConfigSchema,
   settingsFormDefaults,
   settingsFormValues,
+  withApiKeyEnvVar,
+  withoutApiKeyEnvVar,
   type AuthFlowResponse,
   type AuthMethodDescriptor,
   type CredentialSummary,
   type PublicAuthFlowStep,
 } from '../src/components/settings/providerAuthStudio'
+import { settingsTextForLocale } from '../src/i18n/settingsTextCatalog'
 import { useProviderAuthFlow } from '../src/components/settings/useProviderAuthFlow'
 
 function field(
@@ -165,7 +177,10 @@ test('public auth config scrubs camelCase, acronym, and separator spellings', ()
     ' \t__API.\u0085__Key-- ': 'private',
     ...publicConfig,
   }
-  const schema = contract(Object.keys(input).map((key) => field(key, 'text')), input)
+  const schema = contract(
+    Object.keys(input).map((key) => field(key, 'text')),
+    input,
+  )
   const publicSchema = publicAuthConfigSchema(schema)!
 
   expect(publicSchema.root.fields?.map(({ id }) => id)).toEqual(['apiKeyEnv', 'region'])
@@ -320,4 +335,91 @@ test('leaving during auth startup cancels a late flow without applying it to the
     scope.stop()
     globalThis.fetch = originalFetch
   }
+})
+
+test('recognizes built-in API key methods and distinguishes vault vs environment variable sources', () => {
+  const apiKeyMethod: AuthMethodDescriptor = {
+    ...method,
+    id: 'core.api_key',
+    display_name: 'API Key',
+    description: 'Use a saved API key or an environment variable.',
+    owner_plugin: null,
+    requires_credential: false,
+    config_schema: contract([
+      field('env_var', 'text', { title: 'Environment variable' }),
+      field('inline_api_key', 'text', { title: 'Inline API key', sensitive: true }),
+    ]),
+    login_flows: [
+      {
+        id: 'api_key',
+        label: 'API Key',
+        kind: 'form',
+        input_schema: contract([field('api_key', 'text', { title: 'API key', required: true, sensitive: true })]),
+      },
+    ],
+  }
+  const clineMethod: AuthMethodDescriptor = { ...apiKeyMethod, id: 'builtin.cline', display_name: 'Cline API' }
+  const pluginApiKeyMethod: AuthMethodDescriptor = { ...apiKeyMethod, id: 'acme.api_key', owner_plugin: 'acme.auth' }
+  const noneMethod: AuthMethodDescriptor = {
+    ...apiKeyMethod,
+    id: 'core.none',
+    config_schema: contract([]),
+    login_flows: [],
+  }
+
+  expect(isApiKeyAuthMethod(apiKeyMethod)).toBe(true)
+  expect(isApiKeyAuthMethod(clineMethod)).toBe(true)
+  expect(isApiKeyAuthMethod(pluginApiKeyMethod)).toBe(false)
+  expect(isApiKeyAuthMethod(noneMethod)).toBe(false)
+  expect(isApiKeyAuthMethod(method)).toBe(false)
+
+  expect(apiKeySourceForDraft({ credential_id: null, config: {} })).toBe('vault')
+  expect(apiKeySourceForDraft({ credential_id: null, config: { env_var: 'OPENAI_API_KEY' } })).toBe('env')
+  expect(apiKeySourceForDraft({ credential_id: 'cred_1', config: { env_var: 'OPENAI_API_KEY' } })).toBe('vault')
+  expect(apiKeyEnvPlaceholder('core.api_key')).toBe('OPENAI_API_KEY')
+  expect(apiKeyEnvPlaceholder('builtin.cline')).toBe('CLINE_API_KEY')
+
+  expect(isInvalidEnvVarName('')).toBe(false)
+  expect(isInvalidEnvVarName('OPENAI_API_KEY')).toBe(false)
+  expect(isInvalidEnvVarName('_CUSTOM_KEY_2')).toBe(false)
+  expect(isInvalidEnvVarName('sk-live-secret')).toBe(true)
+  expect(isInvalidEnvVarName('OPENAI_API_KEY=sk-123')).toBe(true)
+  expect(isInvalidEnvVarName('Bearer token')).toBe(true)
+
+  expect(withApiKeyEnvVar({}, 'OPENAI_API_KEY')).toEqual({ env_var: 'OPENAI_API_KEY' })
+  expect(withApiKeyEnvVar({ env_var: 'OPENAI_API_KEY' }, '')).toEqual({})
+  expect(withoutApiKeyEnvVar({ env_var: 'OPENAI_API_KEY', extra: 1 })).toEqual({ extra: 1 })
+  expect(normalizedApiKeyConfig({ env_var: '  OPENAI_API_KEY  ' })).toEqual({ env_var: 'OPENAI_API_KEY' })
+  expect(normalizedApiKeyConfig({ env_var: '   ' })).toEqual({})
+})
+
+test('localizes built-in auth descriptors and action verbs while preserving plugin-contributed copy', () => {
+  const zh = (key: string) => settingsTextForLocale('zh-CN', key)
+  const builtinAws: AuthMethodDescriptor = {
+    ...method,
+    id: 'builtin.aws_sigv4',
+    display_name: 'AWS Signature Version 4',
+    description: 'Sign Amazon Bedrock requests using static credentials or the AWS credential chain.',
+    owner_plugin: null,
+    config_schema: contract([
+      field('region', 'text', { title: 'AWS region', default: 'us-east-1' }),
+      field('profile', 'text', { title: 'AWS profile' }),
+    ]),
+    login_flows: [
+      { id: 'static_keys', label: 'AWS Static Credentials', kind: 'form' },
+      { id: 'aws_chain', label: 'Verify AWS Credential Chain', kind: 'external_probe' },
+    ],
+  }
+  expect(localizeAuthMethod(builtinAws, zh)).toEqual({
+    label: 'AWS 签名版本 4',
+    description: '使用静态凭证或 AWS 凭证链为 Amazon Bedrock 请求签名。',
+  })
+  expect(localizeAuthFlowLabel(builtinAws, builtinAws.login_flows[0], zh)).toBe('AWS 静态凭证')
+  expect(localizeAuthFlowActionLabel(builtinAws, builtinAws.login_flows[0], false, zh)).toBe('保存 AWS 凭证')
+  expect(localizeAuthFlowActionLabel(builtinAws, builtinAws.login_flows[0], true, zh)).toBe('重试')
+  const localizedSchema = localizeAuthSchema(builtinAws, builtinAws.config_schema, zh)!
+  expect(localizedSchema.root.fields?.map((node) => node.title)).toEqual(['AWS 区域', 'AWS 配置文件'])
+
+  expect(localizeAuthMethod(method, zh)).toEqual({ label: method.display_name, description: method.description })
+  expect(localizeAuthFlowActionLabel(method, method.login_flows[0], false, zh)).toBe('Connect')
 })

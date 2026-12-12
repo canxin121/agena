@@ -3,10 +3,13 @@ import { useSettingsDraftGuard } from './useSettingsDraftGuard'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import {
   RiAddLine,
+  RiCheckLine,
   RiCloudLine,
   RiDeleteBinLine,
   RiEditLine,
   RiErrorWarningLine,
+  RiEyeLine,
+  RiEyeOffLine,
   RiPlugLine,
   RiRefreshLine,
   RiResetLeftLine,
@@ -25,7 +28,9 @@ import IconButton from '@/components/ui/IconButton.vue'
 import Input from '@/components/ui/Input.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
-import { apiJson } from '@/lib/api'
+import SegmentedButton from '@/components/ui/SegmentedButton.vue'
+import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import { apiJson, apiResponse } from '@/lib/api'
 import { mutateModelConfiguration, mutateModelConfigurationNoContent } from '@/lib/modelConfigurationApi'
 import { effectiveProviderToolMode } from '@/lib/providerToolMode'
 import { confirmAction } from '@/lib/appConfirm'
@@ -46,14 +51,29 @@ import {
   type ProviderDraftValidation,
 } from './providerStudioUserAgent'
 import {
+  apiKeyEnvPlaceholder,
+  apiKeyEnvVarValue,
+  apiKeySourceForDraft,
   authLink,
   compatibleAdapterIds,
+  isApiKeyAuthMethod,
+  isInvalidEnvVarName,
+  localizeAuthFlowActionLabel,
+  localizeAuthFlowLabel,
+  localizeAuthMethod,
+  localizeAuthSchema,
+  normalizedApiKeyConfig,
   providerAuthPath,
   providerCredentialPath,
   publicAuthConfig,
   publicAuthConfigSchema,
   settingsFormDefaults,
   settingsFormValues,
+  withApiKeyEnvVar,
+  withoutApiKeyEnvVar,
+  type ApiKeySourceMode,
+  type AuthFlowResponse,
+  type AuthFlowStartRequest,
   type AuthMethodDescriptor,
   type AuthValues,
   type CredentialSummary,
@@ -132,6 +152,13 @@ const credentialsError = ref('')
 const credentialActionError = ref('')
 const selectedFlowId = ref('')
 const startFormValues = ref<AuthValues>({})
+const apiKeySourceMode = ref<ApiKeySourceMode>('vault')
+const pendingApiKey = ref('')
+const showApiKey = ref(false)
+const replacingApiKey = ref(false)
+const reauthenticating = ref(false)
+const stashedVaultCredential = ref<{ credential_id: string; credential_summary: CredentialSummary | null } | null>(null)
+const stashedEnvVar = ref('')
 
 const editingModel = ref<{ adapterId: string; modelId: string } | null>(null)
 const modelValue = ref<LooseRecord | null>(null)
@@ -396,16 +423,25 @@ function canonicalizeModelConfig(value: JsonValue): LooseRecord {
 }
 
 const authMethod = computed(() => authMethods.value.find((method) => method.id === draft.value?.auth.method))
+const authMethodInfo = computed(() => (authMethod.value ? localizeAuthMethod(authMethod.value, st) : null))
 const authMethodOptions = computed(() =>
-  authMethods.value.map((method) => ({
-    value: method.id,
-    label: method.display_name,
-    description: method.description,
-  })),
+  authMethods.value.map((method) => {
+    const info = localizeAuthMethod(method, st)
+    return {
+      value: method.id,
+      label: info.label,
+      description: info.description,
+    }
+  }),
 )
 const configSchema = computed(() =>
   authMethod.value ? publicAuthConfigSchema(authMethod.value.config_schema) : undefined,
 )
+const localizedConfigSchema = computed(() => localizeAuthSchema(authMethod.value, configSchema.value, st))
+const isApiKeyMethod = computed(() => isApiKeyAuthMethod(authMethod.value, configSchema.value))
+const apiKeyEnvVar = computed(() => apiKeyEnvVarValue(draft.value?.auth.config))
+const apiKeyEnvVarInvalid = computed(() => isInvalidEnvVarName(apiKeyEnvVar.value))
+const apiKeyEnvVarPlaceholder = computed(() => apiKeyEnvPlaceholder(authMethod.value?.id))
 const hasAuthConfigFields = computed(() => {
   const root = configSchema.value?.root
   return root && (root.kind !== 'object' || Boolean(root.fields?.length))
@@ -413,7 +449,7 @@ const hasAuthConfigFields = computed(() => {
 const loginFlowOptions = computed(() =>
   (authMethod.value?.login_flows ?? []).map((flow) => ({
     value: flow.id,
-    label: flow.label,
+    label: localizeAuthFlowLabel(authMethod.value, flow, st),
     description: flow.description ?? undefined,
   })),
 )
@@ -421,11 +457,15 @@ const selectedLoginFlow = computed(() => {
   const flows = authMethod.value?.login_flows ?? []
   return flows.find((flow) => flow.id === selectedFlowId.value) ?? flows[0]
 })
+const localizedLoginFlowSchema = computed(() =>
+  localizeAuthSchema(authMethod.value, selectedLoginFlow.value?.input_schema, st),
+)
 const authFlow = useProviderAuthFlow({
   visible: computed(() => visible.value && Boolean(expandedProviderKey.value)),
   onCompleted(methodId, step, credential) {
     if (draft.value?.auth.method !== methodId) return
     if (credential) rememberCredential(credential)
+    reauthenticating.value = false
     attachCredential(step.credential_id, step.summary)
   },
 })
@@ -438,6 +478,16 @@ const {
   callbackInput: authCallbackInput,
 } = authFlow
 const authStep = computed(() => authFlowState.value?.step)
+const loginFlowActionLabel = computed(() =>
+  selectedLoginFlow.value
+    ? localizeAuthFlowActionLabel(
+        authMethod.value,
+        selectedLoginFlow.value,
+        Boolean(authStep.value?.kind === 'failed' && authStep.value.retryable),
+        st,
+      )
+    : '',
+)
 const browserStep = computed(() => authFlowState.value?.browser)
 const deviceStep = computed(() => authFlowState.value?.device)
 const authorizeLink = computed(() => authLink(browserStep.value?.authorize_url))
@@ -446,6 +496,18 @@ const verificationLink = computed(
 )
 const currentCredential = computed(() =>
   credentials.value.find((item) => item.credential_id === draft.value?.auth.credential_id),
+)
+const isStagedCredential = computed(
+  () => currentCredential.value?.state.state === 'staged' || authStep.value?.kind === 'completed',
+)
+const hasPendingApiKey = computed(
+  () => isApiKeyMethod.value && apiKeySourceMode.value === 'vault' && Boolean(pendingApiKey.value.trim()),
+)
+const showApiKeyInput = computed(() => !draft.value?.auth.credential_id || replacingApiKey.value)
+const showGeneralLoginFlow = computed(
+  () =>
+    Boolean(selectedLoginFlow.value) &&
+    (!draft.value?.auth.credential_id || reauthenticating.value || authStep.value?.kind === 'failed'),
 )
 const credentialSummary = computed(() => draft.value?.auth.credential_summary)
 const credentialExpiry = computed(() => {
@@ -612,6 +674,7 @@ const providerDirty = computed(() => {
   if (!String(draft.value.source_provider_id || '').trim()) return true
   return Boolean(
     editorDirty.value ||
+    pendingApiKey.value.trim() ||
     Object.values(draft.value.adapters).some((adapter) => adapter.user_agent_edit) ||
     modelJsonDirty.value ||
     pendingDeletedAdapterIds.value.size ||
@@ -750,6 +813,8 @@ function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdi
   const method = authMethods.value.find((candidate) => candidate.id === value.auth.method)
   const schema = method ? publicAuthConfigSchema(method.config_schema) : undefined
   const supported = method ? new Set(compatibleAdapterIds(method)) : null
+  const rawConfig = publicAuthConfig(value.auth.config, schema)
+  const config = isApiKeyAuthMethod(method, schema) ? normalizedApiKeyConfig(rawConfig) : rawConfig
   return {
     provider_id: value.provider_id,
     source_provider_id: value.source_provider_id,
@@ -759,7 +824,7 @@ function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdi
       method: value.auth.method,
       credential_id: value.auth.credential_id,
       credential_summary: value.auth.credential_summary,
-      config: publicAuthConfig(value.auth.config, schema),
+      config,
     },
     dialect: value.dialect,
     network: value.network,
@@ -799,6 +864,7 @@ function providerEditorStateFingerprint(
   adapterSelection: Set<string> = selectedAdapterIds.value,
   modelSelection: Set<string> = selectedModelKeys.value,
   modelConfigs: Record<string, LooseRecord> = modelConfigValues.value,
+  pendingKey: string = pendingApiKey.value,
 ): string {
   return JSON.stringify({
     draft: draftValue,
@@ -806,6 +872,7 @@ function providerEditorStateFingerprint(
     selected_adapter_ids: [...adapterSelection].sort(),
     selected_model_keys: [...modelSelection].sort(),
     model_config_values: modelConfigs,
+    pending_api_key: pendingKey,
   })
 }
 
@@ -969,6 +1036,146 @@ async function runCredentialAction(action: (generation: number) => Promise<void>
   }
 }
 
+function resetAuthEditorState(mode: ApiKeySourceMode = 'vault', envVar = '') {
+  apiKeySourceMode.value = mode
+  pendingApiKey.value = ''
+  showApiKey.value = false
+  replacingApiKey.value = false
+  reauthenticating.value = false
+  stashedVaultCredential.value = null
+  stashedEnvVar.value = envVar
+}
+
+function setApiKeySourceMode(mode: ApiKeySourceMode) {
+  if (!draft.value || !isApiKeyMethod.value || apiKeySourceMode.value === mode) return
+  void authFlow.reset()
+  credentialActionError.value = ''
+  showApiKey.value = false
+  if (mode === 'env') {
+    if (draft.value.auth.credential_id) {
+      stashedVaultCredential.value = {
+        credential_id: draft.value.auth.credential_id,
+        credential_summary: draft.value.auth.credential_summary,
+      }
+    }
+    pendingApiKey.value = ''
+    replacingApiKey.value = false
+    apiKeySourceMode.value = 'env'
+    const envVar = stashedEnvVar.value || apiKeyEnvVarValue(draft.value.auth.config)
+    updateDraft({
+      auth: {
+        ...draft.value.auth,
+        credential_id: null,
+        credential_summary: null,
+        config: withApiKeyEnvVar(draft.value.auth.config, envVar),
+      },
+    })
+    return
+  }
+  stashedEnvVar.value = apiKeyEnvVarValue(draft.value.auth.config)
+  apiKeySourceMode.value = 'vault'
+  replacingApiKey.value = false
+  const restored = stashedVaultCredential.value
+  stashedVaultCredential.value = null
+  updateDraft({
+    auth: {
+      ...draft.value.auth,
+      credential_id: restored?.credential_id ?? draft.value.auth.credential_id,
+      credential_summary: restored?.credential_summary ?? draft.value.auth.credential_summary,
+      config: withoutApiKeyEnvVar(draft.value.auth.config),
+    },
+  })
+}
+
+function setApiKeyEnvVar(value: string | number) {
+  if (!draft.value) return
+  const next = String(value)
+  stashedEnvVar.value = next
+  credentialActionError.value = ''
+  updateDraft({
+    auth: {
+      ...draft.value.auth,
+      credential_id: null,
+      credential_summary: null,
+      config: withApiKeyEnvVar(draft.value.auth.config, next),
+    },
+  })
+}
+
+function setPendingApiKey(value: string | number) {
+  pendingApiKey.value = String(value)
+  credentialActionError.value = ''
+  error.value = ''
+  invalidateModelListing()
+}
+
+function startReplaceApiKey() {
+  replacingApiKey.value = true
+  pendingApiKey.value = ''
+  showApiKey.value = false
+  credentialActionError.value = ''
+}
+
+function cancelReplaceApiKey() {
+  replacingApiKey.value = false
+  pendingApiKey.value = ''
+  showApiKey.value = false
+  credentialActionError.value = ''
+}
+
+async function stagePendingApiKey(): Promise<boolean> {
+  if (!draft.value || !isApiKeyMethod.value || apiKeySourceMode.value !== 'vault') return false
+  const rawKey = pendingApiKey.value.trim()
+  if (!rawKey) return false
+  const method = authMethod.value
+  const loginFlow = method?.login_flows[0]
+  if (!method || !loginFlow) return false
+  const targetProviderId = draft.value.provider_id.trim()
+  const request: AuthFlowStartRequest = {
+    method_id: method.id,
+    flow_id: loginFlow.id,
+    config: publicAuthConfig(withoutApiKeyEnvVar(draft.value.auth.config), configSchema.value),
+    form_values: { api_key: rawKey },
+    ...(targetProviderId ? { target_provider_id: targetProviderId } : {}),
+    staged: true,
+  }
+  const response = await apiJson<AuthFlowResponse>(`${providerAuthPath}/flows/start`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
+    signal: AbortSignal.timeout(60_000),
+  })
+  if (response.step.kind === 'failed') {
+    throw new Error(response.step.message)
+  }
+  if (response.step.kind !== 'completed') {
+    if (response.flow_id) {
+      void apiResponse(`${providerAuthPath}/flows/${encodeURIComponent(response.flow_id)}`, { method: 'DELETE' }).catch(
+        () => {},
+      )
+    }
+    throw new Error(st('Failed to store API key.'))
+  }
+  if (response.credential) rememberCredential(response.credential)
+  if (!draft.value || draft.value.auth.method !== method.id) return false
+  draft.value = {
+    ...draft.value,
+    auth: {
+      ...draft.value.auth,
+      credential_id: response.step.credential_id,
+      credential_summary: response.step.summary,
+      config: withoutApiKeyEnvVar(draft.value.auth.config),
+    },
+  }
+  pendingApiKey.value = ''
+  showApiKey.value = false
+  replacingApiKey.value = false
+  stashedVaultCredential.value = null
+  credentialActionError.value = ''
+  markEditorDirty()
+  return true
+}
+
 function chooseCredential(id: string) {
   return runCredentialAction(async (generation) => {
     const credential = await apiJson<ProviderAuthCredentialResource>(providerCredentialPath(id))
@@ -977,6 +1184,23 @@ function chooseCredential(id: string) {
       throw new Error(st('The selected credential is unavailable.'))
     }
     rememberCredential(credential)
+    if (draft.value && isApiKeyMethod.value) {
+      apiKeySourceMode.value = 'vault'
+      pendingApiKey.value = ''
+      showApiKey.value = false
+      replacingApiKey.value = false
+      stashedVaultCredential.value = null
+      updateDraft({
+        auth: {
+          ...draft.value.auth,
+          credential_id: credential.credential_id,
+          credential_summary: credential.summary,
+          config: withoutApiKeyEnvVar(draft.value.auth.config),
+        },
+      })
+      return
+    }
+    reauthenticating.value = false
     attachCredential(credential.credential_id, credential.summary)
   })
 }
@@ -1002,18 +1226,26 @@ function refreshCredential() {
 function disconnectCredential() {
   const id = draft.value?.auth.credential_id
   if (!id) return
+  const staged = currentCredential.value?.state.state === 'staged'
   return runCredentialAction(async (generation) => {
-    const confirmed = await confirmAction({
-      title: st('Disconnect credential?'),
-      description: st('This removes the credential from every provider that uses it.'),
-      confirmText: st('Disconnect'),
-    })
-    if (!confirmed || generation !== draftRequestGeneration) return
+    if (!staged) {
+      const confirmed = await confirmAction({
+        title: st('Disconnect credential?'),
+        description: st('This removes the credential from every provider that uses it.'),
+        confirmText: st('Disconnect'),
+      })
+      if (!confirmed || generation !== draftRequestGeneration) return
+    }
     await mutateModelConfigurationNoContent(providerCredentialPath(id), { method: 'DELETE' })
     if (generation !== draftRequestGeneration || draft.value?.auth.credential_id !== id) return
     credentials.value = credentials.value.filter((item) => item.credential_id !== id)
+    replacingApiKey.value = false
+    pendingApiKey.value = ''
+    showApiKey.value = false
+    reauthenticating.value = false
+    stashedVaultCredential.value = null
     attachCredential(null, null)
-    await loadProviders()
+    if (!staged) await loadProviders()
   })
 }
 
@@ -1051,16 +1283,25 @@ async function loadDraft(providerId?: string) {
   void authFlow.reset()
   credentialActionError.value = ''
   selectedFlowId.value = ''
+  resetAuthEditorState()
   resetStartForm()
   try {
     const query = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : ''
     const nextDraft = await apiJson<ProviderConfigDraft>(`/api/v1/provider-studio/draft${query}`)
     if (requestGeneration !== draftRequestGeneration) return
+    if (
+      !providerId &&
+      nextDraft.auth.method === 'core.none' &&
+      authMethods.value.some((candidate) => candidate.id === 'core.api_key')
+    ) {
+      nextDraft.auth.method = 'core.api_key'
+    }
     const method = authMethods.value.find((candidate) => candidate.id === nextDraft.auth.method)
     const schema = method ? publicAuthConfigSchema(method.config_schema) : undefined
     const defaults = !providerId && schema ? settingsFormDefaults(schema) : {}
     nextDraft.auth.config = publicAuthConfig({ ...defaults, ...nextDraft.auth.config }, schema)
     draft.value = nextDraft
+    resetAuthEditorState(apiKeySourceForDraft(nextDraft.auth), apiKeyEnvVarValue(nextDraft.auth.config))
     selectedProviderId.value = providerId || ''
     const summary = providers.value.find((item) => item.provider_id === providerId)
     let configuredAdapters: AdapterModels[] = []
@@ -1127,8 +1368,13 @@ async function listDraftModels() {
   listingModels.value = true
   mutationBusy.value = true
   error.value = ''
+  credentialActionError.value = ''
   adapterValidation.value = null
   try {
+    if (hasPendingApiKey.value) {
+      await stagePendingApiKey()
+      if (requestGeneration !== modelListingGeneration || !draft.value) return
+    }
     const adapterIds = [...selectedAdapterIds.value]
     const draftSnapshot = providerDraftForRequest(draft.value, true)
     const response = await apiJson<AdapterModelsResponse>('/api/v1/provider-studio/draft/models', {
@@ -1226,6 +1472,7 @@ function setAuthMethod(id: string) {
   void authFlow.reset()
   credentialActionError.value = ''
   selectedFlowId.value = ''
+  resetAuthEditorState('vault', '')
   const schema = publicAuthConfigSchema(method.config_schema)
   const supported = new Set(compatibleAdapterIds(method))
   const adapters = Object.fromEntries(
@@ -1289,8 +1536,6 @@ async function saveDraft() {
       return
     }
   }
-  const draftSnapshot = clone(draft.value)
-  const submittedDraftJson = JSON.stringify(draftSnapshot)
   const submittedDraftGeneration = draftRequestGeneration
   const adapterModelsSnapshot = clone(adapterModels.value)
   const selectedAdapterIdsSnapshot = [...selectedAdapterIds.value]
@@ -1298,18 +1543,26 @@ async function saveDraft() {
   const modelConfigValuesSnapshot = clone(modelConfigValues.value)
   const deletedAdapterIdsSnapshot = [...pendingDeletedAdapterIds.value]
   const deletedModelKeysSnapshot = [...pendingDeletedModelKeys.value]
-  const submittedEditorState = providerEditorStateFingerprint(
-    draftSnapshot,
-    adapterModelsSnapshot,
-    new Set(selectedAdapterIdsSnapshot),
-    new Set(selectedModelKeysSnapshot),
-    modelConfigValuesSnapshot,
-  )
   saving.value = true
   mutationBusy.value = true
   error.value = ''
+  credentialActionError.value = ''
   adapterValidation.value = null
   try {
+    if (hasPendingApiKey.value) {
+      await stagePendingApiKey()
+      if (!draft.value || submittedDraftGeneration !== draftRequestGeneration) return
+    }
+    const draftSnapshot = clone(draft.value)
+    const submittedDraftJson = JSON.stringify(draftSnapshot)
+    const submittedEditorState = providerEditorStateFingerprint(
+      draftSnapshot,
+      adapterModelsSnapshot,
+      new Set(selectedAdapterIdsSnapshot),
+      new Set(selectedModelKeysSnapshot),
+      modelConfigValuesSnapshot,
+      '',
+    )
     const response = await mutateModelConfiguration<ProviderStudioSaveResult>('/api/v1/provider-studio/save', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1405,6 +1658,7 @@ async function deleteProvider() {
       if (nextProviderId) await loadDraft(nextProviderId)
       else {
         void authFlow.reset()
+        resetAuthEditorState()
         draft.value = null
         adapterValidation.value = null
         expandedProviderKey.value = ''
@@ -2214,6 +2468,7 @@ async function discardProviderChanges() {
   if (firstProviderId) await loadDraft(firstProviderId)
   else {
     void authFlow.reset()
+    resetAuthEditorState()
     draft.value = null
     adapterValidation.value = null
     expandedProviderKey.value = ''
@@ -2507,227 +2762,421 @@ onBeforeUnmount(() => {
                   :disabled="authMethodOptions.length === 0"
                   @update:model-value="setAuthMethod"
                 />
-                <p v-if="authMethod?.description" class="text-xs text-muted-foreground">{{ authMethod.description }}</p>
+                <p v-if="authMethodInfo?.description" class="text-xs text-muted-foreground">
+                  {{ authMethodInfo.description }}
+                </p>
                 <p v-if="authMethodsError || !authMethod" class="text-xs text-destructive" role="alert">
                   {{ authMethodsError || $st('This authentication method is unavailable.') }}
                 </p>
               </div>
-              <PluginContractEditor
-                v-if="hasAuthConfigFields && configSchema"
-                :key="draft.auth.method"
-                :node="configSchema.root"
-                :model-value="draft.auth.config"
-                :disabled="mutationBusy"
-                @update:model-value="setAuthConfig"
-              />
 
-              <div
-                v-if="draft.auth.credential_id || authMethod?.requires_credential || savedCredentialOptions.length"
-                class="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3"
-              >
-                <div
-                  v-if="draft.auth.credential_id || authMethod?.requires_credential"
-                  class="flex flex-wrap items-start justify-between gap-2"
-                >
-                  <div class="min-w-0 space-y-1">
-                    <p class="break-words text-sm font-medium">
-                      {{
-                        credentialSummary
-                          ? credentialLabel(credentialSummary)
-                          : draft.auth.credential_id || $st('Sign-in required')
-                      }}
-                    </p>
-                    <p v-if="credentialSummary" class="break-words text-xs text-muted-foreground">
-                      {{
-                        [credentialSummary.kind_label, credentialSummary.enterprise_host, credentialSummary.detail]
-                          .filter(Boolean)
-                          .join(' · ')
-                      }}
-                    </p>
-                    <p v-if="credentialExpiry" class="text-xs text-muted-foreground">
-                      {{ $st('Expires {time}', { time: credentialExpiry }) }}
-                    </p>
-                    <p
-                      v-if="currentCredential?.state.state === 'staged' || authStep?.kind === 'completed'"
-                      class="text-xs text-muted-foreground"
-                    >
-                      {{ $st('Save the provider to use this credential.') }}
-                    </p>
-                  </div>
-                  <div v-if="draft.auth.credential_id" class="flex flex-wrap gap-2">
-                    <Button
-                      v-if="authMethod?.supports_refresh && currentCredential?.refresh_supported !== false"
-                      variant="outline"
+              <template v-if="isApiKeyMethod">
+                <div class="grid min-w-0 gap-1.5">
+                  <span class="text-xs text-muted-foreground">{{ $st('Key source') }}</span>
+                  <SegmentedControl class="grid-cols-2 sm:max-w-md" :aria-label="$st('Key source')">
+                    <SegmentedButton
                       size="sm"
-                      :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                      @click="refreshCredential"
+                      :active="apiKeySourceMode === 'vault'"
+                      @click="setApiKeySourceMode('vault')"
                     >
-                      {{ $st('Refresh credential') }}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                      @click="disconnectCredential"
-                    >
-                      {{ $st('Disconnect') }}
-                    </Button>
-                  </div>
+                      {{ $st('API Key') }}
+                    </SegmentedButton>
+                    <SegmentedButton size="sm" :active="apiKeySourceMode === 'env'" @click="setApiKeySourceMode('env')">
+                      {{ $st('Environment variable') }}
+                    </SegmentedButton>
+                  </SegmentedControl>
                 </div>
-                <OptionPicker
-                  v-if="savedCredentialOptions.length"
-                  model-value=""
-                  :options="savedCredentialOptions"
-                  :include-empty="false"
-                  :placeholder="$st('Use a saved credential')"
-                  :title="$st('Use a saved credential')"
-                  :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                  @update:model-value="chooseCredential"
-                />
-                <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
-                  {{ credentialActionError || credentialsError }}
-                </p>
-              </div>
 
-              <div
-                v-if="authFlowError || authStep?.kind === 'failed'"
-                class="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-                role="alert"
-              >
-                {{ authFlowError || (authStep?.kind === 'failed' ? authStep.message : '') }}
-              </div>
-              <div
-                v-if="authFlowActive || authFlowBusy"
-                class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
-                :aria-busy="authFlowBusy"
-              >
-                <template v-if="authStep?.kind === 'prompt_form'">
-                  <div class="space-y-1">
-                    <p class="text-sm font-medium">{{ authStep.title }}</p>
-                    <p v-if="authStep.description" class="text-xs text-muted-foreground">{{ authStep.description }}</p>
+                <div v-if="apiKeySourceMode === 'vault'" class="grid min-w-0 gap-3">
+                  <div
+                    v-if="!showApiKeyInput && draft.auth.credential_id"
+                    class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 p-3"
+                  >
+                    <div class="min-w-0 space-y-1">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="inline-flex items-center gap-1.5 text-sm font-medium">
+                          <RiCheckLine class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          {{ isStagedCredential ? $st('API key ready to save') : $st('API key configured') }}
+                        </span>
+                        <span
+                          v-if="isStagedCredential"
+                          class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+                        >
+                          {{ $st('Pending save') }}
+                        </span>
+                      </div>
+                      <p class="break-words text-xs text-muted-foreground">
+                        {{
+                          isStagedCredential
+                            ? $st('Save the provider to activate this API key.')
+                            : $st('Stored encrypted in Agena credential vault.')
+                        }}
+                      </p>
+                      <p
+                        v-if="
+                          credentialSummary &&
+                          (credentialSummary.account_label || credentialSummary.account_id || credentialSummary.detail)
+                        "
+                        class="break-words text-xs text-muted-foreground"
+                      >
+                        {{
+                          [credentialSummary.account_label || credentialSummary.account_id, credentialSummary.detail]
+                            .filter(Boolean)
+                            .join(' · ')
+                        }}
+                      </p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" :disabled="mutationBusy" @click="startReplaceApiKey">
+                        {{ $st('Replace API key') }}
+                      </Button>
+                      <Button variant="outline" size="sm" :disabled="mutationBusy" @click="disconnectCredential">
+                        {{ isStagedCredential ? $st('Remove') : $st('Disconnect') }}
+                      </Button>
+                    </div>
                   </div>
-                  <PluginContractEditor
-                    :key="authFlowState?.stepNumber"
-                    :node="authStep.schema.root"
-                    :model-value="authPromptValues"
-                    :disabled="authFlowBusy"
-                    @update:model-value="authPromptValues = $event"
-                  />
-                </template>
-                <div v-if="browserStep" class="grid min-w-0 gap-2">
-                  <div class="space-y-1">
-                    <p class="text-sm font-medium">{{ $st('Browser authorization is pending') }}</p>
-                    <p
-                      v-if="browserStep.instructions || browserStep.callback_mode === 'manual_paste'"
-                      class="text-xs text-muted-foreground"
-                    >
-                      {{
-                        browserStep.instructions ||
-                        $st(
-                          'Open the authorization link, finish signing in, then paste the complete callback URL here.',
-                        )
-                      }}
+
+                  <div v-else class="grid min-w-0 gap-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <label :for="`${userAgentId}-api-key`" class="text-xs text-muted-foreground">
+                        {{ replacingApiKey ? $st('New API key') : $st('API Key') }}
+                      </label>
+                      <Button
+                        v-if="replacingApiKey"
+                        variant="ghost"
+                        size="sm"
+                        class="h-6 px-2 text-xs"
+                        :disabled="mutationBusy"
+                        @click="cancelReplaceApiKey"
+                      >
+                        {{ $st('Cancel') }}
+                      </Button>
+                    </div>
+                    <div class="relative flex min-w-0 items-center">
+                      <Input
+                        :id="`${userAgentId}-api-key`"
+                        :model-value="pendingApiKey"
+                        :type="showApiKey ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        spellcheck="false"
+                        class="pr-9 font-mono"
+                        :placeholder="$st('Paste your API key')"
+                        @update:model-value="setPendingApiKey"
+                      />
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        class="absolute right-1"
+                        :tooltip="showApiKey ? $st('Hide API key') : $st('Show API key')"
+                        :aria-label="showApiKey ? $st('Hide API key') : $st('Show API key')"
+                        @click="showApiKey = !showApiKey"
+                      >
+                        <RiEyeOffLine v-if="showApiKey" class="h-4 w-4" />
+                        <RiEyeLine v-else class="h-4 w-4" />
+                      </IconButton>
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                      {{ $st('Stored encrypted in the credential vault and saved automatically with the provider.') }}
                     </p>
                   </div>
-                  <a
-                    v-if="authorizeLink"
-                    :href="authorizeLink"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="w-fit text-sm text-primary underline underline-offset-2"
-                    >{{ $st('Open authorization page') }}</a
-                  >
-                  <p v-else class="text-xs text-destructive" role="alert">
-                    {{ $st('The service returned an invalid authorization URL.') }}
-                  </p>
-                  <label
-                    v-if="browserStep.callback_mode === 'manual_paste' && authStep?.kind === 'open_browser'"
-                    class="grid min-w-0 gap-1.5"
-                  >
-                    <span class="text-xs text-muted-foreground">{{ $st('Callback URL or authorization code') }}</span>
-                    <Input
-                      :model-value="authCallbackInput"
-                      type="password"
-                      autocomplete="off"
-                      spellcheck="false"
-                      :disabled="authFlowBusy"
-                      @update:model-value="authCallbackInput = String($event)"
-                      @keydown.enter.prevent="authFlow.submitCallback"
+
+                  <div v-if="savedCredentialOptions.length" class="grid min-w-0 gap-1.5">
+                    <span class="text-xs text-muted-foreground">{{ $st('Use a saved credential') }}</span>
+                    <OptionPicker
+                      model-value=""
+                      :options="savedCredentialOptions"
+                      :include-empty="false"
+                      :placeholder="$st('Use a saved credential')"
+                      :title="$st('Use a saved credential')"
+                      :disabled="mutationBusy"
+                      @update:model-value="chooseCredential"
                     />
+                  </div>
+
+                  <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
+                    {{ credentialActionError || credentialsError }}
+                  </p>
+                </div>
+
+                <div v-else class="grid min-w-0 gap-1.5">
+                  <label :for="`${userAgentId}-api-key-env`" class="text-xs text-muted-foreground">
+                    {{ $st('Environment variable') }}
                   </label>
-                </div>
-                <div v-if="deviceStep" class="grid min-w-0 gap-2">
-                  <p class="text-sm font-medium">{{ $st('Device authorization is pending') }}</p>
-                  <a
-                    v-if="verificationLink"
-                    :href="verificationLink"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="w-fit text-sm text-primary underline underline-offset-2"
-                    >{{ $st('Open verification page') }}</a
-                  >
-                  <p v-else class="text-xs text-destructive" role="alert">
-                    {{ $st('The service returned an invalid authorization URL.') }}
-                  </p>
+                  <Input
+                    :id="`${userAgentId}-api-key-env`"
+                    :model-value="apiKeyEnvVar"
+                    class="font-mono"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :placeholder="apiKeyEnvVarPlaceholder"
+                    @update:model-value="setApiKeyEnvVar"
+                  />
                   <p class="text-xs text-muted-foreground">
-                    {{ $st('Code:') }}
-                    <code class="select-all font-mono text-sm text-foreground">{{ deviceStep.user_code }}</code>
+                    {{
+                      $st(
+                        'Reads the API key from this environment variable at runtime without saving the secret in config.',
+                      )
+                    }}
+                  </p>
+                  <p
+                    v-if="apiKeyEnvVarInvalid"
+                    class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                    role="status"
+                  >
+                    {{
+                      $st(
+                        'Enter the environment variable name rather than the secret itself. Switch to API Key to paste a key directly.',
+                      )
+                    }}
                   </p>
                 </div>
-                <p
-                  v-if="authStep?.kind === 'pending' || (!authStep && authFlowBusy)"
-                  class="text-xs text-muted-foreground"
-                  role="status"
-                >
-                  {{ authStep?.kind === 'pending' ? authStep.message || $st('Waiting…') : $st('Working…') }}
-                </p>
-                <div class="flex flex-wrap gap-2">
-                  <Button
-                    v-if="authStep?.kind === 'prompt_form'"
-                    size="sm"
-                    :disabled="authFlowBusy"
-                    @click="authFlow.submitPrompt"
-                  >
-                    {{ $st('Continue auth') }}
-                  </Button>
-                  <Button
-                    v-if="authStep?.kind === 'open_browser' && browserStep?.callback_mode === 'manual_paste'"
-                    size="sm"
-                    :disabled="authFlowBusy || !authCallbackInput.trim()"
-                    @click="authFlow.submitCallback"
-                  >
-                    {{ $st('Complete sign-in') }}
-                  </Button>
-                  <Button variant="ghost" size="sm" @click="cancelAuth">
-                    {{ $st('Cancel sign-in') }}
-                  </Button>
-                </div>
-              </div>
-              <div v-else-if="selectedLoginFlow" class="grid min-w-0 gap-3">
-                <OptionPicker
-                  v-if="loginFlowOptions.length > 1"
-                  :model-value="selectedLoginFlow.id"
-                  :options="loginFlowOptions"
-                  :include-empty="false"
-                  :title="$st('Auth login method')"
-                  @update:model-value="selectedFlowId = $event"
-                />
-                <p v-if="selectedLoginFlow.description" class="text-xs text-muted-foreground">
-                  {{ selectedLoginFlow.description }}
-                </p>
+              </template>
+
+              <template v-else>
                 <PluginContractEditor
-                  v-if="selectedLoginFlow.input_schema"
-                  :key="selectedLoginFlow.id"
-                  :node="selectedLoginFlow.input_schema.root"
-                  :model-value="startFormValues"
-                  @update:model-value="startFormValues = $event"
+                  v-if="hasAuthConfigFields && localizedConfigSchema"
+                  :key="draft.auth.method"
+                  :node="localizedConfigSchema.root"
+                  :model-value="draft.auth.config"
+                  :disabled="mutationBusy"
+                  inline-optional
+                  @update:model-value="setAuthConfig"
                 />
-                <div>
-                  <Button size="sm" variant="outline" @click="startAuth">
-                    {{ authStep?.kind === 'failed' && authStep.retryable ? $st('Retry') : selectedLoginFlow.label }}
-                  </Button>
+
+                <div
+                  v-if="draft.auth.credential_id || authMethod?.requires_credential || savedCredentialOptions.length"
+                  class="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3"
+                >
+                  <div
+                    v-if="draft.auth.credential_id || authMethod?.requires_credential"
+                    class="flex flex-wrap items-start justify-between gap-2"
+                  >
+                    <div class="min-w-0 space-y-1">
+                      <p class="break-words text-sm font-medium">
+                        {{
+                          credentialSummary
+                            ? credentialLabel(credentialSummary)
+                            : draft.auth.credential_id || $st('Sign-in required')
+                        }}
+                      </p>
+                      <p v-if="credentialSummary" class="break-words text-xs text-muted-foreground">
+                        {{
+                          [credentialSummary.kind_label, credentialSummary.enterprise_host, credentialSummary.detail]
+                            .filter(Boolean)
+                            .join(' · ')
+                        }}
+                      </p>
+                      <p v-if="credentialExpiry" class="text-xs text-muted-foreground">
+                        {{ $st('Expires {time}', { time: credentialExpiry }) }}
+                      </p>
+                      <p v-if="isStagedCredential" class="text-xs text-muted-foreground">
+                        {{ $st('Save the provider to use this credential.') }}
+                      </p>
+                    </div>
+                    <div v-if="draft.auth.credential_id" class="flex flex-wrap gap-2">
+                      <Button
+                        v-if="authMethod?.supports_refresh && currentCredential?.refresh_supported !== false"
+                        variant="outline"
+                        size="sm"
+                        :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                        @click="refreshCredential"
+                      >
+                        {{ $st('Refresh credential') }}
+                      </Button>
+                      <Button
+                        v-if="selectedLoginFlow && !authFlowActive && !authFlowBusy && !reauthenticating"
+                        variant="outline"
+                        size="sm"
+                        :disabled="mutationBusy"
+                        @click="reauthenticating = true"
+                      >
+                        {{ $st('Re-authenticate') }}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                        @click="disconnectCredential"
+                      >
+                        {{ $st('Disconnect') }}
+                      </Button>
+                    </div>
+                  </div>
+                  <OptionPicker
+                    v-if="savedCredentialOptions.length"
+                    model-value=""
+                    :options="savedCredentialOptions"
+                    :include-empty="false"
+                    :placeholder="$st('Use a saved credential')"
+                    :title="$st('Use a saved credential')"
+                    :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                    @update:model-value="chooseCredential"
+                  />
+                  <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
+                    {{ credentialActionError || credentialsError }}
+                  </p>
                 </div>
-              </div>
+
+                <div
+                  v-if="authFlowError || authStep?.kind === 'failed'"
+                  class="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+                  role="alert"
+                >
+                  {{ authFlowError || (authStep?.kind === 'failed' ? authStep.message : '') }}
+                </div>
+                <div
+                  v-if="authFlowActive || authFlowBusy"
+                  class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
+                  :aria-busy="authFlowBusy"
+                >
+                  <template v-if="authStep?.kind === 'prompt_form'">
+                    <div class="space-y-1">
+                      <p class="text-sm font-medium">{{ authStep.title }}</p>
+                      <p v-if="authStep.description" class="text-xs text-muted-foreground">
+                        {{ authStep.description }}
+                      </p>
+                    </div>
+                    <PluginContractEditor
+                      :key="authFlowState?.stepNumber"
+                      :node="authStep.schema.root"
+                      :model-value="authPromptValues"
+                      :disabled="authFlowBusy"
+                      inline-optional
+                      hide-root-title
+                      @update:model-value="authPromptValues = $event"
+                    />
+                  </template>
+                  <div v-if="browserStep" class="grid min-w-0 gap-2">
+                    <div class="space-y-1">
+                      <p class="text-sm font-medium">{{ $st('Browser authorization is pending') }}</p>
+                      <p
+                        v-if="browserStep.instructions || browserStep.callback_mode === 'manual_paste'"
+                        class="text-xs text-muted-foreground"
+                      >
+                        {{
+                          browserStep.instructions ||
+                          $st(
+                            'Open the authorization link, finish signing in, then paste the complete callback URL here.',
+                          )
+                        }}
+                      </p>
+                    </div>
+                    <a
+                      v-if="authorizeLink"
+                      :href="authorizeLink"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="w-fit text-sm text-primary underline underline-offset-2"
+                      >{{ $st('Open authorization page') }}</a
+                    >
+                    <p v-else class="text-xs text-destructive" role="alert">
+                      {{ $st('The service returned an invalid authorization URL.') }}
+                    </p>
+                    <label
+                      v-if="browserStep.callback_mode === 'manual_paste' && authStep?.kind === 'open_browser'"
+                      class="grid min-w-0 gap-1.5"
+                    >
+                      <span class="text-xs text-muted-foreground">{{ $st('Callback URL or authorization code') }}</span>
+                      <Input
+                        :model-value="authCallbackInput"
+                        type="password"
+                        autocomplete="off"
+                        spellcheck="false"
+                        :disabled="authFlowBusy"
+                        @update:model-value="authCallbackInput = String($event)"
+                        @keydown.enter.prevent="authFlow.submitCallback"
+                      />
+                    </label>
+                  </div>
+                  <div v-if="deviceStep" class="grid min-w-0 gap-2">
+                    <p class="text-sm font-medium">{{ $st('Device authorization is pending') }}</p>
+                    <a
+                      v-if="verificationLink"
+                      :href="verificationLink"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="w-fit text-sm text-primary underline underline-offset-2"
+                      >{{ $st('Open verification page') }}</a
+                    >
+                    <p v-else class="text-xs text-destructive" role="alert">
+                      {{ $st('The service returned an invalid authorization URL.') }}
+                    </p>
+                    <p class="text-xs text-muted-foreground">
+                      {{ $st('Code:') }}
+                      <code class="select-all font-mono text-sm text-foreground">{{ deviceStep.user_code }}</code>
+                    </p>
+                  </div>
+                  <p
+                    v-if="authStep?.kind === 'pending' || (!authStep && authFlowBusy)"
+                    class="text-xs text-muted-foreground"
+                    role="status"
+                  >
+                    {{ authStep?.kind === 'pending' ? authStep.message || $st('Waiting…') : $st('Working…') }}
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <Button
+                      v-if="authStep?.kind === 'prompt_form'"
+                      size="sm"
+                      :disabled="authFlowBusy"
+                      @click="authFlow.submitPrompt"
+                    >
+                      {{ $st('Continue auth') }}
+                    </Button>
+                    <Button
+                      v-if="authStep?.kind === 'open_browser' && browserStep?.callback_mode === 'manual_paste'"
+                      size="sm"
+                      :disabled="authFlowBusy || !authCallbackInput.trim()"
+                      @click="authFlow.submitCallback"
+                    >
+                      {{ $st('Complete sign-in') }}
+                    </Button>
+                    <Button variant="ghost" size="sm" @click="cancelAuth">
+                      {{ $st('Cancel sign-in') }}
+                    </Button>
+                  </div>
+                </div>
+                <div
+                  v-else-if="showGeneralLoginFlow && selectedLoginFlow"
+                  class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
+                >
+                  <div v-if="loginFlowOptions.length > 1" class="grid min-w-0 gap-1.5">
+                    <span class="text-xs text-muted-foreground">{{ $st('Sign-in method') }}</span>
+                    <OptionPicker
+                      :model-value="selectedLoginFlow.id"
+                      :options="loginFlowOptions"
+                      :include-empty="false"
+                      :title="$st('Auth login method')"
+                      @update:model-value="selectedFlowId = $event"
+                    />
+                  </div>
+                  <p v-if="selectedLoginFlow.description" class="text-xs text-muted-foreground">
+                    {{ selectedLoginFlow.description }}
+                  </p>
+                  <PluginContractEditor
+                    v-if="localizedLoginFlowSchema"
+                    :key="selectedLoginFlow.id"
+                    :node="localizedLoginFlowSchema.root"
+                    :model-value="startFormValues"
+                    inline-optional
+                    hide-root-title
+                    @update:model-value="startFormValues = $event"
+                  />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" :disabled="mutationBusy" @click="startAuth">
+                      {{ loginFlowActionLabel }}
+                    </Button>
+                    <Button
+                      v-if="reauthenticating && draft.auth.credential_id"
+                      size="sm"
+                      variant="ghost"
+                      :disabled="mutationBusy"
+                      @click="reauthenticating = false"
+                    >
+                      {{ $st('Cancel') }}
+                    </Button>
+                  </div>
+                </div>
+              </template>
             </div>
           </SettingsCard>
 

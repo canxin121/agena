@@ -389,3 +389,270 @@ export function authLink(value: string | null | undefined): string | undefined {
     ? url.href
     : undefined
 }
+
+export type ApiKeySourceMode = 'vault' | 'env'
+
+export type SettingsTranslator = (source: string) => string
+
+export function isApiKeyAuthMethod(
+  method: AuthMethodDescriptor | undefined,
+  configSchema?: PluginSettingsContract | null,
+): boolean {
+  if (!method || method.owner_plugin !== null) return false
+  if (method.login_flows.length !== 1) return false
+  const [loginFlow] = method.login_flows
+  if (loginFlow.id !== 'api_key' || loginFlow.kind !== 'form') return false
+  const inputFields = loginFlow.input_schema?.root.kind === 'object' ? (loginFlow.input_schema.root.fields ?? []) : []
+  if (inputFields.length !== 1 || inputFields[0].id !== 'api_key' || inputFields[0].kind !== 'text') return false
+  const effectiveConfigSchema = configSchema === undefined ? publicAuthConfigSchema(method.config_schema) : configSchema
+  const configFields = effectiveConfigSchema?.root.kind === 'object' ? (effectiveConfigSchema.root.fields ?? []) : []
+  return configFields.length === 1 && configFields[0].id === 'env_var' && configFields[0].kind === 'text'
+}
+
+export function apiKeyEnvVarValue(config: AuthValues | undefined): string {
+  return typeof config?.env_var === 'string' ? config.env_var : ''
+}
+
+export function apiKeySourceForDraft(
+  auth: { credential_id: string | null; config: AuthValues } | undefined,
+): ApiKeySourceMode {
+  if (!auth) return 'vault'
+  if (auth.credential_id) return 'vault'
+  return apiKeyEnvVarValue(auth.config).trim() ? 'env' : 'vault'
+}
+
+export function apiKeyEnvPlaceholder(methodId: string | undefined): string {
+  return methodId === 'builtin.cline' ? 'CLINE_API_KEY' : 'OPENAI_API_KEY'
+}
+
+export function isInvalidEnvVarName(value: string): boolean {
+  const trimmed = value.trim()
+  return Boolean(trimmed) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)
+}
+
+export function withApiKeyEnvVar(config: AuthValues, envVar: string): AuthValues {
+  const next = { ...config }
+  if (envVar) next.env_var = envVar
+  else delete next.env_var
+  return next
+}
+
+export function withoutApiKeyEnvVar(config: AuthValues): AuthValues {
+  const next = { ...config }
+  delete next.env_var
+  return next
+}
+
+export function normalizedApiKeyConfig(config: AuthValues): AuthValues {
+  const next = { ...config }
+  if (typeof next.env_var === 'string') {
+    const trimmed = next.env_var.trim()
+    if (trimmed) next.env_var = trimmed
+    else delete next.env_var
+  }
+  return next
+}
+
+export function localizeAuthMethod(
+  method: AuthMethodDescriptor,
+  st: SettingsTranslator,
+): { label: string; description: string } {
+  if (method.owner_plugin !== null) {
+    return { label: method.display_name, description: method.description }
+  }
+  switch (method.id) {
+    case 'core.none':
+      return {
+        label: st('No authentication'),
+        description: st('Connect to a server that accepts unauthenticated requests.'),
+      }
+    case 'core.api_key':
+      return {
+        label: st('API Key'),
+        description: st('Authenticate with a saved API key or an environment variable.'),
+      }
+    case 'builtin.cline':
+      return {
+        label: st('Cline API'),
+        description: st('Connect to Cline with a Cline API key.'),
+      }
+    case 'builtin.openai_chatgpt':
+      return {
+        label: st('OpenAI ChatGPT'),
+        description: st('Sign in to access the ChatGPT Codex Responses backend.'),
+      }
+    case 'builtin.github_copilot':
+      return {
+        label: st('GitHub Copilot'),
+        description: st('Sign in using a device code for GitHub.com or a GitHub Enterprise domain.'),
+      }
+    case 'builtin.gitlab_duo':
+      return {
+        label: st('GitLab Duo'),
+        description: st('Authenticate to a GitLab instance using OAuth or a personal access token.'),
+      }
+    case 'builtin.aws_sigv4':
+      return {
+        label: st('AWS Signature Version 4'),
+        description: st('Sign Amazon Bedrock requests using static credentials or the AWS credential chain.'),
+      }
+    case 'builtin.google_adc':
+      return {
+        label: st('Google Application Default Credentials'),
+        description: st('Use the Google SDK default credentials for the Vertex AI OpenAI endpoint.'),
+      }
+    case 'builtin.sap_ai_core':
+      return {
+        label: st('SAP AI Core'),
+        description: st('Exchange an SAP AI Core service key for an access token.'),
+      }
+    default:
+      return { label: method.display_name, description: method.description }
+  }
+}
+
+export function localizeAuthFlowLabel(
+  method: AuthMethodDescriptor | undefined,
+  flow: AuthFlowDescriptor,
+  st: SettingsTranslator,
+): string {
+  if (!method || method.owner_plugin !== null) return flow.label
+  switch (`${method.id}:${flow.id}`) {
+    case 'builtin.openai_chatgpt:oauth_browser':
+      return st('Sign in with ChatGPT')
+    case 'builtin.openai_chatgpt:oauth_device':
+      return st('ChatGPT device code')
+    case 'builtin.github_copilot:oauth_device':
+      return st('GitHub Copilot device code')
+    case 'builtin.gitlab_duo:pat':
+      return st('Personal access token')
+    case 'builtin.gitlab_duo:oauth_browser':
+      return st('GitLab OAuth')
+    case 'builtin.aws_sigv4:static_keys':
+      return st('AWS static credentials')
+    case 'builtin.aws_sigv4:aws_chain':
+      return st('AWS credential chain')
+    case 'builtin.google_adc:adc_probe':
+      return st('Google Application Default Credentials')
+    case 'builtin.sap_ai_core:service_key':
+      return st('SAP service key JSON')
+    case 'builtin.sap_ai_core:env_probe':
+      return st('Environment service key')
+    default:
+      return flow.label
+  }
+}
+
+export function localizeAuthFlowActionLabel(
+  method: AuthMethodDescriptor | undefined,
+  flow: AuthFlowDescriptor,
+  retry: boolean,
+  st: SettingsTranslator,
+): string {
+  if (retry) return st('Retry')
+  if (!method || method.owner_plugin !== null) return flow.label
+  switch (`${method.id}:${flow.id}`) {
+    case 'core.api_key:api_key':
+    case 'builtin.cline:api_key':
+      return st('Save API key')
+    case 'builtin.openai_chatgpt:oauth_browser':
+      return st('Sign in with ChatGPT')
+    case 'builtin.openai_chatgpt:oauth_device':
+    case 'builtin.github_copilot:oauth_device':
+      return st('Start device sign-in')
+    case 'builtin.gitlab_duo:pat':
+      return st('Save personal access token')
+    case 'builtin.gitlab_duo:oauth_browser':
+      return st('Sign in with GitLab')
+    case 'builtin.aws_sigv4:static_keys':
+      return st('Save AWS credentials')
+    case 'builtin.aws_sigv4:aws_chain':
+      return st('Verify AWS credential chain')
+    case 'builtin.google_adc:adc_probe':
+      return st('Verify Google ADC')
+    case 'builtin.sap_ai_core:service_key':
+      return st('Verify and save service key')
+    case 'builtin.sap_ai_core:env_probe':
+      return st('Verify environment service key')
+    default:
+      return flow.label
+  }
+}
+
+function builtinAuthSchemaTitle(title: string, st: SettingsTranslator): string {
+  switch (title) {
+    case 'AWS settings':
+      return st('AWS settings')
+    case 'AWS region':
+      return st('AWS region')
+    case 'AWS profile':
+      return st('AWS profile')
+    case 'AWS credentials':
+      return st('AWS credentials')
+    case 'Access key ID':
+      return st('Access key ID')
+    case 'Secret access key':
+      return st('Secret access key')
+    case 'Session token':
+      return st('Session token')
+    case 'GitHub Copilot':
+      return st('GitHub Copilot')
+    case 'Enterprise domain':
+      return st('Enterprise domain')
+    case 'GitLab Duo settings':
+      return st('GitLab Duo settings')
+    case 'GitLab instance URL':
+      return st('GitLab instance URL')
+    case 'AI Gateway URL':
+      return st('AI Gateway URL')
+    case 'Personal access token environment variable':
+      return st('Personal access token environment variable')
+    case 'AI Gateway headers':
+      return st('AI Gateway headers')
+    case 'GitLab feature flags':
+      return st('GitLab feature flags')
+    case 'Personal Access Token':
+      return st('Personal access token')
+    case 'Token':
+      return st('Token')
+    case 'GitLab OAuth':
+      return st('GitLab OAuth')
+    case 'SAP AI Core settings':
+      return st('SAP AI Core settings')
+    case 'Service key environment variable':
+      return st('Service key environment variable')
+    case 'SAP AI Core service key':
+      return st('SAP AI Core service key')
+    case 'Service key JSON':
+      return st('Service key JSON')
+    default:
+      return title
+  }
+}
+
+function localizeSchemaNode(node: PluginSettingsNode, st: SettingsTranslator): PluginSettingsNode {
+  const next: PluginSettingsNode = {
+    ...node,
+    title: node.title ? builtinAuthSchemaTitle(node.title, st) : node.title,
+  }
+  if (node.fields) next.fields = node.fields.map((field) => localizeSchemaNode(field, st))
+  if (node.variants) {
+    next.variants = node.variants.map((variant) => ({
+      ...variant,
+      title: variant.title ? builtinAuthSchemaTitle(variant.title, st) : variant.title,
+      fields: variant.fields?.map((field) => localizeSchemaNode(field, st)),
+    }))
+  }
+  if (node.item) next.item = localizeSchemaNode(node.item, st)
+  if (node.value) next.value = localizeSchemaNode(node.value, st)
+  return next
+}
+
+export function localizeAuthSchema(
+  method: AuthMethodDescriptor | undefined,
+  schema: PluginSettingsContract | null | undefined,
+  st: SettingsTranslator,
+): PluginSettingsContract | null | undefined {
+  if (!schema || !method || method.owner_plugin !== null) return schema
+  return { ...schema, root: localizeSchemaNode(schema.root, st) }
+}

@@ -41,9 +41,13 @@ pub fn read_regular_file_nofollow(path: &Path, max_bytes: usize) -> io::Result<V
 }
 
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<std::fs::File> {
-    FileCapability::open(path, false)?
-        .open_regular()?
-        .ok_or_else(|| missing(path))
+    match FileCapability::open(path, false) {
+        Ok(capability) => capability.open_regular()?.ok_or_else(|| missing(path)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            open_regular_file_with_unreadable_ancestors(path)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn missing(path: &Path) -> io::Error {
@@ -57,7 +61,106 @@ pub(crate) fn open_directory(path: &Path) -> io::Result<Option<Dir>> {
     if path.is_absolute() && path.parent().is_none() {
         return Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Some);
     }
-    FileCapability::open(path, false)?.open_dir()
+    match FileCapability::open(path, false) {
+        Ok(capability) => capability.open_dir(),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            open_directory_with_unreadable_ancestors(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn verify_non_symlink_ancestors(root: &Path, ancestors: &VecDeque<OsString>) -> io::Result<()> {
+    let mut current = root.to_path_buf();
+    for component in ancestors {
+        current.push(component);
+        let meta = std::fs::symlink_metadata(&current)?;
+        if !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "sandbox ancestor must be a directory without a symbolic link: {}",
+                    current.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn open_dir_nofollow_direct(path: &Path) -> io::Result<Dir> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        let file = options.open(path)?;
+        Ok(Dir::from_std_file(file))
+    }
+    #[cfg(not(unix))]
+    {
+        Dir::open_ambient_dir(path, cap_std::ambient_authority())
+    }
+}
+
+/// Fallback for macOS Seatbelt sandbox workers (and Unix execute-only `0111`
+/// parent directories) where intermediate ancestors permit `lstat`
+/// (`file-read-metadata`) and path traversal, but deny `open(O_DIRECTORY)`
+/// (`file-read-data`). Every ancestor is verified to be a non-symlink directory
+/// via `symlink_metadata`, and the leaf is opened directly with `O_NOFOLLOW |
+/// O_NONBLOCK` and checked for regular-file identity.
+fn open_regular_file_with_unreadable_ancestors(path: &Path) -> io::Result<std::fs::File> {
+    let (root, mut names) = split_canonical_path(path)?;
+    names.pop_back().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "file target has no file name")
+    })?;
+    verify_non_symlink_ancestors(&root, &names)?;
+    let before = std::fs::symlink_metadata(path)?;
+    if !before.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "sandbox target must be a regular file without a symbolic link: {}",
+                path.display()
+            ),
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = agena_tool::file_io::verify_regular_handle(options.open(path)?)?;
+    if FileIdentity::from_metadata(&file.metadata()?) != FileIdentity::from_metadata(&before) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("sandbox target changed while opening: {}", path.display()),
+        ));
+    }
+    verify_non_symlink_ancestors(&root, &names)?;
+    Ok(file)
+}
+
+/// Directory counterpart to [`open_regular_file_with_unreadable_ancestors`].
+fn open_directory_with_unreadable_ancestors(path: &Path) -> io::Result<Option<Dir>> {
+    let (root, mut names) = split_canonical_path(path)?;
+    names.pop_back().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "file target has no file name")
+    })?;
+    verify_non_symlink_ancestors(&root, &names)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let dir = open_dir_nofollow_direct(path)?;
+    verify_non_symlink_ancestors(&root, &names)?;
+    Ok(Some(dir))
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +250,63 @@ impl FileCapability {
                 parent: Mutex::new(ParentState {
                     directory: Arc::new(root),
                     remaining: names,
+                }),
+            }),
+        };
+        capability.parent(false)?;
+        Ok(capability)
+    }
+
+    /// Pin parents starting at a sandbox-granted `anchor` directory rather than
+    /// opening every ancestor from `/`. Used inside MXC sandbox workers (such as
+    /// `apply_patch` staging inside `scratch_path`) where macOS Seatbelt allows
+    /// `file-read-metadata` on ancestors and full access under `anchor`, while
+    /// denying `file-read-data` on intermediate system directories like `/private`.
+    pub(crate) fn open_anchored(
+        anchor: &Path,
+        path: &Path,
+        create_parents: bool,
+    ) -> io::Result<Self> {
+        if anchor.is_absolute() && anchor.parent().is_none() {
+            return Self::open(path, create_parents);
+        }
+        let (anchor_root, anchor_names) = split_canonical_path(anchor)?;
+        let (path_root, mut path_names) = split_canonical_path(path)?;
+        if anchor_root != path_root || path_names.len() <= anchor_names.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "sandbox file target {} must be inside anchor {}",
+                    path.display(),
+                    anchor.display()
+                ),
+            ));
+        }
+        for expected in &anchor_names {
+            if path_names.pop_front().as_ref() != Some(expected) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "sandbox file target {} must be inside anchor {}",
+                        path.display(),
+                        anchor.display()
+                    ),
+                ));
+            }
+        }
+        let leaf = path_names.pop_back().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "file target has no file name")
+        })?;
+        verify_non_symlink_ancestors(&anchor_root, &anchor_names)?;
+        let anchor_dir = open_dir_nofollow_direct(anchor)?;
+        let capability = Self {
+            inner: Arc::new(FileCapabilityInner {
+                path: path.to_owned(),
+                leaf,
+                create_parents,
+                parent: Mutex::new(ParentState {
+                    directory: Arc::new(anchor_dir),
+                    remaining: path_names,
                 }),
             }),
         };
@@ -1015,5 +1175,50 @@ mod tests {
         assert!(capability.read_existing(16).is_err());
         assert!(capability.publish(None, Some(b"overwrite"), None).is_err());
         assert_eq!(std::fs::read(outside.join("file")).unwrap(), b"secret");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fs_broker_opens_files_dirs_and_anchored_targets_under_execute_only_ancestors() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let directory = tempdir();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let sealed = root.join("sealed");
+        let workspace = sealed.join("workspace");
+        let nested = workspace.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file_path = nested.join("pubspec.yaml");
+        std::fs::write(&file_path, b"name: thudo\n").unwrap();
+        let link_path = nested.join("link.yaml");
+        symlink(&file_path, &link_path).unwrap();
+
+        // Simulate macOS Seatbelt's narrow file grant where ancestors allow
+        // metadata/traversal (`--x`, 0o111) but deny `open(O_DIRECTORY)`.
+        std::fs::set_permissions(&sealed, Permissions::from_mode(0o111)).unwrap();
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, Permissions::from_mode(0o755));
+            }
+        }
+        let _guard = RestoreMode(sealed.clone());
+
+        // `open_directory` returns `None` for regular files and `Some` for directories.
+        assert!(open_directory(&file_path).unwrap().is_none());
+        assert!(open_directory(&nested).unwrap().is_some());
+
+        // `open_regular_file` reads the target file while still rejecting symlinks.
+        let mut opened = open_regular_file(&file_path).unwrap();
+        let mut content = String::new();
+        opened.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "name: thudo\n");
+        assert!(open_regular_file(&link_path).is_err());
+
+        // `FileCapability::open_anchored` opens and publishes inside the anchor.
+        let staged = workspace.join("staged.txt");
+        let capability = FileCapability::open_anchored(&workspace, &staged, false).unwrap();
+        capability.publish(None, Some(b"patched"), None).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"patched");
     }
 }

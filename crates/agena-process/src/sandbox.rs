@@ -1065,17 +1065,12 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
                         &payload.policy.denied_paths,
                     ))
         });
-    // Preserve host CARGO_HOME whenever it is writable, OR when it is readable
-    // and already initialized (`.package-cache` exists) under a readable host
-    // HOME. This avoids replacing CARGO_HOME with a fresh random scratch path
-    // on every command, which would invalidate Cargo's `target/` fingerprints
-    // and discard `~/.cargo/config.toml`.
-    let keep_host_cargo = host_cargo_writable
-        || (host_home_readable
-            && host_cargo_readable
-            && host_cargo
-                .as_deref()
-                .is_some_and(|cargo| cargo.join(".package-cache").is_file()));
+    // Preserve host CARGO_HOME directly only when it is writable. When host
+    // `~/.cargo` is read-only (including default `external: readonly`), Cargo
+    // still needs a writable `CARGO_HOME` for `.package-cache` locks and
+    // unpacking crates into `registry/src`; point `CARGO_HOME` at a writable
+    // scratch overlay backed by read-only links into the host Cargo caches.
+    let keep_host_cargo = host_cargo_writable;
     if host_home_readable {
         let home = host_home.as_deref().expect("checked host_home_readable");
         apply_shell_home_environment(
@@ -1112,8 +1107,29 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
             );
         }
     }
-    if !keep_host_cargo && !discovered.cargo_cache_links.is_empty() {
-        runtime::link_cargo_cache(&scratch.join("cargo"), &discovered.cargo_cache_links);
+    if !keep_host_cargo {
+        let mut cargo_links = discovered.cargo_cache_links;
+        if host_cargo_readable && let Some(cargo_home) = host_cargo.as_deref() {
+            for name in ["registry", "git"] {
+                if !cargo_links.iter().any(|(existing, _)| *existing == name) {
+                    let candidate = cargo_home.join(name);
+                    if candidate.is_dir()
+                        && let Ok(canonical) = candidate.canonicalize()
+                    {
+                        cargo_links.push((name, canonical));
+                    }
+                }
+            }
+        }
+        if !cargo_links.is_empty() || host_cargo_readable {
+            runtime::prepare_cargo_home_overlay(
+                &scratch.join("cargo"),
+                &cargo_links,
+                host_cargo_readable
+                    .then_some(host_cargo.as_deref())
+                    .flatten(),
+            );
+        }
     }
     for (name, value) in discovered.extra_env {
         if !environment
@@ -3004,13 +3020,29 @@ mod tests {
     }
 
     #[test]
-    fn initialized_readable_host_cargo_home_is_preserved_in_shell_sandbox() {
+    fn readonly_host_cargo_home_uses_writable_scratch_overlay_with_host_cache_and_config() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
         let host_home = root.join("home");
         let host_cargo = host_home.join(".cargo");
-        std::fs::create_dir_all(&host_cargo).unwrap();
+        std::fs::create_dir_all(host_cargo.join("registry/index")).unwrap();
+        std::fs::create_dir_all(host_cargo.join("registry/cache/index.crates.io-abc")).unwrap();
+        std::fs::create_dir_all(host_cargo.join("registry/src/index.crates.io-abc/serde-1.0.0"))
+            .unwrap();
         std::fs::write(host_cargo.join(".package-cache"), b"").unwrap();
+        std::fs::write(host_cargo.join("config.toml"), b"[build]\njobs = 4\n").unwrap();
+        std::fs::write(host_cargo.join("credentials.toml"), b"secret = 'nope'\n").unwrap();
+        std::fs::write(host_cargo.join("registry/index/entry"), b"idx").unwrap();
+        std::fs::write(
+            host_cargo.join("registry/cache/index.crates.io-abc/serde-1.0.0.crate"),
+            b"tarball",
+        )
+        .unwrap();
+        std::fs::write(
+            host_cargo.join("registry/src/index.crates.io-abc/serde-1.0.0/Cargo.toml"),
+            b"[package]\nname = \"serde\"\n",
+        )
+        .unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let environment = HashMap::from([
             ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
@@ -3023,6 +3055,69 @@ mod tests {
             environment_keys: environment.keys().cloned().collect(),
             environment,
             policy: SandboxPolicy {
+                readonly_paths: vec![root],
+                inherit_path_runtimes: true,
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home),
+                cargo_home: Some(host_cargo.clone()),
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: true,
+        };
+        let _ = mxc_request(&payload, scratch.path()).unwrap();
+        let workload: WorkloadPayload =
+            serde_json::from_slice(&std::fs::read(scratch.path().join("workload.json")).unwrap())
+                .unwrap();
+        let cargo_home = PathBuf::from(&workload.environment["CARGO_HOME"]);
+        assert_eq!(cargo_home, scratch.path().join("cargo"));
+        assert!(cargo_home.join("config.toml").is_file());
+        assert!(!cargo_home.join("credentials.toml").exists());
+        assert!(cargo_home.join("registry/index/entry").is_file());
+        assert!(
+            cargo_home
+                .join("registry/cache/index.crates.io-abc/serde-1.0.0.crate")
+                .is_file()
+        );
+        assert!(
+            cargo_home
+                .join("registry/src/index.crates.io-abc/serde-1.0.0/Cargo.toml")
+                .is_file()
+        );
+        // Unpacking a new crate into scratch `registry/src/<idx>` must succeed
+        // without touching the host `~/.cargo/registry/src`.
+        let unpacked = cargo_home.join("registry/src/index.crates.io-abc/newcrate-0.1.0");
+        std::fs::create_dir_all(&unpacked).unwrap();
+        assert!(
+            !host_cargo
+                .join("registry/src/index.crates.io-abc/newcrate-0.1.0")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn writable_host_cargo_home_is_preserved_directly_in_shell_sandbox() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let host_home = root.join("home");
+        let host_cargo = host_home.join(".cargo");
+        std::fs::create_dir_all(&host_cargo).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let environment = HashMap::from([
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("CARGO_HOME".into(), host_cargo.display().to_string()),
+        ]);
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: root.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: environment.keys().cloned().collect(),
+            environment,
+            policy: SandboxPolicy {
+                readwrite_paths: vec![host_cargo.clone()],
                 readonly_paths: vec![root],
                 inherit_path_runtimes: true,
                 ..Default::default()

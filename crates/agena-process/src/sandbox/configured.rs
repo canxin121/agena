@@ -49,12 +49,9 @@ fn partition(
         .cloned()
         .collect();
     check_temporary_grants(&grants, temporary_root, &policy.private_paths, true)?;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut private_roots = shared_temporary_roots(temporary_root)?;
-    // A host-wide bind must not replace MXC's isolated kernel views with the
-    // host's /proc, devices, or service-control sockets.
-    #[cfg(target_os = "linux")]
-    private_roots.extend(["/proc", "/sys", "/dev", "/run"].map(PathBuf::from));
+    private_roots.extend(reserved_system_roots());
     let private_roots = identities(&private_roots)?;
     let mut excluded = private_roots.clone();
     excluded.extend(identities(&policy.default_denied_paths)?);
@@ -199,6 +196,48 @@ fn expand(
         }
     }
     Ok(result)
+}
+
+/// OS-owned virtual/device/socket trees that must never be emitted as broad
+/// `readonly_paths` or `readwrite_paths` mounts when partitioning `/`.
+///
+/// - On Linux, bind-mounting host `/proc`, `/sys`, `/dev`, or `/run` would
+///   replace Bubblewrap's isolated kernel views or expose service sockets.
+/// - On macOS Seatbelt, `readonly_paths` emits `(deny file-write* network-bind
+///   network-outbound (subpath ...))` AFTER Seatbelt's baseline rules. Emitting
+///   `/dev` overrides `(allow file-read* file-write* (literal "/dev/null"))`
+///   (plus `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx`,
+///   `/dev/ttys*`), breaking shell redirections and `git`/`xcodebuild`. Emitting
+///   `/private/var/run` denies AF_UNIX `network-outbound` to system sockets such
+///   as `mDNSResponder` and `syslog`.
+fn reserved_system_roots() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        ["/proc", "/sys", "/dev", "/run"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        reserved_system_roots_for_macos()
+    }
+    #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+    {
+        vec![PathBuf::from("/dev")]
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn reserved_system_roots_for_macos() -> Vec<PathBuf> {
+    ["/dev", "/var/run", "/private/var/run"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Permission of a concrete target, including more-specific read-only roots.
@@ -420,5 +459,65 @@ mod tests {
         let prepared = partition(&policy, &root.join("temp"), &[]).unwrap();
         assert!(prepared.readwrite_paths.is_empty());
         assert!(contains_grant(&prepared.readonly_paths, &data));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broad_root_partition_never_emits_dev_and_preserves_seatbelt_dev_null() {
+        let macos_roots = reserved_system_roots_for_macos();
+        assert!(macos_roots.contains(&PathBuf::from("/dev")));
+        assert!(macos_roots.contains(&PathBuf::from("/private/var/run")));
+
+        let fixture = tempfile::tempdir().unwrap();
+        let temporary = fixture.path().canonicalize().unwrap();
+        let policy = SandboxPolicy {
+            configured_filesystem: true,
+            readonly_paths: vec![PathBuf::from("/")],
+            ..Default::default()
+        };
+        let prepared = partition(&policy, &temporary, &[]).unwrap();
+        assert!(
+            !contains_grant(&prepared.readonly_paths, Path::new("/dev")),
+            "partitioning `/` must never emit `/dev` in readonly_paths: {:?}",
+            prepared.readonly_paths
+        );
+        assert!(
+            !contains_grant(&prepared.readwrite_paths, Path::new("/dev")),
+            "partitioning `/` must never emit `/dev` in readwrite_paths"
+        );
+
+        // Verify the exact Seatbelt profile emitted by mxc-sdk keeps `/dev/null`
+        // writable when `/dev` is excluded from `readonly_paths` (and prove that
+        // including `/dev` emits a shadowing `(deny file-write* ... (subpath "/dev"))`).
+        let request = mxc_sdk::mxc_common::models::ExecutionRequest::default();
+        let safe_profile = mxc_sdk::seatbelt_common::profile_builder::build_profile_with_proxy(
+            &request,
+            None,
+            &mxc_sdk::seatbelt_common::profile_builder::ProfileInputs {
+                readonly_paths: vec!["/Applications".into(), "/Volumes".into()],
+                readwrite_paths: vec!["/Volumes/Rc20/Projects/thudo".into()],
+                denied_paths: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(safe_profile.contains("(literal \"/dev/null\")"));
+        assert!(!safe_profile.contains("(subpath \"/dev\")"));
+
+        let broken_profile = mxc_sdk::seatbelt_common::profile_builder::build_profile_with_proxy(
+            &request,
+            None,
+            &mxc_sdk::seatbelt_common::profile_builder::ProfileInputs {
+                readonly_paths: vec!["/dev".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            broken_profile.contains(
+                "(deny file-write* network-bind network-outbound\n    (subpath \"/dev\")"
+            ),
+            "Seatbelt emits a trailing write-deny whenever `/dev` enters readonly_paths"
+        );
     }
 }

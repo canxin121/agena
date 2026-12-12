@@ -228,9 +228,11 @@ if (printf write > "$fixture_home/.cargo/bin/mxc-write-probe") 2>/dev/null; then
     exit 1
 fi
 test -r "$CARGO_HOME/registry/index/entry"
-if (printf write > "$CARGO_HOME/registry/mxc-write-probe") 2>/dev/null; then
+if (printf write > "$CARGO_HOME/registry/index/mxc-write-probe") 2>/dev/null; then
     exit 1
 fi
+mkdir -p "$CARGO_HOME/registry/src/unpacked-in-sandbox"
+test ! -e "$fixture_home/.cargo/registry/src/unpacked-in-sandbox"
 cargo metadata --offline --locked --no-deps --format-version=1
 CARGO_TARGET_DIR="$TMPDIR/cargo-target" cargo test --offline --locked -p agena-failure
 (cd packages/agena-web && bun test tests/acpParity.test.ts)

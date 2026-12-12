@@ -1051,7 +1051,10 @@ fn execute_worker_request(
                     ));
                 }
                 labels.insert(path.to_owned(), actual.clone());
-                capabilities.insert(actual.clone(), FileCapability::open(&actual, false)?);
+                capabilities.insert(
+                    actual.clone(),
+                    FileCapability::open_anchored(&request.workspace_root, &actual, false)?,
+                );
             }
         }
         crate::tool::apply_patch::execute_bound(&executor, ops, labels, capabilities)

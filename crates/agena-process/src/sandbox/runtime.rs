@@ -239,19 +239,164 @@ pub(super) fn discover_path_runtimes(
     Ok(state.finish())
 }
 
-/// Create best-effort read-only cache symlinks inside the private scratch
-/// `CARGO_HOME` so `cargo --offline` / cached builds reuse host crates without
-/// mutating host `~/.cargo` or exposing host credentials.
-pub(super) fn link_cargo_cache(scratch_cargo: &Path, links: &[(&'static str, PathBuf)]) {
-    for (name, target) in links {
-        let link = scratch_cargo.join(name);
-        if link.exists() || link.symlink_metadata().is_ok() {
+const MAX_CARGO_OVERLAY_ENTRIES: usize = 16_384;
+
+fn symlink_dir_best_effort(target: &Path, link: &Path) {
+    if link.exists() || link.symlink_metadata().is_ok() {
+        return;
+    }
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(target, link);
+}
+
+fn symlink_file_best_effort(target: &Path, link: &Path) {
+    if link.exists() || link.symlink_metadata().is_ok() {
+        return;
+    }
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_file(target, link);
+}
+
+/// Overlay a two-level Cargo cache directory (such as `registry/src/<index>/<crate>`
+/// or `registry/cache/<index>/<crate>.crate` or `git/checkouts/<repo>/<rev>`) into
+/// writable scratch: the `<index>` parent directories are created as real writable
+/// directories inside scratch while each existing child entry is symlinked read-only
+/// to the host cache. That lets Cargo both reuse all cached/unpacked crates and
+/// unpack or fetch new ones into scratch without writing to the read-only host
+/// `~/.cargo`.
+fn overlay_two_level_cargo_dir(host_dir: &Path, scratch_dir: &Path, remaining: &mut usize) {
+    if std::fs::create_dir_all(scratch_dir).is_err() {
+        return;
+    }
+    let Ok(buckets) = std::fs::read_dir(host_dir) else {
+        return;
+    };
+    for bucket in buckets.flatten() {
+        if *remaining == 0 {
+            break;
+        }
+        let bucket_path = bucket.path();
+        let Ok(bucket_meta) = std::fs::metadata(&bucket_path) else {
+            continue;
+        };
+        if !bucket_meta.is_dir() {
             continue;
         }
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(target, &link);
-        #[cfg(windows)]
-        let _ = std::os::windows::fs::symlink_dir(target, &link);
+        let scratch_bucket = scratch_dir.join(bucket.file_name());
+        if std::fs::create_dir_all(&scratch_bucket).is_err() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&bucket_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if *remaining == 0 {
+                break;
+            }
+            let target = entry.path();
+            let link = scratch_bucket.join(entry.file_name());
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&target, &link);
+            #[cfg(windows)]
+            if entry
+                .file_type()
+                .ok()
+                .map(|kind| kind.is_dir())
+                .unwrap_or_else(|| target.is_dir())
+            {
+                symlink_dir_best_effort(&target, &link);
+            } else {
+                symlink_file_best_effort(&target, &link);
+            }
+            *remaining -= 1;
+        }
+    }
+}
+
+/// Prepare a writable scratch `CARGO_HOME` backed by read-only links to the
+/// host's Cargo caches (`registry/index`, `registry/cache/<idx>/*`,
+/// `registry/src/<idx>/*`, `git/db`, `git/checkouts/<repo>/*`) and, when the
+/// host `~/.cargo` is authorized read-only by policy, non-credential Cargo
+/// config (`config.toml` / `config`).
+///
+/// Keeping `scratch/cargo`, `registry/src/<idx>`, and `registry/cache/<idx>`
+/// writable allows `cargo build` / `cargo test --locked` to acquire
+/// `.package-cache` locks and unpack crates even under the default
+/// `external: readonly` policy, without mutating host `~/.cargo` or exposing
+/// host `credentials*`.
+pub(super) fn prepare_cargo_home_overlay(
+    scratch_cargo: &Path,
+    links: &[(&'static str, PathBuf)],
+    readable_host_cargo: Option<&Path>,
+) {
+    if std::fs::create_dir_all(scratch_cargo).is_err() {
+        return;
+    }
+    if let Some(host_cargo) = readable_host_cargo {
+        for config_name in ["config.toml", "config"] {
+            let candidate = host_cargo.join(config_name);
+            if candidate.is_file()
+                && let Ok(canonical) = candidate.canonicalize()
+            {
+                symlink_file_best_effort(&canonical, &scratch_cargo.join(config_name));
+            }
+        }
+    }
+    let mut remaining = MAX_CARGO_OVERLAY_ENTRIES;
+    for (name, target) in links {
+        match *name {
+            "registry" => {
+                let scratch_registry = scratch_cargo.join("registry");
+                if std::fs::create_dir_all(&scratch_registry).is_err() {
+                    continue;
+                }
+                let host_index = target.join("index");
+                if host_index.is_dir() {
+                    symlink_dir_best_effort(&host_index, &scratch_registry.join("index"));
+                }
+                let host_cache = target.join("cache");
+                if host_cache.is_dir() {
+                    overlay_two_level_cargo_dir(
+                        &host_cache,
+                        &scratch_registry.join("cache"),
+                        &mut remaining,
+                    );
+                }
+                let host_src = target.join("src");
+                if host_src.is_dir() {
+                    overlay_two_level_cargo_dir(
+                        &host_src,
+                        &scratch_registry.join("src"),
+                        &mut remaining,
+                    );
+                } else {
+                    let _ = std::fs::create_dir_all(scratch_registry.join("src"));
+                }
+            }
+            "git" => {
+                let scratch_git = scratch_cargo.join("git");
+                if std::fs::create_dir_all(&scratch_git).is_err() {
+                    continue;
+                }
+                let host_db = target.join("db");
+                if host_db.is_dir() {
+                    symlink_dir_best_effort(&host_db, &scratch_git.join("db"));
+                }
+                let host_checkouts = target.join("checkouts");
+                if host_checkouts.is_dir() {
+                    overlay_two_level_cargo_dir(
+                        &host_checkouts,
+                        &scratch_git.join("checkouts"),
+                        &mut remaining,
+                    );
+                }
+            }
+            _ => symlink_dir_best_effort(target, &scratch_cargo.join(name)),
+        }
     }
 }
 
@@ -1554,7 +1699,7 @@ mod tests {
         let bun_bin = home.join(".bun/bin");
         let scratch = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(&cargo_bin).unwrap();
-        std::fs::create_dir_all(&cargo_registry).unwrap();
+        std::fs::create_dir_all(cargo_registry.join("index")).unwrap();
         std::fs::create_dir_all(&bun_bin).unwrap();
         std::fs::write(cargo_bin.join("cargo"), b"#!/bin/sh\n").unwrap();
         std::fs::write(&cargo_creds, b"secret").unwrap();
@@ -1618,9 +1763,10 @@ mod tests {
         );
         #[cfg(unix)]
         assert_eq!(
-            std::fs::read_link(scratch.path().join("cargo/registry")).unwrap(),
-            cargo_registry
+            std::fs::read_link(scratch.path().join("cargo/registry/index")).unwrap(),
+            cargo_registry.join("index")
         );
+        assert!(scratch.path().join("cargo/registry/src").is_dir());
     }
 
     #[test]

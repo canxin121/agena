@@ -480,12 +480,11 @@ impl KernelRoundRun {
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
             || matches!(error, Some(AppError::Cancelled));
-        let error = if self.cancelled {
-            Some(AppError::Cancelled)
+        self.failure = if self.cancelled {
+            None
         } else {
-            error
+            error.map(|error| error.failure())
         };
-        self.failure = error.map(|error| error.failure());
     }
 
     fn seal_active(&mut self) {

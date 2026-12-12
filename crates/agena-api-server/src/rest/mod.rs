@@ -579,7 +579,7 @@ mod sse_transport_tests {
 }
 
 fn sse_error_event(diagnostic: impl std::fmt::Display) -> Event {
-    let error = agena_api::ApiError::internal("SSE event serialization failed");
+    let error = agena_api::ApiError::internal("The response stream could not be delivered.");
     tracing::error!(
         failure_id = %error.problem.id,
         failure_code = %error.problem.code,

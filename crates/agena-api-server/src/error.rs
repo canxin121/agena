@@ -92,12 +92,27 @@ impl ServerError {
     /// Logs any attached internal diagnostic and converts this error into a wire `ApiError`.
     pub fn into_api(self) -> ApiError {
         if let Some(diagnostic) = self.application.diagnostic_message() {
-            tracing::error!(
-                failure_id = %self.application.failure.id,
-                failure_code = %self.application.failure.code,
-                diagnostic,
-                "request failed"
-            );
+            if matches!(
+                self.application.failure.category,
+                FailureCategory::Internal
+                    | FailureCategory::DataCorruption
+                    | FailureCategory::DependencyUnavailable
+                    | FailureCategory::Timeout
+            ) {
+                tracing::error!(
+                    failure_id = %self.application.failure.id,
+                    failure_code = %self.application.failure.code,
+                    diagnostic,
+                    "request failed"
+                );
+            } else {
+                tracing::warn!(
+                    failure_id = %self.application.failure.id,
+                    failure_code = %self.application.failure.code,
+                    diagnostic,
+                    "request rejected"
+                );
+            }
         }
         ApiError::from_failure(*self.application.failure)
     }
@@ -105,8 +120,15 @@ impl ServerError {
     /// Maps the underlying `FailureCategory` to its HTTP status code.
     pub fn status(&self) -> StatusCode {
         match self.application.failure.category {
-            FailureCategory::InvalidInput | FailureCategory::ProtocolFailure => {
-                StatusCode::BAD_REQUEST
+            FailureCategory::InvalidInput => StatusCode::BAD_REQUEST,
+            FailureCategory::ProtocolFailure => {
+                if self.application.failure.responsibility
+                    == agena_failure::FailureResponsibility::Dependency
+                {
+                    StatusCode::BAD_GATEWAY
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
             }
             FailureCategory::NotFound => StatusCode::NOT_FOUND,
             FailureCategory::Conflict => StatusCode::CONFLICT,

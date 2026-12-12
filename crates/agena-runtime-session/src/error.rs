@@ -360,27 +360,71 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::RateLimited,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::RateLimited,
+                ..
             } => "The provider is rate-limiting requests. Try again shortly.",
             Self::ProviderClassified {
+                kind: ProviderErrorKind::QuotaExceeded,
+                ..
+            }
+            | Self::HttpStatus {
                 kind: ProviderErrorKind::QuotaExceeded,
                 ..
             } => {
                 "The provider quota has been reached. Review the provider plan or choose another provider."
             }
             Self::ProviderClassified {
-                kind: ProviderErrorKind::Timeout | ProviderErrorKind::Connection,
+                kind: ProviderErrorKind::Timeout,
                 ..
-            } => "The provider could not be reached in time. Check the connection and try again.",
-            Self::Http(error) if error.is_timeout() || error.is_connect() => {
-                "The provider could not be reached in time. Check the connection and try again."
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Timeout,
+                ..
+            } => {
+                "The provider timed out before completing the response. Check the connection and try again."
             }
             Self::ProviderClassified {
+                kind: ProviderErrorKind::Connection,
+                ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Connection,
+                ..
+            } => {
+                "Could not connect to the provider. Check the endpoint URL and network connection."
+            }
+            Self::Http(error) => {
+                agena_runtime_provider::provider::utils::classify_reqwest_error(error).summary
+            }
+            Self::ProviderClassified {
+                kind:
+                    ProviderErrorKind::MalformedResponse | ProviderErrorKind::ToolProtocolViolation,
+                ..
+            }
+            | Self::HttpStatus {
+                kind:
+                    ProviderErrorKind::MalformedResponse | ProviderErrorKind::ToolProtocolViolation,
+                ..
+            } => {
+                "The provider returned an invalid or unexpected response. Try again or choose another model."
+            }
+            Self::ProviderClassified {
+                kind: ProviderErrorKind::InvalidRequest,
+                ..
+            }
+            | Self::HttpStatus {
                 kind: ProviderErrorKind::InvalidRequest,
                 ..
             } => {
                 "The provider rejected the request. Review the model settings or choose another model."
             }
             Self::ProviderClassified {
+                kind: ProviderErrorKind::Misconfiguration,
+                ..
+            }
+            | Self::HttpStatus {
                 kind: ProviderErrorKind::Misconfiguration,
                 ..
             } => "The provider is not configured correctly. Review the provider settings.",
@@ -398,8 +442,7 @@ impl AppError {
             Self::Provider(_)
             | Self::ProviderRoundFailed(_)
             | Self::ProviderClassified { .. }
-            | Self::HttpStatus { .. }
-            | Self::Http(_) => {
+            | Self::HttpStatus { .. } => {
                 "The provider could not complete the response. Try again or choose another model."
             }
             Self::ProviderRefused => "The provider refused or filtered the response.",
@@ -451,9 +494,9 @@ impl AppError {
             }
             Self::CapabilityUnavailable(_) => "The required execution capability is unavailable.",
             Self::ToolUnavailable(_) => "The requested tool is unavailable.",
-            Self::PolicyDenied(_)
-            | Self::UserDeclined(_)
-            | Self::Tool(_)
+            Self::PolicyDenied(_) => "The operation was blocked by permission policy.",
+            Self::UserDeclined(_) => "The user declined the permission request.",
+            Self::Tool(_)
             | Self::Database(_)
             | Self::SerdeJson(_)
             | Self::Io(_)
@@ -608,6 +651,10 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::RateLimited,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::RateLimited,
+                ..
             } => (
                 "provider.rate_limited",
                 Category::RateLimited,
@@ -618,6 +665,10 @@ impl AppError {
             Self::ProviderClassified {
                 kind: ProviderErrorKind::QuotaExceeded,
                 ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::QuotaExceeded,
+                ..
             } => (
                 "provider.quota_exceeded",
                 Category::QuotaExceeded,
@@ -626,7 +677,11 @@ impl AppError {
                 Recovery::ChooseAlternative,
             ),
             Self::ProviderClassified {
-                kind: ProviderErrorKind::Timeout | ProviderErrorKind::Connection,
+                kind: ProviderErrorKind::Timeout,
+                ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Timeout,
                 ..
             } => (
                 "provider.connection_failed",
@@ -635,14 +690,126 @@ impl AppError {
                 Retry::Backoff,
                 Recovery::Retry,
             ),
-            Self::Http(error) if error.is_timeout() || error.is_connect() => (
+            Self::ProviderClassified {
+                kind: ProviderErrorKind::Connection,
+                retryable,
+                ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::Connection,
+                retryable,
+                ..
+            } => (
                 "provider.connection_failed",
-                Category::Timeout,
+                Category::DependencyUnavailable,
                 Responsibility::Dependency,
-                Retry::Backoff,
-                Recovery::Retry,
+                if *retryable {
+                    Retry::Backoff
+                } else {
+                    Retry::AfterUserAction
+                },
+                if *retryable {
+                    Recovery::Retry
+                } else {
+                    Recovery::OpenSettings
+                },
+            ),
+            Self::Http(error) => {
+                let classified =
+                    agena_runtime_provider::provider::utils::classify_reqwest_error(error);
+                match classified.kind {
+                    ProviderErrorKind::Timeout => (
+                        "provider.connection_failed",
+                        Category::Timeout,
+                        Responsibility::Dependency,
+                        Retry::Backoff,
+                        Recovery::Retry,
+                    ),
+                    ProviderErrorKind::Connection => (
+                        "provider.connection_failed",
+                        Category::DependencyUnavailable,
+                        Responsibility::Dependency,
+                        if classified.retryable {
+                            Retry::Backoff
+                        } else {
+                            Retry::AfterUserAction
+                        },
+                        if classified.retryable {
+                            Recovery::Retry
+                        } else {
+                            Recovery::OpenSettings
+                        },
+                    ),
+                    ProviderErrorKind::Misconfiguration => (
+                        "provider.misconfigured",
+                        Category::InvalidInput,
+                        Responsibility::Caller,
+                        Retry::CorrectInput,
+                        Recovery::OpenSettings,
+                    ),
+                    ProviderErrorKind::MalformedResponse => (
+                        "provider.invalid_response",
+                        Category::ProtocolFailure,
+                        Responsibility::Dependency,
+                        if classified.retryable {
+                            Retry::Backoff
+                        } else {
+                            Retry::AfterUserAction
+                        },
+                        Recovery::Retry,
+                    ),
+                    _ => (
+                        "provider.request_failed",
+                        Category::DependencyUnavailable,
+                        Responsibility::Dependency,
+                        Retry::Backoff,
+                        Recovery::ChooseAlternative,
+                    ),
+                }
+            }
+            Self::ProviderClassified {
+                kind: ProviderErrorKind::ToolProtocolViolation,
+                ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::ToolProtocolViolation,
+                ..
+            } => (
+                "provider.invalid_response",
+                Category::ProtocolFailure,
+                Responsibility::Dependency,
+                Retry::Never,
+                Recovery::ChooseAlternative,
             ),
             Self::ProviderClassified {
+                kind: ProviderErrorKind::MalformedResponse,
+                retryable,
+                ..
+            }
+            | Self::HttpStatus {
+                kind: ProviderErrorKind::MalformedResponse,
+                retryable,
+                ..
+            } => (
+                "provider.invalid_response",
+                Category::ProtocolFailure,
+                Responsibility::Dependency,
+                if *retryable {
+                    Retry::Backoff
+                } else {
+                    Retry::AfterUserAction
+                },
+                if *retryable {
+                    Recovery::Retry
+                } else {
+                    Recovery::ChooseAlternative
+                },
+            ),
+            Self::ProviderClassified {
+                kind: ProviderErrorKind::InvalidRequest,
+                ..
+            }
+            | Self::HttpStatus {
                 kind: ProviderErrorKind::InvalidRequest,
                 ..
             } => (
@@ -653,6 +820,10 @@ impl AppError {
                 Recovery::ChooseAlternative,
             ),
             Self::ProviderClassified {
+                kind: ProviderErrorKind::Misconfiguration,
+                ..
+            }
+            | Self::HttpStatus {
                 kind: ProviderErrorKind::Misconfiguration,
                 ..
             } => (
@@ -685,11 +856,22 @@ impl AppError {
                     Recovery::Retry,
                 )
             }
+            Self::ProviderClassified {
+                retryable: false, ..
+            }
+            | Self::HttpStatus {
+                retryable: false, ..
+            } => (
+                "provider.request_failed",
+                Category::DependencyUnavailable,
+                Responsibility::Dependency,
+                Retry::AfterUserAction,
+                Recovery::ChooseAlternative,
+            ),
             Self::Provider(_)
             | Self::ProviderRoundFailed(_)
             | Self::ProviderClassified { .. }
-            | Self::HttpStatus { .. }
-            | Self::Http(_) => (
+            | Self::HttpStatus { .. } => (
                 "provider.request_failed",
                 Category::DependencyUnavailable,
                 Responsibility::Dependency,
@@ -710,10 +892,16 @@ impl AppError {
                 Retry::AfterRefresh,
                 Recovery::Refresh,
             ),
+            Self::SessionMutationBusy(_) => (
+                "session.busy",
+                Category::DependencyUnavailable,
+                Responsibility::System,
+                Retry::Backoff,
+                Recovery::Retry,
+            ),
             Self::Conflict { .. }
             | Self::PersistenceConflict(_)
-            | Self::ExecutionAlreadyActive(_)
-            | Self::SessionMutationBusy(_) => (
+            | Self::ExecutionAlreadyActive(_) => (
                 "session.conflict",
                 Category::Conflict,
                 Responsibility::Caller,
@@ -863,13 +1051,33 @@ impl AppError {
                 Recovery::Retry,
             ),
         };
+        let impact = match self {
+            Self::ExternalAgentPromptAlreadyAccepted | Self::ExternalAgentPromptUncertain => {
+                FailureImpact::PartialSuccess
+            }
+            Self::ExternalAgentPromptInactive { .. }
+            | Self::ModelTurnBudgetExhausted { .. }
+            | Self::AgentBudgetExceeded(_)
+            | Self::Database(_)
+            | Self::Io(_)
+            | Self::Internal(_) => FailureImpact::OperationFailed,
+            Self::Tool(error)
+                if matches!(
+                    error.as_ref(),
+                    crate::tool::ToolError::Shell(_) | crate::tool::ToolError::Io(_)
+                ) =>
+            {
+                FailureImpact::OperationFailed
+            }
+            _ => FailureImpact::RequestRejected,
+        };
         let failure = Failure::new(
             FailureCode::new(code),
             category,
             responsibility,
             retry,
             recovery,
-            FailureImpact::RequestRejected,
+            impact,
             self.user_presentation(code),
         );
         self.attach_model_feedback(failure)
@@ -889,30 +1097,40 @@ impl AppError {
             return UserPresentation::new(code, self.public_message());
         }
         match self {
-            Self::Provider(_)
-            | Self::Http(_)
-            | Self::HttpStatus { .. }
-            | Self::ProviderClassified { .. } => {
-                let diagnostic = self.diagnostic_text();
-                match diagnostic {
-                    Some(diagnostic) => {
-                        // Expected provider classification is already covered
-                        // by `public_message`; only surface raw provider text
-                        // when it is the best available signal (unclassified).
-                        if matches!(
-                            self,
-                            Self::Provider(_) | Self::Http(_) | Self::HttpStatus { .. }
-                        ) {
-                            UserPresentation::validated_with_context(code, diagnostic)
-                        } else {
-                            UserPresentation::new(code, self.public_message())
-                        }
-                    }
-                    None => UserPresentation::new(code, self.public_message()),
+            Self::Http(error) => {
+                let classified =
+                    agena_runtime_provider::provider::utils::classify_reqwest_error(error);
+                UserPresentation::new(classified.key, classified.summary)
+            }
+            Self::HttpStatus { body, .. } | Self::ProviderClassified { message: body, .. } => {
+                let clean = agena_runtime_provider::provider::utils::strip_request_id_tags(body);
+                if let Some(semantic_key) = agena_runtime_provider::provider::utils::user_presentation_key_for_provider_summary(clean) {
+                    UserPresentation::validated_with_fallback(
+                        semantic_key,
+                        clean,
+                        self.public_message(),
+                    )
+                } else if !clean.is_empty() {
+                    UserPresentation::validated_with_context_and_fallback(
+                        code,
+                        clean,
+                        self.public_message(),
+                    )
+                } else {
+                    UserPresentation::new(code, self.public_message())
                 }
             }
+            Self::Provider(message) => UserPresentation::validated_with_context_and_fallback(
+                code,
+                message,
+                self.public_message(),
+            ),
             Self::Tool(error) => match error.actionable_message() {
-                Some(actionable) => UserPresentation::validated_with_context(code, actionable),
+                Some(actionable) => UserPresentation::validated_with_context_and_fallback(
+                    code,
+                    actionable,
+                    self.public_message(),
+                ),
                 None => UserPresentation::new(code, self.public_message()),
             },
             Self::PersistenceBusy => UserPresentation::new(code, self.public_message()),
@@ -922,25 +1140,31 @@ impl AppError {
                 // `(code: 5)` detail to the user.
                 UserPresentation::new(code, self.public_message())
             }
-            Self::Database(error) => UserPresentation::validated_with_context(
+            Self::Database(error) => UserPresentation::validated_with_context_and_fallback(
                 code,
                 agena_failure::diagnostic::format_error_chain(error),
+                self.public_message(),
             ),
-            Self::SerdeJson(error) => UserPresentation::validated_with_context(
+            Self::SerdeJson(error) => UserPresentation::validated_with_context_and_fallback(
                 code,
                 agena_failure::diagnostic::format_error_chain(error),
+                self.public_message(),
             ),
-            Self::Io(error) => UserPresentation::validated_with_context(
+            Self::Io(error) => UserPresentation::validated_with_context_and_fallback(
                 code,
                 agena_failure::diagnostic::format_error_chain(error),
+                self.public_message(),
             ),
-            Self::StorageConfig(error) => UserPresentation::validated_with_context(
+            Self::StorageConfig(error) => UserPresentation::validated_with_context_and_fallback(
                 code,
                 agena_failure::diagnostic::format_error_chain(error),
+                self.public_message(),
             ),
-            Self::Internal(diagnostic) => {
-                UserPresentation::validated_with_context(code, diagnostic)
-            }
+            Self::Internal(diagnostic) => UserPresentation::validated_with_context_and_fallback(
+                code,
+                diagnostic,
+                self.public_message(),
+            ),
             // Permission validation already provides the field, conflicting
             // resource and corrective reason. Treating its colons as a generic
             // error chain would discard the field and the offending rule.
@@ -954,43 +1178,39 @@ impl AppError {
                 .iter()
                 .any(|prefix| detail.starts_with(prefix)) =>
             {
-                UserPresentation::validated(code, detail)
+                UserPresentation::validated_with_fallback(code, detail, self.public_message())
             }
             // Manager-level configuration stops carry the actionable reason
             // (repeat guard, continuation limit, turn cap). Keep the generic
             // static prose for settings-validation errors only.
             Self::Config(detail) | Self::BotNotFound(detail) | Self::NotFound(detail) => {
-                UserPresentation::validated_with_context(code, detail)
+                UserPresentation::validated_with_context_and_fallback(
+                    code,
+                    detail,
+                    self.public_message(),
+                )
             }
-            Self::BotConflict(reason) => UserPresentation::validated_with_context(code, *reason),
-            Self::BotLocalHistory { .. } => {
-                UserPresentation::validated_with_context(code, self.to_string())
-            }
-            Self::ConfigErr(error) => UserPresentation::validated_with_context(
+            Self::BotConflict(reason) => UserPresentation::new(code, reason),
+            Self::BotLocalHistory { .. } => UserPresentation::validated_with_context_and_fallback(
+                code,
+                self.to_string(),
+                self.public_message(),
+            ),
+            Self::ConfigErr(error) => UserPresentation::validated_with_context_and_fallback(
                 code,
                 agena_failure::diagnostic::format_error_chain(error.as_ref()),
+                self.public_message(),
             ),
             // ClassifyFailure is a display-only value with no Error/source
             // implementation, so Display is the full available diagnostic.
             Self::AutoApproveClassifyFailed(failure) => {
-                UserPresentation::validated_with_context(code, failure.to_string())
+                UserPresentation::validated_with_context_and_fallback(
+                    code,
+                    failure.to_string(),
+                    self.public_message(),
+                )
             }
             _ => UserPresentation::new(code, self.public_message()),
-        }
-    }
-
-    /// Best diagnostic text available for a raw-diagnostic variant.
-    fn diagnostic_text(&self) -> Option<String> {
-        match self {
-            Self::Provider(message) => Some(message.clone()),
-            Self::Http(error) => Some(agena_failure::diagnostic::format_error_chain(error)),
-            Self::HttpStatus { body, .. } if !body.is_empty() => Some(body.clone()),
-            Self::HttpStatus { .. } => None,
-            Self::ProviderClassified { message, .. } if !message.is_empty() => {
-                Some(message.clone())
-            }
-            Self::ProviderClassified { .. } => None,
-            _ => None,
         }
     }
 
@@ -1040,7 +1260,9 @@ impl AppError {
             Self::HttpStatus { retryable, .. } | Self::ProviderClassified { retryable, .. } => {
                 *retryable
             }
-            Self::Http(err) => err.is_timeout() || err.is_connect(),
+            Self::Http(err) => {
+                agena_runtime_provider::provider::utils::classify_reqwest_error(err).retryable
+            }
             Self::ExternalAgentResumeUnavailable => true,
             _ => self
                 .tool_availability()
@@ -1052,8 +1274,9 @@ impl AppError {
     pub fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         match self {
             Self::HttpStatus { kind, .. } | Self::ProviderClassified { kind, .. } => Some(*kind),
-            Self::Http(error) if error.is_timeout() => Some(ProviderErrorKind::Timeout),
-            Self::Http(error) if error.is_connect() => Some(ProviderErrorKind::Connection),
+            Self::Http(error) => {
+                Some(agena_runtime_provider::provider::utils::classify_reqwest_error(error).kind)
+            }
             _ => None,
         }
     }
@@ -1061,13 +1284,23 @@ impl AppError {
 
 impl From<agena_provider::ToolStreamError> for AppError {
     fn from(error: agena_provider::ToolStreamError) -> Self {
-        Self::Provider(error.to_string())
+        Self::ProviderClassified {
+            provider: "provider".to_owned(),
+            message: error.to_string(),
+            kind: ProviderErrorKind::ToolProtocolViolation,
+            retryable: false,
+        }
     }
 }
 
 impl From<agena_provider::ProviderToolModeViolation> for AppError {
     fn from(error: agena_provider::ProviderToolModeViolation) -> Self {
-        Self::Provider(error.to_string())
+        Self::ProviderClassified {
+            provider: "provider".to_owned(),
+            message: error.to_string(),
+            kind: ProviderErrorKind::ToolProtocolViolation,
+            retryable: false,
+        }
     }
 }
 
@@ -1106,8 +1339,15 @@ impl From<agena_runtime_provider::ProviderError> for AppError {
                 kind,
                 retryable,
             },
-            error @ agena_runtime_provider::ProviderError::MediaBudgetExceeded { .. } => {
-                Self::Config(error.to_string())
+            agena_runtime_provider::ProviderError::MediaBudgetExceeded { protocol, .. } => {
+                Self::HttpStatus {
+                    provider: protocol.to_owned(),
+                    status: reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                    body: agena_runtime_provider::provider::utils::PAYLOAD_TOO_LARGE_SUMMARY
+                        .to_owned(),
+                    kind: ProviderErrorKind::InvalidRequest,
+                    retryable: false,
+                }
             }
             agena_runtime_provider::ProviderError::Internal(message) => Self::Internal(message),
         }
@@ -1168,6 +1408,131 @@ mod provider_failure_tests {
         assert_eq!(settled.code.as_str(), "provider.authentication_required");
         assert_eq!(settled.recovery, RecoveryDirective::Reauthenticate);
         assert!(settled.user.fallback.contains("Sign in again"));
+    }
+
+    #[test]
+    fn http_status_preserves_provider_error_kind_across_failure_codes() {
+        use agena_failure::{FailureCategory, FailureResponsibility, RetryDirective};
+
+        let failure = |status, body| {
+            AppError::from(classify_http_response_error(
+                "local",
+                status,
+                &HeaderMap::new(),
+                body,
+            ))
+            .failure()
+        };
+
+        let missing_model = failure(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"code":"model_not_found","message":"unknown provider for model gpt-6.3-astra","param":"model","type":"invalid_request_error"}}"#,
+        );
+        assert_eq!(missing_model.code.as_str(), "provider.invalid_request");
+        assert_eq!(missing_model.category, FailureCategory::InvalidInput);
+        assert_eq!(missing_model.responsibility, FailureResponsibility::Caller);
+        assert_eq!(missing_model.retry, RetryDirective::AfterUserAction);
+        assert_eq!(missing_model.recovery, RecoveryDirective::ChooseAlternative);
+        assert!(
+            missing_model
+                .user
+                .fallback
+                .contains("selected model is not available on this provider"),
+            "{}",
+            missing_model.user.fallback
+        );
+
+        let quota = failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"code":"insufficient_quota","message":"billing limit reached"}}"#,
+        );
+        assert_eq!(quota.code.as_str(), "provider.quota_exceeded");
+        assert_eq!(quota.category, FailureCategory::QuotaExceeded);
+        assert_eq!(quota.retry, RetryDirective::AfterUserAction);
+
+        let throttled = failure(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"code":"ThrottlingException","message":"slow down"}}"#,
+        );
+        assert_eq!(throttled.code.as_str(), "provider.rate_limited");
+        assert_eq!(throttled.category, FailureCategory::RateLimited);
+        assert_eq!(throttled.retry, RetryDirective::Backoff);
+
+        let timeout = failure(StatusCode::GATEWAY_TIMEOUT, "gateway timed out");
+        assert_eq!(timeout.code.as_str(), "provider.connection_failed");
+        assert_eq!(timeout.category, FailureCategory::Timeout);
+        assert_eq!(timeout.retry, RetryDirective::Backoff);
+    }
+
+    #[test]
+    fn provider_classified_media_budget_and_request_id_stripping_are_consistent() {
+        use agena_failure::{FailureCategory, RetryDirective};
+        use agena_runtime_provider::ProviderError;
+        use agena_runtime_provider::provider::utils::MODEL_NOT_AVAILABLE_SUMMARY;
+
+        // MediaBudgetExceeded maps to provider.request_too_large, not configuration.invalid.
+        let media_budget = AppError::from(ProviderError::MediaBudgetExceeded {
+            protocol: "OpenAI Responses",
+            limit: 1024,
+        })
+        .failure();
+        assert_eq!(media_budget.code.as_str(), "provider.request_too_large");
+        assert_eq!(media_budget.category, FailureCategory::InvalidInput);
+        assert_eq!(media_budget.recovery, RecoveryDirective::None);
+
+        // Stream-level ProviderClassified preserves specific safe summary & semantic key symmetrically with HttpStatus.
+        let stream_missing = AppError::from(ProviderError::classified(
+            "local",
+            ProviderErrorKind::InvalidRequest,
+            MODEL_NOT_AVAILABLE_SUMMARY,
+            false,
+        ))
+        .failure();
+        assert_eq!(stream_missing.code.as_str(), "provider.invalid_request");
+        assert_eq!(stream_missing.user.key, "provider.model_not_available");
+        assert_eq!(stream_missing.user.fallback, MODEL_NOT_AVAILABLE_SUMMARY);
+
+        // Request-ID tags stay in logs/Display but are stripped from user-facing fallback prose.
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", "req_abc123".parse().unwrap());
+        let tagged = AppError::from(classify_http_response_error(
+            "local",
+            StatusCode::BAD_REQUEST,
+            &headers,
+            r#"{"error":{"code":"model_not_found","message":"unknown model"}}"#,
+        ))
+        .failure();
+        assert_eq!(tagged.user.key, "provider.model_not_available");
+        assert_eq!(tagged.user.fallback, MODEL_NOT_AVAILABLE_SUMMARY);
+        assert!(!tagged.user.fallback.contains("req_abc123"));
+
+        // ToolProtocolViolation maps to ProtocolFailure + Retry::Never.
+        let proto = AppError::from(ProviderError::classified(
+            "openai",
+            ProviderErrorKind::ToolProtocolViolation,
+            "tool protocol error",
+            false,
+        ))
+        .failure();
+        assert_eq!(proto.code.as_str(), "provider.invalid_response");
+        assert_eq!(proto.category, FailureCategory::ProtocolFailure);
+        assert_eq!(proto.retry, RetryDirective::Never);
+
+        // Non-retryable Unavailable does not instruct Retry::Backoff.
+        let non_retryable = AppError::from(ProviderError::classified(
+            "local",
+            ProviderErrorKind::Unavailable,
+            "Provider reported a stream error.",
+            false,
+        ))
+        .failure();
+        assert_eq!(non_retryable.retry, RetryDirective::AfterUserAction);
+
+        // SessionMutationBusy maps to transient DependencyUnavailable + Retry::Backoff.
+        let busy = AppError::SessionMutationBusy(7).failure();
+        assert_eq!(busy.code.as_str(), "session.busy");
+        assert_eq!(busy.category, FailureCategory::DependencyUnavailable);
+        assert_eq!(busy.retry, RetryDirective::Backoff);
     }
 }
 

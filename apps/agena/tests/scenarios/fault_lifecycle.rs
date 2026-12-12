@@ -118,8 +118,13 @@ async fn recover_disconnected_model(after_visible_text: bool) -> TestResult {
                 // Observe the real failure, then prove the runtime accepts a
                 // fresh request without stale connection or execution state.
                 result.assert_failed()?;
-                ensure!(result.parts.iter().any(|part| part.kind == "error"
-                    && part.content["problem"]["code"] == "provider.request_failed"));
+                ensure!(result.parts.iter().any(|part| {
+                    part.kind == "error"
+                        && matches!(
+                            part.content["problem"]["code"].as_str(),
+                            Some("provider.invalid_response" | "provider.connection_failed")
+                        )
+                }));
                 ensure!(!result.assistant_text.contains("-unreached"));
                 let recovered = user
                     .send("fresh-request-after-stream-cut")

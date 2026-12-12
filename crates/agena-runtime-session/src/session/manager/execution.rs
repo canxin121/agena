@@ -213,7 +213,9 @@ impl SessionManager {
                     }
                 }
             };
-            if let Err(error) = &result {
+            if let Err(error) = &result
+                && !matches!(error, AppError::Cancelled)
+            {
                 *run.failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.failure());
                 tracing::error!(session_id=run.session.get(),execution_id=%run.execution,%error,"supervised execution settled with an error");
             }
@@ -2555,7 +2557,9 @@ impl SessionManager {
             }
             Err(error) => {
                 let finish = RequestId::new();
-                provider.failure = Some(error.failure());
+                if !matches!(error, AppError::Cancelled) {
+                    provider.failure = Some(error.failure());
+                }
                 let value = serde_json::to_value(provider)?;
                 persist(|| round.finish(finish, Some(value.clone()), false))
                     .await
@@ -3056,7 +3060,6 @@ fn failure_result_value(
         "metadata": {},
     })
 }
-
 
 #[cfg(test)]
 mod classifier_tests;

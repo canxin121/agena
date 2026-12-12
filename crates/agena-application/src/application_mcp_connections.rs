@@ -629,29 +629,111 @@ impl Application {
 }
 
 fn mcp_management_error(error: McpManagementError) -> ApplicationError {
-    let mut result = match error.kind {
-        McpManagementErrorKind::Invalid => {
-            ApplicationError::bad_request("Invalid MCP connection configuration.")
-        }
-        McpManagementErrorKind::NotFound => {
-            ApplicationError::not_found("MCP connection not found.")
-        }
-        McpManagementErrorKind::Conflict => {
-            ApplicationError::conflict("MCP connection changed; refresh and retry.")
-        }
-        McpManagementErrorKind::Internal => {
-            ApplicationError::internal("Could not access MCP connection settings.")
-        }
+    let (mut result, fallback) = match error.kind {
+        McpManagementErrorKind::Invalid => (
+            ApplicationError::bad_request("Invalid MCP connection configuration."),
+            "Invalid MCP connection configuration.",
+        ),
+        McpManagementErrorKind::NotFound => (
+            ApplicationError::not_found("MCP connection not found."),
+            "MCP connection not found.",
+        ),
+        McpManagementErrorKind::Conflict => (
+            ApplicationError::conflict("MCP connection changed; refresh and retry."),
+            "MCP connection changed; refresh and retry.",
+        ),
+        McpManagementErrorKind::Internal => (
+            ApplicationError::internal("Could not access MCP connection settings."),
+            "Could not access MCP connection settings.",
+        ),
     };
-    result.failure.user =
-        agena_failure::UserPresentation::validated("mcp-management", error.message);
+    result.failure.user = agena_failure::UserPresentation::validated_with_fallback(
+        "mcp-management",
+        error.message,
+        fallback,
+    );
     result
 }
 fn mcp_input_error(message: String) -> ApplicationError {
     let mut result = ApplicationError::bad_request("Invalid MCP connection request.");
-    result.failure.user = agena_failure::UserPresentation::validated("mcp-request", message);
+    result.failure.user = agena_failure::UserPresentation::validated_with_fallback(
+        "mcp-request",
+        message,
+        "Invalid MCP connection request.",
+    );
     result
 }
 fn mcp_transport_error(error: agena_mcp_client::McpError) -> ApplicationError {
-    mcp_input_error(error.user_message())
+    use agena_failure::{
+        Failure, FailureCategory, FailureCode, FailureImpact, FailureResponsibility,
+        RecoveryDirective, RetryDirective, UserPresentation,
+    };
+    use agena_mcp_client::McpError;
+
+    let message = error.user_message();
+    let (code, category, responsibility, retry, recovery) = match &error {
+        McpError::Auth(_) => (
+            "mcp.authentication_required",
+            FailureCategory::AuthenticationRequired,
+            FailureResponsibility::Caller,
+            RetryDirective::AfterUserAction,
+            RecoveryDirective::Reauthenticate,
+        ),
+        McpError::PermissionDenied | McpError::ToolDisallowed { .. } => (
+            "mcp.permission_denied",
+            FailureCategory::PermissionDenied,
+            FailureResponsibility::Policy,
+            RetryDirective::Never,
+            RecoveryDirective::None,
+        ),
+        McpError::Timeout(_) => (
+            "mcp.timeout",
+            FailureCategory::Timeout,
+            FailureResponsibility::Dependency,
+            RetryDirective::Backoff,
+            RecoveryDirective::Retry,
+        ),
+        McpError::TransportClosed
+        | McpError::Transport(_)
+        | McpError::Io(_)
+        | McpError::Http(_)
+        | McpError::ServerNotConnected(_)
+        | McpError::Shutdown
+        | McpError::UnconfirmedClosure => (
+            "mcp.unavailable",
+            FailureCategory::DependencyUnavailable,
+            FailureResponsibility::Dependency,
+            RetryDirective::Backoff,
+            RecoveryDirective::Retry,
+        ),
+        McpError::Malformed(_) | McpError::Serde(_) | McpError::Rpc { .. } => (
+            "mcp.protocol_error",
+            FailureCategory::ProtocolFailure,
+            FailureResponsibility::Dependency,
+            RetryDirective::AfterUserAction,
+            RecoveryDirective::ChooseAlternative,
+        ),
+        McpError::SamplingUnsupported
+        | McpError::CapabilityUnavailable { .. }
+        | McpError::SamplingDeclined => (
+            "mcp.unsupported",
+            FailureCategory::InvalidInput,
+            FailureResponsibility::Caller,
+            RetryDirective::Never,
+            RecoveryDirective::ChooseAlternative,
+        ),
+    };
+    ApplicationError::from_failure(Failure::new(
+        FailureCode::new(code),
+        category,
+        responsibility,
+        retry,
+        recovery,
+        FailureImpact::OperationFailed,
+        UserPresentation::validated_with_fallback(
+            code,
+            message,
+            "Could not communicate with the MCP server. Check its configuration and try again.",
+        ),
+    ))
 }

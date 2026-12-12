@@ -998,7 +998,9 @@ impl SessionManager {
         let Some(agent) = agent else {
             return Ok(());
         };
-        if let Err(error) = result {
+        if let Err(error) = result
+            && !matches!(error, AppError::Cancelled)
+        {
             *control.failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(error.failure());
         }
         self.settle_agent(AgentSettlement {

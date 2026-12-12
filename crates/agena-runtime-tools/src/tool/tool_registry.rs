@@ -648,22 +648,22 @@ impl ToolError {
             }
             _ => None,
         };
-        let kind = match self {
+        let kind = match &self {
             Self::Cancelled => PluginErrorKind::Cancelled,
-            Self::InvalidPatch(_) | Self::InvalidInput { .. } => PluginErrorKind::InvalidParams,
+            Self::InvalidPatch(_)
+            | Self::InvalidInput { .. }
+            | Self::InvalidGlobPattern(_)
+            | Self::InvalidRegexPattern(_) => PluginErrorKind::InvalidParams,
+            Self::PolicyDenied(_) => PluginErrorKind::PolicyDenied,
+            Self::UserDeclined(_) => PluginErrorKind::UserDeclined,
+            Self::CapabilityUnavailable(_) => PluginErrorKind::CapabilityUnavailable,
+            Self::ToolUnavailable(_) => PluginErrorKind::ToolUnavailable,
             _ => PluginErrorKind::Internal,
         };
         let mut error = PluginError::from_kind(kind, self.to_string());
-        if matches!(
-            marker,
-            Some(
-                agena_plugin_host::schema::OUTPUT_CONTRACT_VIOLATION_MARKER
-                    | agena_plugin_host::sdk::error::REMOTE_EFFECT_UNKNOWN_MARKER
-            )
-        ) && let Self::Plugin(problem) = &self
-        {
-            // Forward the reviewed public reason separately from Display,
-            // whose private diagnostic is retained only for operator logs.
+        if let Self::Plugin(problem) = &self {
+            // Preserve the already-reviewed public presentation instead of
+            // letting the private Display diagnostic overwrite user prose.
             error.failure.user = problem.public.user.clone();
         }
         marker.map_or(error.clone(), |marker| error.with_public_problem(marker))

@@ -44,10 +44,10 @@ mod memory;
 mod permission_config;
 mod prefix_cache;
 mod profile;
-mod runaway_guard;
 mod queries;
 mod results;
 mod results_text;
+mod runaway_guard;
 mod session_prompt;
 mod teams;
 mod titles;
@@ -913,8 +913,14 @@ fn entry_id(value: i64) -> Result<EntryId, AppError> {
 fn kernel_error(error: KernelError) -> AppError {
     match error {
         KernelError::Busy => AppError::PersistenceBusy,
-        KernelError::Conflict(message) => AppError::Config(message),
-        KernelError::NotFound(message) => AppError::NotFound(format!("{message} not found")),
+        KernelError::Conflict(message) => AppError::PersistenceConflict(message),
+        KernelError::NotFound(message) => {
+            if message.to_ascii_lowercase().contains("not found") {
+                AppError::NotFound(message)
+            } else {
+                AppError::NotFound(format!("{message} not found"))
+            }
+        }
         other => AppError::Internal(other.to_string()),
     }
 }

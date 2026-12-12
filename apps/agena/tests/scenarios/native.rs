@@ -633,8 +633,10 @@ async fn incomplete_native_stream_fails(protocol: agena_testkit::ModelProtocol) 
             result.assert_assistant_text("unconfirmed-prefix")?;
             ensure!(
                 result.parts.iter().any(|part| part.kind == "error"
-                    && part.content["problem"]["code"] == "provider.request_failed"),
-                "{protocol:?} did not report the missing terminal as a provider failure"
+                    && part.content["problem"]["code"] == "provider.invalid_response"
+                    && part.content["problem"]["category"] == "protocol_failure"),
+                "{protocol:?} did not report the missing terminal as a provider protocol failure: {:?}",
+                result.parts
             );
             Ok(())
         })
@@ -710,7 +712,8 @@ async fn responses_corrupt_terminal_after_completed_items_fails_the_run() -> Tes
             step.finished().await?;
             result.assert_failed()?;
             ensure!(result.parts.iter().any(|part| part.kind == "error"
-                && part.content["problem"]["code"] == "provider.request_failed"));
+                && part.content["problem"]["code"] == "provider.invalid_response"
+                && part.content["problem"]["category"] == "protocol_failure"));
             result.assert_assistant_text("corrupt-terminal-answer")?;
             Ok(())
         })

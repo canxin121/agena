@@ -812,22 +812,31 @@ impl BackgroundCompletionBridge {
 }
 
 fn background_failure(status: ProcessStatus, fallback: String) -> Failure {
+    let (code, category, default_fallback) = match status {
+        ProcessStatus::TimedOut => (
+            "background.timed_out",
+            FailureCategory::Timeout,
+            "The background task timed out before completing.",
+        ),
+        ProcessStatus::Stopped => (
+            "background.stopped",
+            FailureCategory::DependencyUnavailable,
+            "The background task stopped before completing.",
+        ),
+        _ => (
+            "background.failed",
+            FailureCategory::DependencyUnavailable,
+            "The background task failed. Review the logs for details.",
+        ),
+    };
     Failure::new(
-        FailureCode::new(match status {
-            ProcessStatus::TimedOut => "background.timed_out",
-            ProcessStatus::Stopped => "background.stopped",
-            _ => "background.failed",
-        }),
-        FailureCategory::DependencyUnavailable,
+        FailureCode::new(code),
+        category,
         FailureResponsibility::System,
         RetryDirective::AfterUserAction,
         RecoveryDirective::AskUser,
         FailureImpact::BackgroundTaskFailed,
-        UserPresentation {
-            key: "background-failed".to_string(),
-            fallback,
-            detail_key: None,
-        },
+        UserPresentation::validated_with_fallback(code, fallback, default_fallback),
     )
 }
 

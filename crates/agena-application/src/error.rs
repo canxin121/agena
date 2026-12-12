@@ -90,12 +90,12 @@ impl ApplicationError {
     /// the user instead of a static "operation failed" wrapper.
     pub fn bad_request_error(error: &(dyn std::error::Error + 'static)) -> Self {
         let diagnostic = agena_failure::diagnostic::format_error_chain(error);
-        let mut result = Self::bad_request(
-            "The request diagnostic contained no safely displayable details; review the diagnostic log.",
-        );
-        result.failure.user = UserPresentation::validated_with_context(
+        let mut result =
+            Self::bad_request("The request is invalid. Review the input and try again.");
+        result.failure.user = UserPresentation::validated_with_context_and_fallback(
             "request-invalid-diagnostic",
             diagnostic.as_str(),
+            "The request is invalid. Review the input and try again.",
         );
         result.diagnostic = Some(diagnostic);
         result
@@ -188,10 +188,14 @@ impl ApplicationError {
                 FailureResponsibility::System,
                 RetryDirective::Unknown,
                 RecoveryDirective::Retry,
-                FailureImpact::RequestRejected,
+                FailureImpact::OperationFailed,
                 // Surface the scrubbed root cause instead of a generic
-                // "Something went wrong." so the user sees a real message.
-                UserPresentation::validated_with_context("internal-unexpected", &diagnostic),
+                // "Something went wrong." while falling back safely if empty.
+                UserPresentation::validated_with_context_and_fallback(
+                    "internal-unexpected",
+                    &diagnostic,
+                    "An internal error occurred. Review the logs for details.",
+                ),
             )),
             provider_studio_validation: None,
             diagnostic: Some(diagnostic),

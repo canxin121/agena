@@ -3,7 +3,7 @@
 
 use std::{
     ffi::c_void, fs::OpenOptions, io::Write as _, os::unix::fs::OpenOptionsExt as _, path::Path,
-    ptr,
+    ptr, time::Duration,
 };
 
 use anyhow::{Context as _, ensure};
@@ -11,6 +11,45 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const ARGUMENT: &str = "--agena-macos-permission-probe";
 pub(super) const REPORT_ARGUMENT: &str = "--report";
+const ACCESSIBILITY_PROMPT_SETTLE_DELAY: Duration = Duration::from_millis(250);
+const SCREEN_RECORDING_PROMPT_SETTLE_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProbeMode {
+    Check,
+    Request,
+    RequestAccessibility,
+    RequestScreenRecording,
+}
+
+impl ProbeMode {
+    pub(super) fn as_arg(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Request => "request",
+            Self::RequestAccessibility => "request-accessibility",
+            Self::RequestScreenRecording => "request-screen-recording",
+        }
+    }
+
+    fn from_arg(value: &str) -> Option<Self> {
+        match value {
+            "check" => Some(Self::Check),
+            "request" => Some(Self::Request),
+            "request-accessibility" => Some(Self::RequestAccessibility),
+            "request-screen-recording" => Some(Self::RequestScreenRecording),
+            _ => None,
+        }
+    }
+
+    fn requests_accessibility(self) -> bool {
+        matches!(self, Self::Request | Self::RequestAccessibility)
+    }
+
+    fn requests_screen_recording(self) -> bool {
+        matches!(self, Self::Request | Self::RequestScreenRecording)
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -61,13 +100,17 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-fn inspect(request: bool) -> anyhow::Result<PermissionProbe> {
+fn inspect(mode: ProbeMode) -> anyhow::Result<PermissionProbe> {
     // These APIs are called synchronously on the process main thread. The
     // dictionary borrows immortal framework constants; no retain callbacks are
-    // needed. AX prompting is asynchronous, so the parent launches a fresh
-    // instance to recheck after the person finishes in System Settings.
+    // needed. Both AX and Screen Capture prompts dispatch asynchronous XPC work
+    // through tccd and universalAccessAuthWarn, so keep the responsible app
+    // alive briefly after issuing a prompt before publishing the report and
+    // letting the parent open System Settings.
+    let mut prompted_accessibility = false;
     let accessibility = unsafe {
-        if request {
+        let granted = AXIsProcessTrustedWithOptions(ptr::null()) != 0;
+        if mode.requests_accessibility() && !granted {
             let keys = [kAXTrustedCheckOptionPrompt];
             let values = [kCFBooleanTrue];
             let options = CFDictionaryCreate(
@@ -79,21 +122,29 @@ fn inspect(request: bool) -> anyhow::Result<PermissionProbe> {
                 ptr::null(),
             );
             ensure!(!options.is_null(), "cannot allocate macOS privacy options");
-            let granted = AXIsProcessTrustedWithOptions(options) != 0;
+            let prompted = AXIsProcessTrustedWithOptions(options) != 0;
             CFRelease(options);
-            granted
+            prompted_accessibility = true;
+            prompted
         } else {
-            AXIsProcessTrustedWithOptions(ptr::null()) != 0
+            granted
         }
     };
+    let mut prompted_screen_recording = false;
     let screen_recording = unsafe {
         let granted = CGPreflightScreenCaptureAccess();
-        if request && !granted {
+        if mode.requests_screen_recording() && !granted {
+            prompted_screen_recording = true;
             CGRequestScreenCaptureAccess()
         } else {
             granted
         }
     };
+    if prompted_screen_recording {
+        std::thread::sleep(SCREEN_RECORDING_PROMPT_SETTLE_DELAY);
+    } else if prompted_accessibility {
+        std::thread::sleep(ACCESSIBILITY_PROMPT_SETTLE_DELAY);
+    }
     Ok(PermissionProbe {
         schema_version: 1,
         accessibility: Some(accessibility),
@@ -125,13 +176,16 @@ pub(crate) fn try_run_cli() -> Option<i32> {
     if args.next().as_deref() != Some(std::ffi::OsStr::new(ARGUMENT)) {
         return None;
     }
-    let request = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
-        Some("request") => true,
-        Some("check") => false,
-        _ => {
-            eprintln!("macOS permission probe expects request or check");
-            return Some(2);
-        }
+    let Some(mode) = args
+        .next()
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(ProbeMode::from_arg)
+    else {
+        eprintln!(
+            "macOS permission probe expects check, request, request-accessibility, or request-screen-recording"
+        );
+        return Some(2);
     };
     if args.next().as_deref() != Some(std::ffi::OsStr::new(REPORT_ARGUMENT)) {
         eprintln!("macOS permission probe requires --report with a private absolute path");
@@ -145,7 +199,7 @@ pub(crate) fn try_run_cli() -> Option<i32> {
         eprintln!("invalid macOS permission probe arguments");
         return Some(2);
     }
-    match inspect(request).and_then(|report| write_report(&report_path, &report)) {
+    match inspect(mode).and_then(|report| write_report(&report_path, &report)) {
         Ok(()) => Some(0),
         Err(error) => {
             eprintln!("macOS permission probe failed: {error:#}");
@@ -190,5 +244,26 @@ mod tests {
         let value = serde_json::to_value(report).unwrap();
         assert!(value["accessibility"].is_null());
         assert!(value["screen_recording"].is_null());
+    }
+
+    #[test]
+    fn probe_modes_round_trip_and_scope_requests_cleanly() {
+        for mode in [
+            ProbeMode::Check,
+            ProbeMode::Request,
+            ProbeMode::RequestAccessibility,
+            ProbeMode::RequestScreenRecording,
+        ] {
+            assert_eq!(ProbeMode::from_arg(mode.as_arg()), Some(mode));
+        }
+        assert_eq!(ProbeMode::from_arg("invalid"), None);
+        assert!(!ProbeMode::Check.requests_accessibility());
+        assert!(!ProbeMode::Check.requests_screen_recording());
+        assert!(ProbeMode::RequestAccessibility.requests_accessibility());
+        assert!(!ProbeMode::RequestAccessibility.requests_screen_recording());
+        assert!(!ProbeMode::RequestScreenRecording.requests_accessibility());
+        assert!(ProbeMode::RequestScreenRecording.requests_screen_recording());
+        assert!(ProbeMode::Request.requests_accessibility());
+        assert!(ProbeMode::Request.requests_screen_recording());
     }
 }

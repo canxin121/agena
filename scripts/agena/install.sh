@@ -599,7 +599,7 @@ agena_setup_macos() {
     fi
     agena_setup_macos_clt "$mode" || return
   else
-    agena_setup_note "Desktop permissions are granted in System Settings > Privacy & Security > Accessibility, Screen & System Audio Recording (Screen Recording on older macOS), and Files and Folders / Full Disk Access, for the app that launches Agena."
+    agena_setup_note "Desktop permissions are granted in System Settings > Privacy & Security > Device Control and Data Access (Accessibility), Screen & System Audio Recording, and Full Disk Access, for /Applications/Agena.app (native service) or the launching terminal (detached mode)."
   fi
 }
 
@@ -1462,6 +1462,53 @@ HAD_STATE=0
 OLD_DATA_DIR=""
 OLD_SERVICE_MODE=""
 OLD_WAS_RUNNING=0
+HAD_CANONICAL_MACOS_APP=0
+HAD_LEGACY_MACOS_APP=0
+HAD_SUPPORT_MACOS_APP=0
+LEGACY_MACOS_APP_DATA_DIR=""
+
+macos_permission_host_path() {
+  if [[ -n "${AGENA_MACOS_PERMISSION_HOST_DIR:-}" ]]; then
+    printf '%s/Agena.app' "${AGENA_MACOS_PERMISSION_HOST_DIR%/}"
+  elif [[ -d /Applications/Agena.app ]]; then
+    printf '/Applications/Agena.app'
+  elif [[ -d "$HOME/Applications/Agena.app" ]]; then
+    printf '%s/Applications/Agena.app' "$HOME"
+  elif [[ -w /Applications ]]; then
+    printf '/Applications/Agena.app'
+  else
+    printf '%s/Applications/Agena.app' "$HOME"
+  fi
+}
+
+sync_macos_system_launch_services() {
+  [[ "$(uname -s)" == Darwin && "$SETUP_MODE" != check ]] || return 0
+  local canonical_app lsregister
+  canonical_app="$(macos_permission_host_path)"
+  # Only touch root's LaunchServices database for the real /Applications host.
+  [[ "$canonical_app" == "/Applications/Agena.app" ]] || return 0
+  lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  [[ -x "$lsregister" ]] || return 0
+
+  local -a args=()
+  local legacy
+  for legacy in "$DATA_DIR/macos/Agena.app" "$HOME/Library/Application Support/Agena/Agena.app"; do
+    [[ "$legacy" != "$canonical_app" ]] || continue
+    args+=(-u "$legacy")
+  done
+  if [[ -d "$canonical_app" ]]; then
+    args+=(-f "$canonical_app")
+  fi
+  (( ${#args[@]} > 0 )) || return 0
+
+  if sudo -n true >/dev/null 2>&1; then
+    sudo -n -- "$lsregister" "${args[@]}" >/dev/null 2>&1 || true
+  elif agena_setup_has_tty; then
+    echo "Refreshing macOS system LaunchServices registration so Agena appears immediately in System Settings (optional; sudo password may be requested)."
+    agena_setup_as_root "$lsregister" "${args[@]}" >/dev/null 2>&1 || \
+      echo "WARNING: could not refresh system LaunchServices; restart your Mac if Agena does not appear in System Settings." >&2
+  fi
+}
 
 resolve_replacement() {
   local requested_repo="$REPO"
@@ -1602,9 +1649,30 @@ activate_candidate() {
     fi
   fi
 
+  if [[ "$(uname -s)" == Darwin ]]; then
+    local canonical_app
+    canonical_app="$(macos_permission_host_path)"
+    if [[ -d "$canonical_app" ]]; then
+      HAD_CANONICAL_MACOS_APP=1
+    fi
+    if [[ -d "$DATA_DIR/macos/Agena.app" && "$DATA_DIR/macos/Agena.app" != "$canonical_app" ]]; then
+      HAD_LEGACY_MACOS_APP=1
+      LEGACY_MACOS_APP_DATA_DIR="$DATA_DIR"
+      cp -Rp "$DATA_DIR/macos" "$BACKUP_DIR/legacy-macos"
+    fi
+    if [[ -d "$HOME/Library/Application Support/Agena/Agena.app" && "$HOME/Library/Application Support/Agena/Agena.app" != "$canonical_app" ]]; then
+      HAD_SUPPORT_MACOS_APP=1
+      cp -Rp "$HOME/Library/Application Support/Agena/Agena.app" "$BACKUP_DIR/legacy-support-app"
+    fi
+  fi
+
   if [[ -x "$AGENA_BIN" ]]; then
     echo "Stopping the installed Agena instance"
-    stop_installation "$OLD_DATA_DIR" "$OLD_SERVICE_MODE"
+    if [[ "$OLD_SERVICE_MODE" == "native" && "$SERVICE_MODE" == "native" && "$OLD_DATA_DIR" == "$DATA_DIR" ]]; then
+      agena_lifecycle_at "$OLD_DATA_DIR" server stop >/dev/null
+    else
+      stop_installation "$OLD_DATA_DIR" "$OLD_SERVICE_MODE"
+    fi
   fi
 
   ACTIVATION_STARTED=1
@@ -1690,8 +1758,17 @@ prepare_macos_privacy() {
   fi
   local request="${AGENA_MACOS_OPEN_PERMISSIONS:-1}"
   [[ "$SETUP_MODE" != check ]] || request=0
+  if (( HAD_LEGACY_MACOS_APP == 1 || HAD_SUPPORT_MACOS_APP == 1 )); then
+    # Unregister stale legacy paths from root's LaunchServices before setup opens
+    # System Settings so `agena server permissions` can also register the new
+    # /Applications/Agena.app immediately with cached sudo credentials.
+    sync_macos_system_launch_services
+  fi
   AGENA_MACOS_PERMISSION_INSTALL=1 AGENA_MACOS_OPEN_PERMISSIONS="$request" \
-    agena_lifecycle server permissions
+    agena_lifecycle server permissions || return
+  if (( HAD_LEGACY_MACOS_APP == 1 || HAD_SUPPORT_MACOS_APP == 1 )); then
+    sync_macos_system_launch_services
+  fi
 }
 
 finalize_replacement() {
@@ -1725,7 +1802,26 @@ restore_program_dir() {
 rollback_replacement() {
   echo "ERROR: restoring the previous Agena installation" >&2
   if [[ -x "$AGENA_BIN" ]]; then
-    stop_installation "$DATA_DIR" "$SERVICE_MODE" || true
+    if (( HAD_STATE == 1 )) && [[ "$OLD_SERVICE_MODE" == "native" && "$SERVICE_MODE" == "native" && "$OLD_DATA_DIR" == "$DATA_DIR" ]]; then
+      agena_lifecycle_at "$DATA_DIR" server stop >/dev/null || true
+    else
+      stop_installation "$DATA_DIR" "$SERVICE_MODE" || true
+    fi
+  fi
+  if (( HAD_LEGACY_MACOS_APP == 1 || HAD_SUPPORT_MACOS_APP == 1 )); then
+    local canonical_app
+    canonical_app="$(macos_permission_host_path)"
+    if (( HAD_CANONICAL_MACOS_APP == 0 )) && [[ -d "$canonical_app" ]]; then
+      rm -rf "$canonical_app" || true
+    fi
+    if (( HAD_LEGACY_MACOS_APP == 1 )) && [[ -d "$BACKUP_DIR/legacy-macos" && ! -e "$LEGACY_MACOS_APP_DATA_DIR/macos/Agena.app" ]]; then
+      mkdir -p "$LEGACY_MACOS_APP_DATA_DIR/macos"
+      cp -Rp "$BACKUP_DIR/legacy-macos/." "$LEGACY_MACOS_APP_DATA_DIR/macos/" || true
+    fi
+    if (( HAD_SUPPORT_MACOS_APP == 1 )) && [[ -d "$BACKUP_DIR/legacy-support-app" && ! -e "$HOME/Library/Application Support/Agena/Agena.app" ]]; then
+      mkdir -p "$HOME/Library/Application Support/Agena"
+      cp -Rp "$BACKUP_DIR/legacy-support-app" "$HOME/Library/Application Support/Agena/Agena.app" || true
+    fi
   fi
   restore_program_dir bin
   restore_program_dir web-dist
@@ -1840,7 +1936,9 @@ do_permissions() {
   if [[ "$(uname -s)" == Darwin ]]; then
     local request="${AGENA_MACOS_OPEN_PERMISSIONS:-1}"
     [[ "$SETUP_MODE" != check ]] || request=0
-    AGENA_MACOS_OPEN_PERMISSIONS="$request" agena_lifecycle server permissions
+    sync_macos_system_launch_services
+    AGENA_MACOS_OPEN_PERMISSIONS="$request" agena_lifecycle server permissions || return
+    sync_macos_system_launch_services
   fi
 }
 
@@ -1867,6 +1965,9 @@ do_uninstall() {
   if (( PURGE_DATA == 1 )); then
     rm -rf "$DATA_DIR"
     echo "Removed Agena runtime data at $DATA_DIR"
+    if [[ "$(uname -s)" == Darwin ]]; then
+      echo "Preserved persistent macOS permission host at $(macos_permission_host_path) so future reinstalls keep the same macOS privacy grants."
+    fi
   fi
   echo "Agena uninstalled. Configuration/session data was preserved unless --purge-data was used."
 }

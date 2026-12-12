@@ -10,6 +10,7 @@ on:
       - "apps/agena/src/server/lifecycle.rs"
       - "apps/agena/src/server/user_service.rs"
       - "apps/agena/src/main.rs"
+      - "apps/agena/build.rs"
       - "apps/agena/src/server/macos_privacy_probe.rs"
       - "apps/agena/src/server/macos_permissions*"
       - "apps/agena/src/server/macos_permissions/**"
@@ -35,6 +36,7 @@ on:
       - "apps/agena/src/server/lifecycle.rs"
       - "apps/agena/src/server/user_service.rs"
       - "apps/agena/src/main.rs"
+      - "apps/agena/build.rs"
       - "apps/agena/src/server/macos_privacy_probe.rs"
       - "apps/agena/src/server/macos_permissions*"
       - "apps/agena/src/server/macos_permissions/**"
@@ -311,6 +313,7 @@ jobs:
           SERVICE_MODE: ${{ matrix.service_mode }}
           TARGET: ${{ matrix.target }}
           AGENA_MACOS_OPEN_PERMISSIONS: "0"
+          AGENA_MACOS_PERMISSION_HOST_DIR: ${{ runner.temp }}/agena-home/Applications
         run: |
           set -euo pipefail
           mkdir -p "$TEST_HOME" "$WORKSPACE_DIR"
@@ -334,9 +337,10 @@ jobs:
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["schema_version"] == 1 and r["ok"] is True; c={x["name"]:x for x in r["checks"]}; assert c["offline"]["required"] is True and c["offline"]["status"] == "passed"; assert (c["native_network"]["required"] is False and c["native_network"]["status"] == "unsupported") if r["platform"] == "macos" else (c["native_network"]["required"] is True and c["native_network"]["status"] == "passed")' "$INSTALL_DIR/sandbox-report.json"
           "${install[@]}" permissions --install-dir "$INSTALL_DIR" --setup-mode check
           if [[ "$(uname -s)" == "Darwin" ]]; then
-            permission_host="$AGENA_DATA_DIR/macos/Agena.app"
+            permission_host="$AGENA_MACOS_PERMISSION_HOST_DIR/Agena.app"
+            test -f "$permission_host/Contents/Resources/AppIcon.icns"
             codesign --verify --strict "$permission_host"
-            permission_hash="$(shasum -a 256 "$permission_host/Contents/MacOS/Agena" "$permission_host/Contents/Info.plist" "$permission_host/Contents/_CodeSignature/CodeResources")"
+            permission_hash="$(shasum -a 256 "$permission_host/Contents/MacOS/Agena" "$permission_host/Contents/Info.plist" "$permission_host/Contents/Resources/AppIcon.icns" "$permission_host/Contents/_CodeSignature/CodeResources")"
           fi
           "${install[@]}" status --install-dir "$INSTALL_DIR" --no-path-update
           # The installed root remains authoritative even when the current
@@ -430,7 +434,7 @@ jobs:
           test "$old_report_hash" = "$(shasum -a 256 "$INSTALL_DIR/sandbox-report.json" | awk '{print $1}')"
           if [[ "$(uname -s)" == "Darwin" ]]; then
             codesign --verify --strict "$permission_host"
-            test "$permission_hash" = "$(shasum -a 256 "$permission_host/Contents/MacOS/Agena" "$permission_host/Contents/Info.plist" "$permission_host/Contents/_CodeSignature/CodeResources")"
+            test "$permission_hash" = "$(shasum -a 256 "$permission_host/Contents/MacOS/Agena" "$permission_host/Contents/Info.plist" "$permission_host/Contents/Resources/AppIcon.icns" "$permission_host/Contents/_CodeSignature/CodeResources")"
           fi
           "${install[@]}" status --install-dir "$INSTALL_DIR" --no-path-update
           curl --retry 20 --retry-delay 1 --retry-connrefused -fsS "http://127.0.0.1:${TEST_PORT}/api/v1/health" >/dev/null
@@ -452,6 +456,10 @@ jobs:
           "${install[@]}" uninstall --install-dir "$INSTALL_DIR" --purge-data --no-path-update
           test ! -e "$AGENA_DATA_DIR"
           test -f "$HOME/agena/purge-sentinel"
+          if [[ "$(uname -s)" == "Darwin" ]]; then
+            codesign --verify --strict "$permission_host"
+            test "$permission_hash" = "$(shasum -a 256 "$permission_host/Contents/MacOS/Agena" "$permission_host/Contents/Info.plist" "$permission_host/Contents/Resources/AppIcon.icns" "$permission_host/Contents/_CodeSignature/CodeResources")"
+          fi
           if curl -fsS "http://127.0.0.1:${TEST_PORT}/api/v1/health" >/dev/null 2>&1; then
             echo "server remained reachable after uninstall" >&2
             exit 1

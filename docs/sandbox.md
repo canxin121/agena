@@ -670,7 +670,7 @@ Chrome 沙盒隔离网页进程。Chrome 主进程在宿主机自行建立网络
 bash ./scripts/agena/install.sh reinstall --source --host 0.0.0.0
 ```
 
-默认 `--setup-mode auto` 会先准备源码构建所需工具，再补齐原生沙盒运行依赖。Linux 会按最终安装路径生成专用 AppArmor userns profile、准备 `nf_conntrack` 和联网工具；系统步骤在需要时通过 `sudo` 请求密码。macOS 原生服务会在安装阶段通过稳定的 `Agena.app` 身份集中检查/申请辅助功能、屏幕录制，并打开完全磁盘访问设置。Windows 源码安装会准备相应工具链，并在需要时请求 UAC 授权。已有路径、网络和工具审批设置继续保留。
+默认 `--setup-mode auto` 会先准备源码构建所需工具，再补齐原生沙盒运行依赖。Linux 会按最终安装路径生成专用 AppArmor userns profile、准备 `nf_conntrack` 和联网工具；系统步骤在需要时通过 `sudo` 请求密码。macOS 原生服务会在首次安装时通过标准的 `/Applications/Agena.app`（无写权限时降级为 `~/Applications/Agena.app`）稳定身份集中检查/申请设备控制和数据访问（辅助功能）、录屏与系统录音及完全磁盘访问权限；后续重装、升级或清理数据后均复用同一签名身份，不再重复弹出设置向导，如需调整或修复可随时手动执行 `agena server permissions`。Windows 源码安装会准备相应工具链，并在需要时请求 UAC 授权。已有路径、网络和工具审批设置继续保留。
 
 准备阶段失败时旧服务保持运行；新程序复制到最终路径后必须通过 `--agena-sandbox-check`，否则回滚程序和原运行状态。各平台必须通过离线隔离检查；Linux/Windows 还必须通过原生网络自检。macOS 将细粒度原生网络检查标为非必需的 `unsupported`，同时保留可用的出站默认动作能力。成功报告保存在 `<install-dir>/sandbox-report.json`。
 

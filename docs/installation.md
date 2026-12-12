@@ -372,8 +372,14 @@ The data root uses one storage policy for the server and its local clients:
 | `plugin-data/` | Plugin-owned data |
 | `clients/<client-key>/` | Local client state |
 | `terminal-ui.json` | TUI presentation state |
-| `macos/Agena.app` | Stable macOS permission host, when installed |
-| `macos/permissions.json` | Last macOS Accessibility/Screen Recording check and Full Disk Access setup status |
+
+On macOS, the native service stores one stable permission host outside both
+the installation root and the instance data root at `/Applications/Agena.app`
+(falling back to `~/Applications/Agena.app` when `/Applications` is not
+writable), with its private status report at
+`~/Library/Application Support/Agena/permissions.json`. Placing `Agena.app` in
+`/Applications` ensures macOS's root LaunchServices daemon (`lsd runAsRoot`)
+and System Settings reliably index and display Agena across privacy panes.
 
 Program files, Web assets, and client environment files belong to the
 installation root. Sessions, configuration, credentials, workspace content,
@@ -690,37 +696,51 @@ With `--no-path-update`, the installer does not modify startup files. Set
 
 ## macOS privacy permissions
 
-Native-service installs perform privacy setup before starting the new server.
-Run the installer in a terminal on the Mac desktop, complete the operating
-system prompts, and press Enter when setup asks to recheck. Missing permissions
-are listed at the end and recorded under `<data-dir>/macos/permissions.json`.
+Native-service installs perform one-time privacy setup before starting the new
+server. Run the initial install in a terminal on the Mac desktop, complete the
+operating system prompts, and press Enter when setup asks to recheck. The
+checked status and stable bundle digest are recorded at
+`~/Library/Application Support/Agena/permissions.json`.
 
 | Permission | Installation behavior |
 | --- | --- |
-| Accessibility | Query the public macOS API and request authorization when missing |
-| Screen Recording | Query the public macOS API and request authorization when missing |
-| Full Disk Access | Reveal the stable Agena app and open the corresponding System Settings pane; enable it using the **+** button |
+| Full Disk Access | Step 1: open System Settings (`Privacy_AllFiles`); enable `Agena` (click **+** and pick `Agena` in `/Applications` if not already listed) so macOS grants unified disk access instead of popping up per-folder dialogs |
+| Device Control and Data Access (Accessibility) | Step 2 (skipped if already granted): query the public macOS API, trigger authorization, and open `Privacy_Accessibility` |
+| Screen & System Audio Recording | Step 3 (skipped if already granted): query the public macOS API, trigger authorization, and open `Privacy_ScreenCapture` |
 
-For Full Disk Access, choose **System Settings → Privacy & Security → Full
-Disk Access → +**, press **Cmd+Shift+G**, and select the displayed app. The
-normal path is `~/agena/macos/Agena.app`. This grant supports workspaces in
-protected folders, other applications' data, external disks, and network
-volumes. macOS does not provide a public Full Disk Access status API, so the
-report directs you to confirm its switch in System Settings.
+For Full Disk Access (or if Agena is not yet listed in another pane), click the
+**+** button in System Settings and select **Agena** directly in
+`/Applications/Agena.app` (or `~/Applications/Agena.app` on non-admin accounts;
+override with `AGENA_MACOS_PERMISSION_HOST_DIR` if needed). Full Disk Access
+supports workspaces in protected folders, other applications' data, external
+disks, and network volumes. macOS does not provide a public Full Disk Access
+status API, so the report directs you to confirm its switch in System Settings.
 
 The native service and permission checks both run as children of the same
-small signed supervisor. Its original executable and signature remain intact
-across upgrades, reinstalls, and rollbacks that preserve runtime data. A
-damaged existing app produces an error instead of replacing its identity.
+single signed supervisor at `/Applications/Agena.app` (double-clicking it opens
+the Agena Web UI). Its original executable, icon, and signature remain intact
+across upgrades, reinstalls, rollbacks, `--data-dir` changes, and even
+`uninstall --purge-data` so macOS always maps Agena to the exact same privacy
+entry. Pre-existing legacy bundles under `<data-dir>/macos/Agena.app` or
+`~/Library/Application Support/Agena/Agena.app` are cleaned up automatically
+when upgrading to `/Applications/Agena.app`, and LaunchServices is refreshed so
+Agena appears immediately in System Settings. A damaged existing
+`/Applications/Agena.app` produces an error instead of replacing its identity.
 
-Ordinary service restarts do not request permissions. Automatic reinstalls
-recheck Accessibility and Screen Recording and reopen setup if either is
-pending or no prior setup report exists. `--setup-mode check` suppresses all
-privacy prompts; `AGENA_MACOS_OPEN_PERMISSIONS=0` also suppresses them. The
-checks launch the stable app through LaunchServices so Terminal's permissions
-are not mistaken for Agena's permissions. SSH/headless installations record
-both desktop grants as `null` with `inspection: unavailable_no_local_desktop`
-and print the command to finish setup in a Mac desktop terminal:
+Ordinary service restarts, reinstalls, and upgrades do not reopen System
+Settings or prompt again once interactive setup has completed for the preserved
+`Agena.app` identity — they perform a silent status check and reuse the same
+signed app and LaunchAgent definition in place. If you later want to grant
+additional permissions or repair a stale macOS TCC entry (for example when
+Agena appears enabled in System Settings after an older install but probes as
+inactive), run `agena server permissions` explicitly; it resets only ungranted
+Accessibility/Screen Recording entries for `com.agena.permission-host` before
+re-requesting them and never touches Full Disk Access. `--setup-mode check` and
+`AGENA_MACOS_OPEN_PERMISSIONS=0` suppress all privacy prompts. The checks
+launch the stable app through LaunchServices so Terminal's permissions are not
+mistaken for Agena's permissions. SSH/headless installations record both
+desktop grants as `null` with `inspection: unavailable_no_local_desktop` and
+print the command to finish setup in a Mac desktop terminal:
 
 ```bash
 agena server permissions

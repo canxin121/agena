@@ -1011,7 +1011,11 @@ class InstallerStorageTests(unittest.TestCase):
         # must fail instead of reaching a real service manager.
         launchctl.write_text("#!/usr/bin/env bash\nexit 98\n")
         launchctl.chmod(0o755)
-        return {"PATH": str(commands) + os.pathsep + self.env["PATH"], "TEST_PROBE_PLATFORM": "macos"}
+        return {
+            "PATH": str(commands) + os.pathsep + self.env["PATH"],
+            "TEST_PROBE_PLATFORM": "macos",
+            "AGENA_MACOS_PERMISSION_HOST_DIR": str(self.home / "Applications"),
+        }
 
     def test_macos_privacy_preparation_follows_probe_and_precedes_native_start(self):
         self.invoke(
@@ -1044,6 +1048,97 @@ class InstallerStorageTests(unittest.TestCase):
         later = [line.split("\t") for line in self.privacy_audit.read_text().splitlines()[before:]]
         self.assertEqual(later, [["permissions", "", "0"]])
         self.assertEqual(len(self.probe_audit.read_text().splitlines()), probes + 1)
+        self.assertTrue((self.data_dir / "run/stub-running").exists())
+
+    def test_macos_native_reinstall_stops_service_in_place_without_uninstalling_plist(self):
+        environment = self.macos_environment()
+        self.invoke(
+            "install", "--archive", self.archive, "--data-dir", self.data_dir,
+            "--service-mode", "native", environment=environment,
+        )
+        before = len(self.calls_path.read_text().splitlines())
+        self.invoke("reinstall", "--archive", self.archive, environment=environment)
+        later = [
+            line.split("\t")
+            for line in self.calls_path.read_text().splitlines()[before:]
+        ]
+        actions = [row[1] for row in later]
+        self.assertIn("stop", actions)
+        self.assertNotIn("uninstall", actions)
+        self.assertIn("permissions", actions)
+        self.assertIn("install", actions)
+        self.assertLess(actions.index("stop"), actions.index("permissions"))
+        self.assertLess(actions.index("permissions"), actions.index("install"))
+
+        # Changing --data-dir still uninstalls the old service registration.
+        replacement_data = self.root / "replacement native data"
+        before_move = len(self.calls_path.read_text().splitlines())
+        self.invoke(
+            "reinstall", "--archive", self.archive,
+            "--data-dir", replacement_data, environment=environment,
+        )
+        move_calls = [
+            line.split("\t")
+            for line in self.calls_path.read_text().splitlines()[before_move:]
+        ]
+        self.assertTrue(
+            any(row[0] == str(self.data_dir) and row[1] == "uninstall" for row in move_calls),
+            move_calls,
+        )
+
+    def test_macos_purge_uninstall_preserves_persistent_permission_host(self):
+        environment = self.macos_environment()
+        self.invoke(
+            "install", "--archive", self.archive, "--data-dir", self.data_dir,
+            "--service-mode", "native", environment=environment,
+        )
+        persistent_app = self.home / "Applications/Agena.app"
+        (persistent_app / "Contents/MacOS").mkdir(parents=True)
+        sentinel = persistent_app / "Contents/MacOS/Agena"
+        sentinel.write_text("stable-permission-host")
+
+        result = self.invoke("uninstall", "--purge-data", environment=environment)
+        self.assertFalse(self.data_dir.exists())
+        self.assertEqual(sentinel.read_text(), "stable-permission-host")
+        self.assertIn("Preserved persistent macOS permission host", result.stdout)
+
+    def test_macos_rollback_restores_migrated_legacy_permission_host(self):
+        environment = self.macos_environment()
+        self.invoke(
+            "install", "--archive", self.archive, "--data-dir", self.data_dir,
+            "--service-mode", "native", environment=environment,
+        )
+        legacy_dir = self.data_dir / "macos"
+        legacy_app = legacy_dir / "Agena.app"
+        (legacy_app / "Contents/MacOS").mkdir(parents=True)
+        (legacy_app / "Contents/MacOS/Agena").write_text("legacy-signed-host")
+        (legacy_dir / "permissions.json").write_text('{"schema_version":1}\n')
+        support_app = self.home / "Library/Application Support/Agena/Agena.app"
+        (support_app / "Contents/MacOS").mkdir(parents=True)
+        (support_app / "Contents/MacOS/Agena").write_text("support-signed-host")
+
+        migrating_bad_stub = STUB.replace(
+            "  permissions) echo 'Stub permissions setup.' ;;",
+            (
+                '  permissions)\n'
+                '    host_dir="${AGENA_MACOS_PERMISSION_HOST_DIR}"\n'
+                '    mkdir -p "$host_dir/Agena.app/Contents/MacOS"\n'
+                '    printf "new-v2-host" > "$host_dir/Agena.app/Contents/MacOS/Agena"\n'
+                '    rm -rf "$data_root/macos" "$HOME/Library/Application Support/Agena/Agena.app"\n'
+                "    echo 'Migrated stub permissions setup.' ;;"
+            ),
+            1,
+        ).replace(
+            "  start|install)\n",
+            "  start|install)\n    echo 'Simulated startup failure.'\n    exit 42\n",
+            1,
+        )
+        bad = self.package("migrating broken reinstall", migrating_bad_stub)
+        self.invoke("reinstall", "--archive", bad, environment=environment, success=False)
+        self.assertEqual((legacy_app / "Contents/MacOS/Agena").read_text(), "legacy-signed-host")
+        self.assertEqual((legacy_dir / "permissions.json").read_text(), '{"schema_version":1}\n')
+        self.assertEqual((support_app / "Contents/MacOS/Agena").read_text(), "support-signed-host")
+        self.assertFalse((self.home / "Applications/Agena.app").exists())
         self.assertTrue((self.data_dir / "run/stub-running").exists())
 
     def test_source_preparation_occurs_before_build_and_runtime_before_activation(self):

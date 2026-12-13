@@ -450,6 +450,31 @@ async fn external_agent_forms_stream_and_withdraw_independently_of_the_turn() ->
             run.assert_succeeded()?;
             run.assert_text_contains("received typed answers")?;
 
+            let pending = user.send("check custom elicitation").await?;
+            let request = pending.wait_user_input().await?;
+            let form = request
+                .request
+                .request
+                .as_user_input()
+                .context("ACP custom form")?;
+            ensure!(form.questions.len() == 2);
+            ensure!(form.questions[0].options.len() == 3);
+            ensure!(form.questions[0].options[2].custom);
+            ensure!(form.questions[0].options[2].label == "Other");
+            ensure!(form.questions[1].multiple);
+            ensure!(form.questions[1].options.len() == 3);
+            ensure!(form.questions[1].options[2].custom);
+            ensure!(form.questions[1].options[2].label == "Other (free text)");
+            request
+                .answer(BTreeMap::from([
+                    ("0".into(), vec!["Svelte".into()]),
+                    ("1".into(), vec!["Auth".into(), "WebSockets".into()]),
+                ]))
+                .await?;
+            let run = pending.wait_settled().await?;
+            run.assert_succeeded()?;
+            run.assert_text_contains("received folded custom answers")?;
+
             let pending = user.send("dismiss elicitation").await?;
             pending
                 .wait_user_input()

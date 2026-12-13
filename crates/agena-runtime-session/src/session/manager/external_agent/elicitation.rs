@@ -302,7 +302,25 @@ enum Input {
     Integer,
     Number,
     Boolean,
-    Choice(Vec<String>),
+    Choice(ChoiceField),
+}
+
+struct ChoiceField {
+    choices: Vec<String>,
+    custom: Option<CustomCompanion>,
+}
+
+struct CustomCompanion {
+    field_name: String,
+    sentinel_choice: Option<String>,
+}
+
+struct ParsedField {
+    field: Field,
+    required: bool,
+    title: Option<String>,
+    description: Option<String>,
+    custom_answer_target: Option<String>,
 }
 
 impl Form {
@@ -333,14 +351,21 @@ impl Form {
         if required.iter().any(|key| !properties.contains_key(key)) {
             return Err(invalid_schema());
         }
-        let mut fields = Vec::with_capacity(properties.len());
+        let mut parsed = Vec::with_capacity(properties.len());
         let mut validation_properties = Map::new();
         for (name, property) in properties {
-            let required = required.contains(name);
-            let (field, rules) = Field::parse(name, property, required)?;
+            let is_required = required.contains(name);
+            let (field, rules) = Field::parse(name, property, is_required)?;
             validation_properties.insert(name.clone(), rules);
-            fields.push(field);
+            parsed.push(ParsedField {
+                field,
+                required: is_required,
+                title: label(property, "title").map(str::to_owned),
+                description: label(property, "description").map(str::to_owned),
+                custom_answer_target: custom_answer_target(property),
+            });
         }
+        let fields = fold_custom_companions(parsed);
         let validator = CompiledSchema::new(&json!({
             "type": "object", "properties": validation_properties, "required": required,
         }))
@@ -372,7 +397,7 @@ impl Form {
         let mut content = Map::new();
         for (index, field) in self.fields.iter().enumerate() {
             if let Some(values) = answers.get(&index.to_string()) {
-                content.insert(field.name.clone(), field.value(values)?);
+                field.insert_content(values, &mut content)?;
             }
         }
         let content = Value::Object(content);
@@ -392,7 +417,10 @@ impl Field {
             "string" if !property["enum"].is_null() || !property["oneOf"].is_null() => {
                 let choices = choices(property, "oneOf", &mut options)?;
                 rules["enum"] = json!(choices);
-                Input::Choice(choices)
+                Input::Choice(ChoiceField {
+                    choices,
+                    custom: None,
+                })
             }
             "string" => Input::Text,
             "integer" => Input::Integer,
@@ -409,7 +437,10 @@ impl Field {
                 let choices = choices(items, "anyOf", &mut options)?;
                 rules["items"] = json!({"type": "string", "enum": choices});
                 rules["uniqueItems"] = json!(true);
-                Input::Choice(choices)
+                Input::Choice(ChoiceField {
+                    choices,
+                    custom: None,
+                })
             }
             _ => return Err(invalid_schema()),
         };
@@ -470,41 +501,360 @@ impl Field {
         ))
     }
 
-    fn value(&self, values: &[String]) -> Result<Value, AppError> {
+    fn insert_content(
+        &self,
+        values: &[String],
+        content: &mut Map<String, Value>,
+    ) -> Result<(), AppError> {
         let invalid = || AppError::Config(format!("Invalid value for {}.", self.name));
-        let value = values.first().map(String::as_str).ok_or_else(invalid)?;
         match &self.input {
-            Input::Text => Ok(json!(value)),
-            Input::Integer => value
-                .trim()
-                .parse::<i64>()
-                .map(|value| json!(value))
-                .map_err(|_| invalid()),
-            Input::Number => serde_json::from_str::<Number>(value)
-                .map(Value::Number)
-                .map_err(|_| invalid()),
-            Input::Boolean => match value.trim() {
-                "True" => Ok(json!(true)),
-                "False" => Ok(json!(false)),
-                _ => Err(invalid()),
-            },
-            Input::Choice(choices) => {
-                let choice = |value: &str| {
+            Input::Choice(choice_field) => {
+                let preset_choice = |raw: &str| {
                     self.question
                         .options
                         .iter()
-                        .position(|option| option.label == value.trim())
-                        .map(|index| json!(choices[index]))
-                        .ok_or_else(invalid)
+                        .enumerate()
+                        .find(|(_, opt)| !opt.custom && opt.label == raw.trim())
+                        .and_then(|(index, _)| choice_field.choices.get(index).map(String::as_str))
                 };
                 if self.question.multiple {
-                    values.iter().map(|value| choice(value)).collect()
+                    if values.is_empty() {
+                        return Err(invalid());
+                    }
+                    let mut selected = Vec::with_capacity(values.len());
+                    let mut custom_text = None;
+                    for raw in values {
+                        if let Some(preset) = preset_choice(raw) {
+                            selected.push(json!(preset));
+                        } else if choice_field.custom.is_some() && custom_text.is_none() {
+                            custom_text = Some(raw.as_str());
+                        } else {
+                            return Err(invalid());
+                        }
+                    }
+                    if let (Some(companion), Some(text)) = (&choice_field.custom, custom_text) {
+                        content.insert(companion.field_name.clone(), json!(text));
+                        if let Some(sentinel) = &companion.sentinel_choice {
+                            let sentinel_value = json!(sentinel);
+                            if !selected.contains(&sentinel_value) {
+                                selected.push(sentinel_value);
+                            }
+                        }
+                    }
+                    if !selected.is_empty() {
+                        content.insert(self.name.clone(), Value::Array(selected));
+                    }
+                    Ok(())
                 } else {
-                    choice(value)
+                    if values.len() != 1 {
+                        return Err(invalid());
+                    }
+                    let raw = values[0].as_str();
+                    if let Some(preset) = preset_choice(raw) {
+                        content.insert(self.name.clone(), json!(preset));
+                        Ok(())
+                    } else if let Some(companion) = &choice_field.custom {
+                        content.insert(companion.field_name.clone(), json!(raw));
+                        if let Some(sentinel) = &companion.sentinel_choice {
+                            content.insert(self.name.clone(), json!(sentinel));
+                        }
+                        Ok(())
+                    } else {
+                        Err(invalid())
+                    }
                 }
+            }
+            _ => {
+                let value = values.first().map(String::as_str).ok_or_else(invalid)?;
+                let parsed = match &self.input {
+                    Input::Text => json!(value),
+                    Input::Integer => value
+                        .trim()
+                        .parse::<i64>()
+                        .map(|value| json!(value))
+                        .map_err(|_| invalid())?,
+                    Input::Number => serde_json::from_str::<Number>(value)
+                        .map(Value::Number)
+                        .map_err(|_| invalid())?,
+                    Input::Boolean => match value.trim() {
+                        "True" => json!(true),
+                        "False" => json!(false),
+                        _ => return Err(invalid()),
+                    },
+                    Input::Choice(_) => unreachable!(),
+                };
+                content.insert(self.name.clone(), parsed);
+                Ok(())
             }
         }
     }
+}
+
+fn fold_custom_companions(mut parsed: Vec<ParsedField>) -> Vec<Field> {
+    let mut attached_parents = HashSet::new();
+    let mut folded_companions = HashSet::new();
+    let mut attachments: Vec<(usize, usize)> = Vec::new();
+
+    let is_optional_text =
+        |item: &ParsedField| !item.required && matches!(item.field.input, Input::Text);
+    let can_attach = |item: &ParsedField| {
+        matches!(item.field.input, Input::Choice(_))
+            && (!item.required || find_sentinel_choice(&item.field).is_some())
+    };
+
+    // 1. Explicit `_meta` customAnswer link (e.g. claude-agent-acp AIR extension).
+    for j in 0..parsed.len() {
+        if !is_optional_text(&parsed[j]) {
+            continue;
+        }
+        let Some(target) = parsed[j].custom_answer_target.as_deref() else {
+            continue;
+        };
+        if let Some(i) = parsed.iter().enumerate().find_map(|(i, item)| {
+            (i != j
+                && item.field.name == target
+                && !attached_parents.contains(&i)
+                && can_attach(item))
+            .then_some(i)
+        }) {
+            attached_parents.insert(i);
+            folded_companions.insert(j);
+            attachments.push((i, j));
+        }
+    }
+
+    // 2. Key-prefix link (e.g. `q0` + `q0_other`, `framework` + `frameworkCustom`).
+    for j in 0..parsed.len() {
+        if folded_companions.contains(&j) || !is_optional_text(&parsed[j]) {
+            continue;
+        }
+        let companion_name = &parsed[j].field.name;
+        let best_parent = parsed
+            .iter()
+            .enumerate()
+            .filter(|(i, item)| {
+                *i != j
+                    && !attached_parents.contains(i)
+                    && can_attach(item)
+                    && is_prefix_companion(&item.field.name, companion_name)
+            })
+            .max_by_key(|(i, item)| (item.field.name.len(), *i < j))
+            .map(|(i, _)| i);
+        if let Some(i) = best_parent {
+            attached_parents.insert(i);
+            folded_companions.insert(j);
+            attachments.push((i, j));
+        }
+    }
+
+    // 3. Immediately-adjacent companion (e.g. choice field followed directly by `other` / `custom_text`).
+    for j in 1..parsed.len() {
+        if folded_companions.contains(&j) || !is_optional_text(&parsed[j]) {
+            continue;
+        }
+        let i = j - 1;
+        if !attached_parents.contains(&i)
+            && can_attach(&parsed[i])
+            && is_adjacent_companion(&parsed[j])
+        {
+            attached_parents.insert(i);
+            folded_companions.insert(j);
+            attachments.push((i, j));
+        }
+    }
+
+    for (parent_idx, companion_idx) in attachments {
+        let companion_name = parsed[companion_idx].field.name.clone();
+        let companion_title = parsed[companion_idx].title.clone();
+        let companion_desc = parsed[companion_idx].description.clone();
+        attach_custom_companion(
+            &mut parsed[parent_idx].field,
+            companion_name,
+            companion_title.as_deref(),
+            companion_desc.as_deref(),
+        );
+    }
+
+    parsed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, item)| (!folded_companions.contains(&idx)).then_some(item.field))
+        .collect()
+}
+
+fn attach_custom_companion(
+    parent: &mut Field,
+    companion_name: String,
+    companion_title: Option<&str>,
+    companion_desc: Option<&str>,
+) {
+    let sentinel_index = find_sentinel_choice(parent);
+    let Input::Choice(choice_field) = &mut parent.input else {
+        return;
+    };
+    if let Some(index) = sentinel_index {
+        if let Some(opt) = parent.question.options.get_mut(index) {
+            opt.custom = true;
+            if opt.description.is_empty()
+                && let Some(desc) = companion_desc.filter(|d| *d != opt.label)
+            {
+                opt.description = desc.to_owned();
+            }
+        }
+        choice_field.custom = Some(CustomCompanion {
+            field_name: companion_name,
+            sentinel_choice: choice_field.choices.get(index).cloned(),
+        });
+    } else {
+        let existing_labels: HashSet<&str> = parent
+            .question
+            .options
+            .iter()
+            .map(|opt| opt.label.as_str())
+            .collect();
+        let mut label = companion_title.unwrap_or("Other").to_owned();
+        if existing_labels.contains(label.as_str()) {
+            let mut suffix = 2usize;
+            while existing_labels.contains(format!("{label} ({suffix})").as_str()) {
+                suffix += 1;
+            }
+            label = format!("{label} ({suffix})");
+        }
+        let description = companion_desc
+            .filter(|desc| *desc != label)
+            .unwrap_or_default();
+        parent
+            .question
+            .options
+            .push(option(&label, description, true));
+        choice_field.custom = Some(CustomCompanion {
+            field_name: companion_name,
+            sentinel_choice: None,
+        });
+    }
+}
+
+fn find_sentinel_choice(field: &Field) -> Option<usize> {
+    let Input::Choice(choice_field) = &field.input else {
+        return None;
+    };
+    choice_field
+        .choices
+        .iter()
+        .enumerate()
+        .rposition(|(idx, value)| {
+            is_sentinel_value(value)
+                || field
+                    .question
+                    .options
+                    .get(idx)
+                    .is_some_and(|opt| is_custom_title(&opt.label))
+        })
+}
+
+fn custom_answer_target(property: &Value) -> Option<String> {
+    let meta = &property["_meta"];
+    let custom_answer = [
+        &meta["jetbrains"]["air"]["customAnswer"],
+        &meta["customAnswer"],
+    ]
+    .into_iter()
+    .find(|value| value.is_object())?;
+    if custom_answer["isCustomAnswer"].as_bool() != Some(true) {
+        return None;
+    }
+    custom_answer["questionId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn is_prefix_companion(parent_name: &str, companion_name: &str) -> bool {
+    let Some(rest) = companion_name.strip_prefix(parent_name) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let first = rest.chars().next().unwrap_or_default();
+    let suffix = if matches!(first, '_' | '-' | '.' | ':' | ' ') {
+        rest.trim_start_matches(['_', '-', '.', ':', ' '])
+            .trim_end()
+    } else if first.is_ascii_uppercase() {
+        rest.trim_end()
+    } else {
+        return false;
+    };
+    let unwrapped = suffix
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| suffix.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
+        .unwrap_or(suffix)
+        .trim();
+    is_custom_key(unwrapped)
+}
+
+fn is_adjacent_companion(field: &ParsedField) -> bool {
+    is_custom_key(&field.field.name) || field.title.as_deref().is_some_and(is_custom_title)
+}
+
+fn is_custom_key(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let stripped = lower
+        .trim_end_matches(|ch: char| ch.is_ascii_digit())
+        .trim_end_matches(['_', '-', ' ']);
+    let normalized = if stripped.is_empty() {
+        lower.as_str()
+    } else {
+        stripped
+    };
+    matches!(
+        normalized,
+        "other"
+            | "custom"
+            | "custom_text"
+            | "customtext"
+            | "custom_answer"
+            | "customanswer"
+            | "other_text"
+            | "othertext"
+            | "other_answer"
+            | "otheranswer"
+            | "freeform"
+            | "freeform_response"
+            | "free_text"
+            | "freetext"
+            | "其他"
+            | "自定义"
+    )
+}
+
+fn is_sentinel_value(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "__other__" | "other" | "__custom__" | "custom" | "其他" | "自定义"
+    )
+}
+
+fn is_custom_title(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    for prefix in ["other", "custom", "其他", "自定义"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(next) = rest.chars().next()
+                && !next.is_alphanumeric()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn choices(
@@ -705,5 +1055,264 @@ mod tests {
                 "value {bad} should violate exclusive bounds or multipleOf"
             );
         }
+    }
+
+    #[test]
+    fn folds_air_meta_custom_answer_into_single_and_multi_select_questions() {
+        let spec = Form::parse(&json!({
+            "type": "object",
+            "properties": {
+                "framework": {
+                    "type": "string",
+                    "title": "Framework",
+                    "description": "Which framework should we use?",
+                    "oneOf": [
+                        {"const": "vue", "title": "Vue"},
+                        {"const": "react", "title": "React"}
+                    ]
+                },
+                "framework_custom": {
+                    "type": "string",
+                    "title": "Other",
+                    "description": "Enter another framework",
+                    "_meta": {
+                        "jetbrains": {
+                            "air": {
+                                "customAnswer": {
+                                    "questionId": "framework",
+                                    "isCustomAnswer": true
+                                }
+                            }
+                        }
+                    }
+                },
+                "features": {
+                    "type": "array",
+                    "title": "Features",
+                    "items": {
+                        "anyOf": [
+                            {"const": "auth", "title": "Auth"},
+                            {"const": "i18n", "title": "i18n"}
+                        ]
+                    }
+                },
+                "features_custom": {
+                    "type": "string",
+                    "title": "Other",
+                    "_meta": {
+                        "jetbrains": {
+                            "air": {
+                                "customAnswer": {
+                                    "questionId": "features",
+                                    "isCustomAnswer": true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("valid AIR form schema");
+
+        let questions = spec.questions();
+        assert_eq!(
+            questions.len(),
+            2,
+            "companion custom fields must fold into their parent questions"
+        );
+        assert_eq!(questions[0].options.len(), 3);
+        assert!(!questions[0].options[0].custom);
+        assert!(!questions[0].options[1].custom);
+        assert!(questions[0].options[2].custom);
+        assert_eq!(questions[0].options[2].label, "Other");
+        assert_eq!(
+            questions[0].options[2].description,
+            "Enter another framework"
+        );
+        assert_eq!(questions[1].options.len(), 3);
+        assert!(questions[1].options[2].custom);
+
+        // Preset single-select + custom-only multi-select.
+        let preset_and_custom = BTreeMap::from([
+            ("0".into(), vec!["Vue".into()]),
+            ("1".into(), vec!["WebSockets".into()]),
+        ]);
+        assert_eq!(
+            spec.content(&preset_and_custom).expect("valid answers"),
+            json!({"framework": "vue", "features_custom": "WebSockets"})
+        );
+
+        // Custom-only single-select + preset & custom combined multi-select.
+        let custom_and_mixed = BTreeMap::from([
+            ("0".into(), vec!["Svelte".into()]),
+            ("1".into(), vec!["Auth".into(), "GraphQL".into()]),
+        ]);
+        assert_eq!(
+            spec.content(&custom_and_mixed).expect("valid answers"),
+            json!({
+                "framework_custom": "Svelte",
+                "features": ["auth"],
+                "features_custom": "GraphQL"
+            })
+        );
+
+        // Reject multiple custom strings for a single companion string field.
+        let two_custom = BTreeMap::from([("1".into(), vec!["GraphQL".into(), "gRPC".into()])]);
+        assert!(spec.content(&two_custom).is_err());
+    }
+
+    #[test]
+    fn folds_adjacent_and_prefix_companion_custom_fields() {
+        let spec = Form::parse(&json!({
+            "type": "object",
+            "properties": {
+                "choice": {
+                    "type": "string",
+                    "title": "Deployment target",
+                    "oneOf": [
+                        {"const": "staging", "title": "Staging"},
+                        {"const": "prod", "title": "Production"}
+                    ]
+                },
+                "custom_text": {
+                    "type": "string",
+                    "title": "Other (free text / notes)",
+                    "minLength": 3
+                },
+                "q2": {
+                    "type": "string",
+                    "title": "Database",
+                    "enum": ["postgres", "sqlite"]
+                },
+                "q2_other": {
+                    "type": "string",
+                    "title": "Custom database"
+                }
+            }
+        }))
+        .expect("valid form schema");
+
+        let questions = spec.questions();
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].options.len(), 3);
+        assert!(questions[0].options[2].custom);
+        assert_eq!(questions[0].options[2].label, "Other (free text / notes)");
+        assert_eq!(questions[1].options.len(), 3);
+        assert!(questions[1].options[2].custom);
+        assert_eq!(questions[1].options[2].label, "Custom database");
+
+        let ok = BTreeMap::from([
+            ("0".into(), vec!["canary-eu".into()]),
+            ("1".into(), vec!["duckdb".into()]),
+        ]);
+        assert_eq!(
+            spec.content(&ok).expect("valid custom answers"),
+            json!({"custom_text": "canary-eu", "q2_other": "duckdb"})
+        );
+
+        // Companion schema constraints (`minLength: 3`) remain enforced.
+        let too_short = BTreeMap::from([("0".into(), vec!["ab".into()])]);
+        assert!(spec.content(&too_short).is_err());
+    }
+
+    #[test]
+    fn folds_sentinel_other_option_in_place_for_required_choice() {
+        let spec = Form::parse(&json!({
+            "type": "object",
+            "required": ["q0"],
+            "properties": {
+                "q0": {
+                    "type": "string",
+                    "title": "Color",
+                    "oneOf": [
+                        {"const": "red", "title": "Red"},
+                        {"const": "blue", "title": "Blue"},
+                        {"const": "__other__", "title": "Other"}
+                    ]
+                },
+                "q0_other": {
+                    "type": "string",
+                    "title": "Other",
+                    "description": "Specify custom color"
+                }
+            }
+        }))
+        .expect("valid sentinel form schema");
+
+        let questions = spec.questions();
+        assert_eq!(questions.len(), 1);
+        assert_eq!(
+            questions[0].options.len(),
+            3,
+            "must reuse sentinel option instead of duplicating Other"
+        );
+        assert!(questions[0].options[2].custom);
+        assert_eq!(questions[0].options[2].label, "Other");
+        assert_eq!(questions[0].options[2].description, "Specify custom color");
+
+        let preset = BTreeMap::from([("0".into(), vec!["Red".into()])]);
+        assert_eq!(
+            spec.content(&preset).expect("valid preset"),
+            json!({"q0": "red"})
+        );
+
+        let custom = BTreeMap::from([("0".into(), vec!["Emerald".into()])]);
+        assert_eq!(
+            spec.content(&custom).expect("valid custom with sentinel"),
+            json!({"q0": "__other__", "q0_other": "Emerald"})
+        );
+
+        // Even typing literal "Other" goes to the custom companion rather than matching as non-custom.
+        let literal_other = BTreeMap::from([("0".into(), vec!["Other".into()])]);
+        assert_eq!(
+            spec.content(&literal_other).expect("valid literal Other"),
+            json!({"q0": "__other__", "q0_other": "Other"})
+        );
+    }
+
+    #[test]
+    fn does_not_fold_unrelated_or_unsafe_text_fields() {
+        // 1. Optional "Other" text after a non-choice field stays separate.
+        let after_text = Form::parse(&json!({
+            "type": "object",
+            "required": ["environment"],
+            "properties": {
+                "environment": {"type": "string"},
+                "note": {"type": "string", "title": "Other"}
+            }
+        }))
+        .expect("valid schema");
+        assert_eq!(after_text.questions().len(), 2);
+
+        // 2. Required choice without sentinel option + optional text stays separate
+        // so selecting custom text cannot violate `required: ["region"]`.
+        let required_choice = Form::parse(&json!({
+            "type": "object",
+            "required": ["region"],
+            "properties": {
+                "region": {
+                    "type": "string",
+                    "oneOf": [
+                        {"const": "eu", "title": "Europe"},
+                        {"const": "us", "title": "US"}
+                    ]
+                },
+                "other": {"type": "string", "title": "Other"}
+            }
+        }))
+        .expect("valid schema");
+        assert_eq!(required_choice.questions().len(), 2);
+
+        // 3. Required text field after optional choice stays separate.
+        let required_text = Form::parse(&json!({
+            "type": "object",
+            "required": ["other"],
+            "properties": {
+                "region": {"type": "string", "enum": ["eu", "us"]},
+                "other": {"type": "string", "title": "Other"}
+            }
+        }))
+        .expect("valid schema");
+        assert_eq!(required_text.questions().len(), 2);
     }
 }

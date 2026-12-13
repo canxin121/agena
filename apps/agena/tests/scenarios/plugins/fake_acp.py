@@ -577,6 +577,54 @@ for line in sys.stdin:
                 "ratio": 0.25, "dry_run": False, "environment": "staging",
             }}, response
             update("received typed answers")
+        elif prompt == "check custom elicitation":
+            form("custom-question", "Choose stack.", {
+                "framework": {
+                    "type": "string",
+                    "title": "Framework",
+                    "oneOf": [
+                        {"const": "vue", "title": "Vue"},
+                        {"const": "react", "title": "React"},
+                    ],
+                },
+                "framework_other": {
+                    "type": "string",
+                    "title": "Other",
+                    "description": "Custom framework",
+                    "_meta": {
+                        "jetbrains": {
+                            "air": {
+                                "customAnswer": {
+                                    "questionId": "framework",
+                                    "isCustomAnswer": True,
+                                }
+                            }
+                        }
+                    },
+                },
+                "extras": {
+                    "type": "array",
+                    "title": "Extras",
+                    "items": {
+                        "anyOf": [
+                            {"const": "auth", "title": "Auth"},
+                            {"const": "i18n", "title": "i18n"},
+                        ]
+                    },
+                },
+                "custom_text": {
+                    "type": "string",
+                    "title": "Other (free text)",
+                },
+            })
+            response = receive()
+            assert response["id"] == "custom-question"
+            assert response["result"] == {"action": "accept", "content": {
+                "framework_other": "Svelte",
+                "extras": ["auth"],
+                "custom_text": "WebSockets",
+            }}, response
+            update("received folded custom answers")
         elif prompt == "dismiss elicitation":
             form("dismiss", "Optional comment", {"note": {"type": "string"}}, requestId=identifier)
             response = receive()

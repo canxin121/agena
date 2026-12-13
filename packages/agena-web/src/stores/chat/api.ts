@@ -1,4 +1,4 @@
-import { sessionApiPath } from '@/lib/acpSession'
+import { isAcpSessionId, sessionApiPath } from '@/lib/acpSession'
 import { i18n } from '@/i18n'
 import { withInterfaceLocale } from '@/i18n/interfaceLocale'
 import type { RequestPerformance } from '@/types/usage'
@@ -740,10 +740,11 @@ export async function listSessions(opts?: {
   if (opts?.includeTotal) params.push('include_total=true')
   if (opts?.countOnly) params.push('count_only=true')
   const suffix = params.length ? `?${params.join('&')}` : ''
+  const basePath = isAcpSessionId(opts?.parentId) ? '/api/v1/acp/sessions' : '/api/v1/sessions'
 
   const { value: payload, observation } = await conditionalJsonObserved<JsonValue>(
     sessionListResourceKey(opts),
-    `/api/v1/sessions${suffix}`,
+    `${basePath}${suffix}`,
     opts?.signal ? { signal: opts.signal } : undefined,
     opts?.force === true,
     undefined,
@@ -774,6 +775,7 @@ export async function listAcpSessions(opts?: {
   const params: string[] = []
   const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? Math.floor(opts.limit) : 50
   params.push(`limit=${encodeURIComponent(String(Math.max(1, Math.min(200, limit))))}`)
+  params.push('exclude_subagents=true')
   const search = typeof opts?.search === 'string' ? opts.search.trim() : ''
   if (search) params.push(`search=${encodeURIComponent(search)}`)
   const workspaceId = Number(opts?.workspaceId)

@@ -274,6 +274,182 @@ async fn read_policy(user: &UserSession, path: PathBuf, mode: &str) -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_subagent_tool_calls_isolate_into_mirrored_child_session() -> TestResult {
+    let (_bin, builder) = peers()?;
+    builder.run(|case| async move {
+        let ordinary = case.user().new_session().await?;
+        let parent_id = ordinary
+            .client()
+            .create_session_configured(CreateSessionParams {
+                external_agent: Some(ExternalAgent::ClaudeCode),
+                workspace_id: ordinary
+                    .snapshot()
+                    .await?
+                    .session
+                    .workspace_id
+                    .context("workspace")?,
+                title: "ACP subagent isolation".into(),
+                parent_id: None,
+                auto_title: false,
+                profile: None,
+                prompts: None,
+            })
+            .await?
+            .id;
+        let user = case.user().attach_session(parent_id).await?;
+        let run = user
+            .send("check subagent isolation")
+            .await?
+            .wait_settled()
+            .await?;
+        run.assert_succeeded()?;
+        run.assert_assistant_text("Delegation complete.")?;
+
+        // Parent transcript must ONLY show the parent delegation tool, never child tools or notices.
+        let parent_tool_names: Vec<String> = run
+            .parts
+            .iter()
+            .filter(|part| part.kind == "tool_call")
+            .filter_map(|part| part.content["name"].as_str().map(str::to_owned))
+            .collect();
+        ensure!(
+            parent_tool_names == vec!["Claude Code · Delegate to Research".to_owned()],
+            "parent transcript polluted with child tools: {parent_tool_names:?}"
+        );
+        ensure!(
+            !run.parts
+                .iter()
+                .any(|part| part.kind == "notice" && part.content["title"] == "Child warning"),
+            "parent transcript polluted with child notice"
+        );
+
+        let details = user.snapshot().await?.execution.external_agent_details;
+        let child_meta = details
+            .subagents
+            .get("native-sub-1")
+            .context("mirrored subagent entry")?;
+        let child_session_id = child_meta
+            .agena_session_id
+            .context("mirrored agena_session_id")?;
+        ensure!(child_session_id != parent_id);
+
+        // Parent delegation tool presentation links directly to the mirrored child session.
+        let delegate_part = run
+            .parts
+            .iter()
+            .find(|part| part.kind == "tool_call")
+            .context("delegate tool part")?;
+        let presentation = user
+            .client()
+            .session_tool_detail(parent_id, delegate_part.part_id, ToolDetailSection::Presentation)
+            .await?;
+        let blocks = presentation.value["blocks"]
+            .as_array()
+            .context("presentation blocks")?;
+        ensure!(
+            blocks.iter().any(|block| {
+                block["type"] == "agent_session"
+                    && block["session_id"].as_i64() == Some(child_session_id)
+            }),
+            "delegate tool missing agent_session link: {blocks:?}"
+        );
+
+        // Child session is discoverable under /api/v1/acp/sessions?parent_id=... and hidden from top-level.
+        let server = case.http().await;
+        let children_resp = server
+            .get(&format!(
+                "/api/v1/acp/sessions?parent_id={parent_id}&exclude_subagents=false"
+            ))
+            .await?;
+        ensure!(
+            children_resp.status.is_success(),
+            "children status {}",
+            children_resp.status
+        );
+        let children_res: Value = children_resp.json()?;
+        let children = children_res["items"]
+            .as_array()
+            .context("children sessions")?;
+        let child_row = children
+            .iter()
+            .find(|item| item["id"].as_i64() == Some(child_session_id))
+            .context("child session missing from parent listing")?;
+        ensure!(child_row["parent_id"].as_i64() == Some(parent_id));
+        ensure!(child_row["relation_kind"] == "subagent");
+        ensure!(child_row["title"] == "Research Worker");
+        ensure!(child_row["agent_status"] == "completed");
+
+        let top_level_resp = server
+            .get("/api/v1/acp/sessions?exclude_subagents=true")
+            .await?;
+        ensure!(
+            top_level_resp.status.is_success(),
+            "top-level status {}",
+            top_level_resp.status
+        );
+        let top_level_res: Value = top_level_resp.json()?;
+        ensure!(
+            !top_level_res["items"]
+                .as_array()
+                .context("top-level sessions")?
+                .iter()
+                .any(|item| item["id"].as_i64() == Some(child_session_id)),
+            "ACP subagent leaked into top-level ACP session list"
+        );
+
+        // Child session has its own isolated transcript with prompt, tool call, notice, and reply.
+        let child_user = case.user().attach_session(child_session_id).await?;
+        let child_parts = child_user.parts().await?;
+        ensure!(
+            child_parts.iter().any(|part| {
+                part.kind == "tool_call" && part.content["name"] == "Claude Code · Grep codebase"
+            }),
+            "child session missing its isolated tool call: {child_parts:?}"
+        );
+        ensure!(
+            child_parts
+                .iter()
+                .any(|part| part.kind == "notice" && part.content["title"] == "Child warning"),
+            "child session missing its isolated notice"
+        );
+        let mut child_user_text = Vec::new();
+        let mut child_assistant_text = Vec::new();
+        for part in &child_parts {
+            if part.role == "user" && part.kind == "text" {
+                child_user
+                    .client()
+                    .write_part_text(child_session_id, part, &mut child_user_text)
+                    .await?;
+            } else if part.role == "assistant" && part.kind == "text" {
+                child_user
+                    .client()
+                    .write_part_text(child_session_id, part, &mut child_assistant_text)
+                    .await?;
+            }
+        }
+        let child_user_text = String::from_utf8(child_user_text)?;
+        let child_assistant_text = String::from_utf8(child_assistant_text)?;
+        ensure!(
+            child_user_text.contains("Audit the module"),
+            "child session missing its user prompt: {child_user_text:?}"
+        );
+        ensure!(
+            child_assistant_text.contains("Found 3 matches in module."),
+            "child session missing its assistant reply: {child_assistant_text:?}"
+        );
+
+        // Mirrored ACP subagent sessions are read-only for direct user prompts.
+        let send_err = child_user.send("direct prompt").await;
+        ensure!(
+            send_err.is_err(),
+            "expected direct prompt to read-only ACP subagent session to fail"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn projects_acp_rich_content_and_session_activity() -> TestResult {
     let (_bin, builder) = peers()?;
     let wav = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";

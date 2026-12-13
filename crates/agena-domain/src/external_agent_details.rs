@@ -75,6 +75,8 @@ pub struct ExternalAgentCompaction {
 pub struct ExternalAgentSubagent {
     pub parent_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agena_session_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,

@@ -1348,6 +1348,36 @@ mod overhaul_contract_tests {
     }
 
     #[test]
+    fn external_agent_session_items_render_agent_session_links_when_mirrored() {
+        let linked = raw(json!({
+            "external_agent": {
+                "content": [
+                    {
+                        "type": "session",
+                        "session_id": "native-sub-1",
+                        "agena_session_id": 4503599627370500_i64,
+                        "title": "Research Worker"
+                    },
+                    {
+                        "type": "session",
+                        "session_id": "unlinked-sub"
+                    }
+                ]
+            }
+        }));
+        let blocks = BuiltinHumanRenderer::external_agent_blocks(&linked).unwrap();
+        assert!(blocks.iter().any(|block| matches!(
+            block,
+            ViewBlock::AgentSession { session_id, .. } if *session_id == 4503599627370500_i64
+        )));
+        assert!(blocks.iter().any(|block| matches!(
+            block,
+            ViewBlock::Text { text, .. } if text == "Subagent unlinked-sub"
+        )));
+        assert_unique_ids(&blocks);
+    }
+
+    #[test]
     fn terminal_evidence_survives_screen_resource_and_command_context() {
         let blocks = render(
             "shell.read",

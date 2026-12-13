@@ -20,7 +20,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 pub(super) mod message;
+mod subagents;
 use message::{MessageTarget, MessageUpdate, NativeMessages};
+use subagents::ChildMirrors;
 
 const TITLE_BYTES: usize = 512;
 const TOOL_OUTPUT_BYTES: usize = 32 * 1024;
@@ -37,6 +39,7 @@ pub(super) struct Transcript {
     // Keep completed IDs until the turn ends so repeated updates cannot open
     // another row. The MCP callback records forwarded Agena tools separately.
     tools: BTreeMap<(String, String), Option<NativeTool>>,
+    subagents: ChildMirrors,
     routed_command: Option<String>,
     pre_turn_context: Option<ExternalAgentContextUsage>,
     pre_turn_options: Vec<ExternalAgentOption>,
@@ -129,7 +132,49 @@ impl Transcript {
             None
         };
         if super::state::apply_native_update(&mut self.state, root, source, update) {
-            self.persist_state(&turn.round).await?;
+            let mut state_dirty = true;
+            match update["sessionUpdate"].as_str() {
+                Some("subagent_update") => {
+                    if let Some(child_id) = update["sessionId"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != root)
+                    {
+                        let changed = self
+                            .subagents
+                            .sync_metadata(turn, root, child_id, &mut self.state)
+                            .await?;
+                        if changed {
+                            self.refresh_session_link_tools(turn, child_id).await?;
+                        }
+                    }
+                }
+                Some("state_update") if source != root => {
+                    self.subagents
+                        .sync_metadata(turn, root, source, &mut self.state)
+                        .await?;
+                }
+                Some(
+                    "user_message"
+                    | "user_message_chunk"
+                    | "session_message"
+                    | "session_message_chunk"
+                    | "agent_message"
+                    | "agent_message_chunk"
+                    | "agent_thought"
+                    | "agent_thought_chunk",
+                ) if source != root => {
+                    self.subagents
+                        .apply_message(turn, root, source, update, &mut self.state)
+                        .await?;
+                }
+                _ => {}
+            }
+            if state_dirty {
+                self.persist_state(&turn.round).await?;
+                state_dirty = false;
+            }
+            let _ = state_dirty;
             if let Some(previous_active) = previous_active_subagents {
                 for (id, prev_title) in previous_active {
                     let next = self.state.details.subagents.get(&id);
@@ -143,11 +188,15 @@ impl Transcript {
                             .and_then(|child| child.title.clone())
                             .or(prev_title)
                             .unwrap_or_else(|| id.clone());
+                        let child_session_id = next
+                            .and_then(|child| child.agena_session_id)
+                            .or_else(|| self.subagents.session_id_for(&id).map(SessionId::get))
+                            .unwrap_or(0);
                         turn.executor
                             .plugin_manager()
                             .broadcast_subagent_stop(agena_plugin_host::SubagentStopInput {
                                 session_id: turn.control.session.get(),
-                                child_session_id: 0,
+                                child_session_id,
                                 name,
                                 status,
                             })
@@ -158,21 +207,35 @@ impl Transcript {
             match update["sessionUpdate"].as_str() {
                 Some("terminal_update" | "terminal_output_chunk") => {
                     if let Some(id) = update["terminalId"].as_str() {
-                        for tool in self.tools.values_mut().flatten().filter(|tool| {
-                            tool.source == source
-                                && tool
-                                    .native
-                                    .items
-                                    .iter()
-                                    .any(|item| item["terminal_id"] == id)
-                        }) {
-                            tool.record_snapshot(turn, &self.state.details).await?;
+                        if source == root {
+                            for tool in self.tools.values_mut().flatten().filter(|tool| {
+                                tool.source == source
+                                    && tool
+                                        .native
+                                        .items
+                                        .iter()
+                                        .any(|item| item["terminal_id"] == id)
+                            }) {
+                                tool.record_snapshot(turn, &self.state.details).await?;
+                            }
+                        } else {
+                            self.subagents
+                                .refresh_terminal(turn, source, id, &self.state.details)
+                                .await?;
                         }
                     }
                 }
                 Some("notice") => {
                     if let Some(notice) = self.state.details.notices.last().cloned() {
-                        self.emit_native_notice(turn, &notice).await?;
+                        if source == root {
+                            self.emit_native_notice(turn, &notice).await?;
+                        } else if self
+                            .subagents
+                            .emit_notice(turn, root, source, &notice, &mut self.state)
+                            .await?
+                        {
+                            self.persist_state(&turn.round).await?;
+                        }
                     }
                 }
                 Some("compaction_update" | "compaction_summary_chunk") if source == root => {
@@ -203,6 +266,16 @@ impl Transcript {
             update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update" | "tool_call_content_chunk")
         ) {
+            if root != source {
+                if self
+                    .subagents
+                    .update_tool(turn, root, source, update, &mut self.state)
+                    .await?
+                {
+                    self.persist_state(&turn.round).await?;
+                }
+                return Ok(());
+            }
             self.flush_terminal_compactions(turn).await?;
             return self.update_tool(turn, root, source, update).await;
         }
@@ -378,6 +451,34 @@ impl Transcript {
             );
             self.emitted_visible_output = true;
         }
+        let referenced_subagents: Vec<String> = self
+            .tools
+            .get(&key)
+            .and_then(|slot| slot.as_ref())
+            .map(|tool| {
+                tool.native
+                    .items
+                    .iter()
+                    .filter(|item| item["type"] == "session")
+                    .filter_map(|item| item["session_id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut subagent_linked = false;
+        for child_id in referenced_subagents {
+            if self.state.details.subagents.contains_key(&child_id)
+                && self
+                    .subagents
+                    .ensure_session(turn, root, &child_id, &mut self.state)
+                    .await?
+                    .1
+            {
+                subagent_linked = true;
+            }
+        }
+        if subagent_linked {
+            self.persist_state(&turn.round).await?;
+        }
         let Some(slot) = self.tools.get_mut(&key) else {
             return Ok(());
         };
@@ -440,6 +541,9 @@ impl Transcript {
             tool.finish(turn, &self.state.details, ToolPhase::Interrupted)
                 .await?;
         }
+        self.subagents
+            .finish_turn(turn, &self.state, succeeded)
+            .await?;
         self.flush_terminal_compactions(turn).await?;
         if !succeeded {
             return Ok(());
@@ -711,6 +815,22 @@ impl Transcript {
         Ok(())
     }
 
+    async fn refresh_session_link_tools(
+        &mut self,
+        turn: &ExternalTurn,
+        child_id: &str,
+    ) -> Result<(), AppError> {
+        for tool in self.tools.values_mut().flatten().filter(|tool| {
+            tool.native
+                .items
+                .iter()
+                .any(|item| item["type"] == "session" && item["session_id"] == child_id)
+        }) {
+            tool.record_snapshot(turn, &self.state.details).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn child_label(&self, source: &str) -> Option<&str> {
         self.state.details.subagents.get(source)?.title.as_deref()
     }
@@ -741,6 +861,19 @@ impl NativeTool {
         let mut content = self.native.items.clone();
         let mut remaining = TOOL_OUTPUT_BYTES;
         for item in &mut content {
+            if item["type"] == "session" {
+                if let Some(id) = item["session_id"].as_str()
+                    && let Some(subagent) = details.subagents.get(id)
+                {
+                    if let Some(agena_id) = subagent.agena_session_id {
+                        item["agena_session_id"] = json!(agena_id);
+                    }
+                    if let Some(title) = subagent.title.as_deref() {
+                        item["title"] = json!(title);
+                    }
+                }
+                continue;
+            }
             if item["type"] != "terminal" || remaining == 0 {
                 continue;
             }
@@ -789,6 +922,16 @@ impl NativeTool {
         // The outgoing and incoming previews can both exist during a patch.
         let mut remaining = MAX_DOCUMENT_BYTES / 2 - 1024;
         blocks.retain(|block| {
+            if matches!(
+                block,
+                agena_domain::ViewBlock::Content { .. }
+                    | agena_domain::ViewBlock::ShellProcess { .. }
+                    | agena_domain::ViewBlock::MonitorSubscription { .. }
+                    | agena_domain::ViewBlock::AgentSession { .. }
+                    | agena_domain::ViewBlock::BrowserPage { .. }
+            ) {
+                return false;
+            }
             let size = serde_json::to_vec(block).map_or(usize::MAX, |bytes| bytes.len() + 1);
             if let Some(left) = remaining.checked_sub(size) {
                 remaining = left;
@@ -815,13 +958,26 @@ impl NativeTool {
     }
 
     async fn finish(
-        mut self,
+        self,
         turn: &ExternalTurn,
         details: &agena_domain::ExternalAgentDetails,
         phase: ToolPhase,
     ) -> Result<(), AppError> {
+        self.finish_for_session(turn, turn.control.session, details, phase, true)
+            .await
+    }
+
+    async fn finish_for_session(
+        mut self,
+        turn: &ExternalTurn,
+        target_session: SessionId,
+        details: &agena_domain::ExternalAgentDetails,
+        phase: ToolPhase,
+        notify_hooks: bool,
+    ) -> Result<(), AppError> {
         let media = std::mem::take(&mut self.native.media);
-        let (attachments, blobs) = materialize_media(turn, media).await?;
+        let (attachments, blobs) =
+            materialize_media_for_session(turn, target_session, media).await?;
         let raw = self.raw_output(turn, details, attachments).await;
         let raw_input = self.native.input.clone();
         let tool_title = self.native.title.clone();
@@ -838,7 +994,9 @@ impl NativeTool {
         })
         .await
         .map_err(kernel_error)?;
-        notify_external_native_tool_hooks(turn, &tool_title, raw_input, &raw, phase).await;
+        if notify_hooks {
+            notify_external_native_tool_hooks(turn, &tool_title, raw_input, &raw, phase).await;
+        }
         Ok(())
     }
 }
@@ -1444,8 +1602,9 @@ impl NativeMedia {
     }
 }
 
-async fn materialize_media(
+async fn materialize_media_for_session(
     turn: &ExternalTurn,
+    target_session: SessionId,
     audience_media: Vec<NativeMedia>,
 ) -> Result<(Vec<AttachmentItem>, Vec<PreparedBlob>), AppError> {
     let mut attachments = Vec::new();
@@ -1456,7 +1615,7 @@ async fn materialize_media(
         };
         let blob = turn
             .manager
-            .prepare_immutable_blob(RequestId::new(), turn.control.session, &prepared.bytes)
+            .prepare_immutable_blob(RequestId::new(), target_session, &prepared.bytes)
             .await?;
         attachments.push(agent_attachment(
             turn.agent.clone(),
@@ -1506,7 +1665,17 @@ pub(super) fn bind_agent_attachment(
 }
 
 async fn publish_media_reply(turn: &ExternalTurn, media: NativeMedia) -> Result<(), AppError> {
-    let (attachments, blobs) = materialize_media(turn, vec![media]).await?;
+    publish_media_reply_to(turn, turn.control.session, &turn.round, media).await
+}
+
+async fn publish_media_reply_to(
+    turn: &ExternalTurn,
+    target_session: SessionId,
+    round: &RoundHandle,
+    media: NativeMedia,
+) -> Result<(), AppError> {
+    let (attachments, blobs) =
+        materialize_media_for_session(turn, target_session, vec![media]).await?;
     if attachments.is_empty() {
         return Ok(());
     }
@@ -1516,7 +1685,7 @@ async fn publish_media_reply(turn: &ExternalTurn, media: NativeMedia) -> Result<
         name: format!("{} · Attachment", turn.agent.label()),
         input: json!({"agent":turn.agent}),
     };
-    let handle = persist(|| turn.round.begin_provider_tool(command, call.clone()))
+    let handle = persist(|| round.begin_provider_tool(command, call.clone()))
         .await
         .map_err(kernel_error)?
         .value;

@@ -17,6 +17,7 @@ import IconButton from '@/components/ui/IconButton.vue'
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
 import type {
   ExternalAgentDetails,
@@ -34,6 +35,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ suggestion: [suggestion: ExternalAgentSuggestion] }>()
 const { locale, t } = useI18n()
+const chat = useChatStore()
 const toasts = useToastsStore()
 const open = ref(false)
 const liveWorkCount = ref(0)
@@ -130,6 +132,12 @@ function messageLabel(message: ExternalAgentMessage) {
   if (message.sender_id) return agentName(message.sender_id)
   if (message.recipient_id) return t('chat.externalAgentDetails.recipient', { name: agentName(message.recipient_id) }, 'To {name}')
   return t(`chat.externalAgentDetails.roles.${message.role}`, message.role)
+}
+
+function openSubagentSession(sessionId?: number) {
+  if (!sessionId) return
+  open.value = false
+  void chat.selectSession(String(sessionId))
 }
 
 function useSuggestion(suggestion: ExternalAgentSuggestion) {
@@ -329,12 +337,23 @@ async function copyTerminalOutput(key: string, output: string) {
       >
         <summary class="flex cursor-pointer items-center justify-between gap-2 font-medium">
           <span class="min-w-0 truncate">{{ child.title || id }}</span>
-          <span
-            v-if="child.state"
-            class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
-            :class="statusPillClass(child.state)"
-          >
-            {{ t(`chat.externalAgentDetails.states.${child.state}`, child.state) }}
+          <span class="flex shrink-0 items-center gap-1.5">
+            <button
+              v-if="child.agena_session_id"
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              @click.stop.prevent="openSubagentSession(child.agena_session_id)"
+            >
+              {{ t('common.open', 'Open') }}
+              <RiArrowRightUpLine class="h-3 w-3" />
+            </button>
+            <span
+              v-if="child.state"
+              class="rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
+              :class="statusPillClass(child.state)"
+            >
+              {{ t(`chat.externalAgentDetails.states.${child.state}`, child.state) }}
+            </span>
           </span>
         </summary>
         <div class="mt-2 grid gap-1.5">

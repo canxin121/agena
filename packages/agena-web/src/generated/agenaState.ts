@@ -165,6 +165,7 @@ export type ChannelAccessAudit = {
   revision: number
 }
 
+/** Host-owned access policy governing one external chat channel binding. */
 export type ChannelAccessPolicy = {
   administrator_actors?: string[]
   allow_automated_reports?: boolean
@@ -206,6 +207,7 @@ export type ChannelAuthority = {
   thread?: string | null
 }
 
+/** Verified ingress metadata attached to an incoming external chat message. */
 export type ChannelEnvelope = {
   kind: ConversationKind
   actor_verified: boolean
@@ -215,6 +217,7 @@ export type ChannelEnvelope = {
   verified_at_ms: number
 }
 
+/** Capability grant scoped to a channel binding or automated service session. */
 export type ChannelGrant = {
   mcp_tools?: Record<string, string[]>
   network_hosts?: string[]
@@ -229,6 +232,7 @@ export type ChannelIdentity = {
   tenant: string
 }
 
+/** Explicit local role assignment for one external chat actor. */
 export type ChannelMember = {
   actor: string
   expires_at_ms?: number | null
@@ -252,6 +256,7 @@ export type ChannelParticipant = {
   last_seen_at_ms: number
 }
 
+/** Host-assigned membership role for an external chat participant. */
 export type ChannelRole = 'blocked' | 'member' | 'operator' | 'administrator' | 'owner'
 
 /** How one conversation's sessions are partitioned. `PerConversation` is the default: a group is one session shared by all of its members, a direct chat is one session per participant, and a channel is one session per channel. Context is never merged across conversations or across platform accounts. `PerActor` additionally splits a single conversation by speaker. It is an explicit opt-in for rooms whose members must not share a transcript. */
@@ -265,8 +270,10 @@ export type ChannelSessionRecord = {
   session_id: number
 }
 
+/** How threaded messages in a multi-party room map onto sessions. */
 export type ChannelThreadMode = 'exact' | 'per_thread'
 
+/** Condition controlling when the bot responds to incoming channel messages. */
 export type ChannelTrigger = 'direct_or_mention' | 'every_message'
 
 /** A chat platform supplied by an installed adapter plugin. One binding owns a whole platform account: every group, private chat and channel that account can see. `id` is the adapter's canonical platform id (for example `telegram`), and `account` distinguishes multiple accounts of the same platform. */
@@ -294,7 +301,7 @@ export type ConversationEntry = {
   title?: string | null
 }
 
-/** The shape of the conversation a message was sent in. This is a property of the message, not of the binding: one platform account serves direct chats, groups and channels at the same time. The shape of the conversation a message was sent in. This is a property of the message, not of the binding: one platform account serves direct chats, multi-party rooms and broadcast channels at the same time. Four mutually exclusive values cover every adapter surveyed: - `Direct` — a one-to-one conversation (Telegram private, WeCom single, Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM). - `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM, Discord group DM, QQ temporary C2C from a group) and interactive channels (Slack channel, Discord guild text, Feishu group) belong here because the assistant behaves identically: shared transcript, mention-gated trigger, several readers. - `Broadcast` — a one-to-many surface where posting is restricted to owners/admins (Telegram channel, WhatsApp newsletter, Discord announcement). The assistant may be unable to reply at all. Visibility (public vs private) is deliberately *not* a kind: only Slack and Discord private threads expose it, and no policy branches on it. Threads are a separate axis carried by the message's `thread` field, never folded into this enum. */
+/** The shape of the conversation a message was sent in. This is a property of the message, not of the binding: one platform account serves direct chats, multi-party rooms and broadcast channels at the same time. Three mutually exclusive values cover every adapter surveyed: - `Direct` — a one-to-one conversation (Telegram private, WeCom single, Weixin p2p, QQ c2c, DingTalk type 1, WhatsApp/Signal/iMessage/mail DM). - `Group` — a named, multi-party, interactive room. Group DMs (Slack MPIM, Discord group DM, QQ temporary C2C from a group) and interactive channels (Slack channel, Discord guild text, Feishu group) belong here because the assistant behaves identically: shared transcript, mention-gated trigger, several readers. - `Broadcast` — a one-to-many surface where posting is restricted to owners/admins (Telegram channel, WhatsApp newsletter, Discord announcement). The assistant may be unable to reply at all. Visibility (public vs private) is deliberately *not* a kind: only Slack and Discord private threads expose it, and no policy branches on it. Threads are a separate axis carried by the message's `thread` field, never folded into this enum. */
 export type ConversationKind = 'direct' | 'group' | 'broadcast'
 
 export type ExternalEvent = {
@@ -311,6 +318,7 @@ export type ExternalEvent = {
   thread?: string | null
 }
 
+/** Single semantic block inside an `InlineDocument`. */
 export type InlineBlock = {
   id: string
   program: UiProgram
@@ -363,26 +371,32 @@ export type InlineBlock = {
   y_label?: string
 }
 
+/** Supported visualization types for an `InlineBlock::Chart`. */
 export type InlineChartType = 'line' | 'bar' | 'area' | 'pie'
 
+/** One labeled row inside an `InlineBlock::Comparison`. */
 export type InlineComparisonRow = {
   label: string
   values: string[]
 }
 
+/** Icon identifier displayed alongside an `InlineStep`. */
 export type InlineIcon = 'number' | 'shield' | 'layers' | 'sparkles' | 'link' | 'check' | 'search' | 'code'
 
+/** Single key/value metric card inside an `InlineBlock::Metrics`. */
 export type InlineMetric = {
   detail?: string
   label: string
   value: string
 }
 
+/** Named numeric data series inside an `InlineBlock::Chart`. */
 export type InlineSeries = {
   name: string
   values: (number | null)[]
 }
 
+/** One step entry inside an `InlineBlock::Steps`. */
 export type InlineStep = {
   icon?: InlineIcon
   label?: string
@@ -390,6 +404,7 @@ export type InlineStep = {
   title: string
 }
 
+/** Visual tone of an `InlineBlock::Callout`. */
 export type InlineTone = 'note' | 'tip' | 'warning'
 
 export type IntegrationBinding = {
@@ -474,8 +489,10 @@ export type IntegrationSpec = {
 /** A local, authenticated Agena surface. Reaching one requires the instance token, so every author arriving through one is an instance operator. */
 export type LocalSurface = 'web' | 'tui' | 'cli' | 'api'
 
+/** Semantic category of a persisted Markdown memory note. */
 export type MemoryKind = 'fact' | 'preference' | 'episode' | 'procedure' | 'task'
 
+/** Host-owned frontmatter metadata tracked for a Markdown memory note. */
 export type MemoryMetadata = {
   kind: MemoryKind
   created_at_ms: number
@@ -516,6 +533,7 @@ export type MemorySource = {
   task_id?: string | null
 }
 
+/** Lifecycle status of a memory note. */
 export type MemoryStatus = 'active' | 'archived' | 'superseded'
 
 /** Where a message came from: a local surface, or an installed chat platform. */
@@ -584,6 +602,7 @@ export type ReminderState = 'active' | 'paused' | 'delivering' | 'completed' | '
 /** A system-produced author. These never carry external authority. */
 export type SystemAuthorKind = 'automation_report' | 'shared_chat' | 'subagent' | 'integration' | 'bot'
 
+/** Declarative state mutation or clipboard copy step triggered by a button action. */
 export type UiAction = {
   key: string
   type: 'set'
@@ -598,8 +617,10 @@ export type UiAction = {
   type: 'copy'
 }
 
+/** Component kind of a `UiNode`. */
 export type UiKind = 'stack' | 'row' | 'grid' | 'card' | 'text' | 'heading' | 'metric' | 'badge' | 'divider' | 'tabs' | 'select' | 'checkbox' | 'switch' | 'slider' | 'number' | 'input' | 'button' | 'progress' | 'chart' | 'table' | 'tasks' | 'timeline' | 'callout' | 'details'
 
+/** One node in a `UiProgram` tree. */
 export type UiNode = {
   kind: UiKind
   action?: string | null
@@ -610,11 +631,13 @@ export type UiNode = {
   visible?: JsonValue
 }
 
+/** Selectable option for choice-based UI state fields. */
 export type UiOption = {
   label: string
   value: string
 }
 
+/** Declarative, data-only UI program with local state, computed expressions, and actions. */
 export type UiProgram = {
   actions?: Record<string, UiAction[]>
   computed?: Record<string, JsonValue>
@@ -624,6 +647,7 @@ export type UiProgram = {
   state?: Record<string, UiStateField>
 }
 
+/** Schema and bounds for one local state variable in a `UiProgram`. */
 export type UiStateField = {
   kind: UiStateKind
   initial: JsonValue
@@ -634,6 +658,7 @@ export type UiStateField = {
   step?: number | null
 }
 
+/** Value type of a declared `UiStateField`. */
 export type UiStateKind = 'boolean' | 'number' | 'text' | 'choice' | 'selection'
 
 /** The sender of one message. `display_name` is presentation only and must never be consulted for authorization: a user can rename themselves on most platforms. */
@@ -803,6 +828,7 @@ export type SessionState = {
   }
 }
 
+/** Bounded, immutable semantic UI document embedded in an assistant reply. */
 export type InlineDocument = {
   blocks: InlineBlock[]
   title?: string

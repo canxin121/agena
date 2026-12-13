@@ -836,6 +836,48 @@ for line in sys.stdin:
                                    "data": base64.b64encode(Path("acp-image.png").read_bytes()).decode()}},
                            ])
             update("rich projection accepted")
+        elif prompt == "check subagent isolation":
+            child = "native-sub-1"
+            session_update(sessionUpdate="tool_call", toolCallId="delegate-1", kind="other",
+                           title="Delegate to Research", status="in_progress",
+                           rawInput={"task": "Audit the module"})
+            session_update(sessionUpdate="subagent_update", sessionId=child,
+                           title="Research Worker", state={"state": "running"})
+            session_update(sessionUpdate="tool_call_update", toolCallId="delegate-1",
+                           status="in_progress",
+                           content=[{"type": "session", "sessionId": child}])
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "session_message", "messageId": "child-in-1",
+                "senderSessionId": session,
+                "content": [{"type": "text", "text": "Audit the module"}],
+            }})
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "Inspecting module symbols..."},
+            }})
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "child-grep", "kind": "search",
+                "title": "Grep codebase", "status": "in_progress",
+                "rawInput": {"pattern": "needle"},
+            }})
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "child-grep",
+                "status": "completed", "rawOutput": {"matches": 3},
+                "content": [{"type": "content", "content": {"type": "text", "text": "found 3 matches"}}],
+            }})
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "notice", "severity": "warning",
+                "title": "Child warning", "description": "Only for child",
+            }})
+            send(method="session/update", params={"sessionId": child, "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": "child-out-1",
+                "content": {"type": "text", "text": "Found 3 matches in module."},
+            }})
+            session_update(sessionUpdate="subagent_update", sessionId=child,
+                           state={"state": "idle", "stopReason": "end_turn"})
+            session_update(sessionUpdate="tool_call_update", toolCallId="delegate-1",
+                           status="completed", rawOutput={"ok": True})
+            update("Delegation complete.")
         elif prompt == "continue after cancellation":
             assert resumed, "lost the native session after cancellation"
             assert len(params["prompt"]) == 1, "resent a cancelled prompt"

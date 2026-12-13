@@ -1533,7 +1533,12 @@ impl BuiltinHumanRenderer {
                     }
                 }
                 Some("session") => {
-                    if let Some(session) = item["session_id"].as_str() {
+                    if let Some(agena_session_id) = item["agena_session_id"].as_i64() {
+                        blocks.push(ViewBlock::AgentSession {
+                            id,
+                            session_id: agena_session_id,
+                        });
+                    } else if let Some(session) = item["session_id"].as_str() {
                         blocks.push(ViewBlock::Text {
                             id: Some(id),
                             text: format!("Subagent {session}"),

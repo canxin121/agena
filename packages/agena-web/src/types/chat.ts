@@ -266,6 +266,7 @@ export type ExternalAgentDetails = {
     string,
     {
       parent_id: string
+      agena_session_id?: number
       title?: string
       description?: string
       state?: string

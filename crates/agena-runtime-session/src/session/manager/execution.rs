@@ -298,6 +298,15 @@ impl SessionManager {
                 let mut options = request.run.options;
                 let external = manager.external_agent(session).await?;
                 if let Some(agent) = external.clone() {
+                    let config = read_with_busy_retry(session, "external_agent_relation", || {
+                        manager.kernel().reader.configuration(session)
+                    })
+                    .await?;
+                    if config.relation_kind == agena_domain::SessionRelationKind::Subagent {
+                        return Err(AppError::Config(
+                            "ACP subagent sessions are read-only mirrors managed by their parent session.".into(),
+                        ));
+                    }
                     super::external_agent::require_direct_user(author.as_ref(), origin.as_ref())?;
                     options = SessionRunOptions {
                         system: options.system,

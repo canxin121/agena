@@ -41,6 +41,7 @@ mod external_agent_startup;
 mod external_agent_transport;
 mod fault_lifecycle;
 mod git;
+mod html_preview;
 mod integrations;
 mod interaction;
 mod lifecycle;

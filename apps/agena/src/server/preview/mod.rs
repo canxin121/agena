@@ -5,6 +5,8 @@ pub(crate) mod gateway;
 pub(crate) mod registry;
 pub(crate) mod routes;
 pub(crate) mod runtime;
+pub(crate) mod static_lease;
+pub(crate) mod static_serve;
 pub(crate) use registry::*;
 pub(crate) use routes::*;
 pub(crate) use runtime::*;

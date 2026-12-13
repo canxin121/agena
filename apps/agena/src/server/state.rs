@@ -14,6 +14,8 @@ pub(crate) struct AppState {
     pub(crate) workspace_preview_runtime:
         Arc<crate::server::preview::runtime::WorkspacePreviewRuntime>,
     pub(crate) workspace_preview_access: Arc<crate::server::preview::access::PreviewAccess>,
+    pub(crate) workspace_preview_leases:
+        Arc<crate::server::preview::static_lease::PreviewPathLeaseStore>,
     pub(crate) interactive_apps: Arc<crate::server::preview::apps::InteractiveApps>,
     // Held for construction of the terminal/preview managers; handlers reach
     // the DB through the manager-held clones.

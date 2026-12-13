@@ -1,12 +1,15 @@
 //! Short-lived, run-bound preview origins. Workbench credentials never reach apps.
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::Url;
 
-use super::registry::{PreviewSessionRecord, preview_target_from_record};
+use super::{
+    registry::{PreviewSessionRecord, preview_target_from_record},
+    static_lease::PreviewPathLeaseStore,
+};
 use crate::{ApiResult, AppError};
 
 const GRANT_TTL: Duration = Duration::from_secs(30 * 60);
@@ -25,6 +28,7 @@ pub(crate) struct PreviewAccessResponse {
     pub(crate) url: String,
     pub(crate) expires_at: i64,
     pub(crate) generation: String,
+    pub(crate) mode: String,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +47,20 @@ pub(crate) struct PreviewAccess {
     configured_origin: Option<Url>,
     control_port: u16,
     grants: RwLock<HashMap<String, PreviewGrant>>,
+    path_leases: Arc<PreviewPathLeaseStore>,
+}
+
+fn is_local_control_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let canonical = domain.trim_end_matches('.');
+            canonical.eq_ignore_ascii_case("localhost")
+                || canonical.eq_ignore_ascii_case("ip6-localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    }
 }
 
 pub(crate) fn parse_origin(raw: &str) -> ApiResult<Url> {
@@ -118,7 +136,16 @@ impl PreviewAccess {
             configured_origin,
             control_port,
             grants: RwLock::new(HashMap::new()),
+            path_leases: Arc::new(PreviewPathLeaseStore::new()),
         })
+    }
+
+    pub(crate) fn path_leases(&self) -> &Arc<PreviewPathLeaseStore> {
+        &self.path_leases
+    }
+
+    pub(crate) fn control_port(&self) -> u16 {
+        self.control_port
     }
 
     pub(crate) fn validate_upstream(&self, target: &Url) -> ApiResult<()> {
@@ -127,9 +154,11 @@ impl PreviewAccess {
                 "preview upstream URLs cannot contain credentials; use the application's authentication flow",
             ));
         }
-        // Target validation already restricts upstreams to loopback. Compare
-        // the real bound listener port, never an untrusted Host or public URL.
-        if target.port_or_known_default() == Some(self.control_port) {
+        // Only reject `control_port` when targeting a loopback/unspecified host on this
+        // machine so LAN or container targets sharing the same port number remain usable.
+        if is_local_control_host(target)
+            && target.port_or_known_default() == Some(self.control_port)
+        {
             return Err(AppError::forbidden(
                 "a preview cannot proxy the Agena control listener",
             ));
@@ -143,9 +172,9 @@ impl PreviewAccess {
         Ok(target)
     }
 
-    fn base_origin(&self, backend: &Url) -> ApiResult<Url> {
+    fn base_origin(&self, backend: &Url) -> ApiResult<Option<Url>> {
         if let Some(origin) = &self.configured_origin {
-            return Ok(origin.clone());
+            return Ok(Some(origin.clone()));
         }
         match backend.host_str() {
             Some("localhost" | "127.0.0.1" | "[::1]" | "::1") => {
@@ -153,11 +182,9 @@ impl PreviewAccess {
                 origin
                     .set_host(Some("localhost"))
                     .map_err(|_| AppError::bad_request("invalid local preview origin"))?;
-                Ok(origin)
+                Ok(Some(origin))
             }
-            _ => Err(AppError::conflict(
-                "Remote preview requires AGENA_PREVIEW_ORIGIN (for example https://preview.example.com) and wildcard DNS/TLS routing to this Agena server. The workbench origin is never used as an unsafe fallback.",
-            )),
+            _ => Ok(None),
         }
     }
 
@@ -214,11 +241,27 @@ impl PreviewAccess {
                 "a preview cannot authorize another preview",
             ));
         }
-        let base = self.base_origin(&backend)?;
         let generation = run_generation(record);
+        let workbench_origin = workbench.origin().ascii_serialization();
+        let Some(base) = self.base_origin(&backend)? else {
+            if browser_only {
+                return Err(AppError::conflict(
+                    "Remote preview browser access requires AGENA_PREVIEW_ORIGIN (for example https://preview.example.com) and wildcard DNS/TLS routing to this Agena server.",
+                ));
+            }
+            let lease = self
+                .path_leases
+                .issue_proxy_upstream(&record.id, &generation, &workbench_origin)
+                .await?;
+            return Ok(PreviewAccessResponse {
+                url: format!("/_preview/{}/", lease.token),
+                expires_at: lease.expires_at,
+                generation,
+                mode: "proxy-path".to_owned(),
+            });
+        };
         let now = chrono::Utc::now().timestamp_millis();
         let expires_at = now + GRANT_TTL.as_millis() as i64;
-        let workbench_origin = workbench.origin().ascii_serialization();
         let mut grants = self.grants.write().await;
         grants.retain(|_, grant| grant.expires_at > now);
         if let Some(grant) = grants.values_mut().find(|grant| {
@@ -237,6 +280,7 @@ impl PreviewAccess {
                 url: grant.origin.to_string(),
                 expires_at,
                 generation,
+                mode: "isolated-origin".to_owned(),
             });
         }
         // Issuance can race a stop/restart after its registry snapshot was
@@ -276,6 +320,7 @@ impl PreviewAccess {
             url: origin.to_string(),
             expires_at,
             generation,
+            mode: "isolated-origin".to_owned(),
         })
     }
 
@@ -329,6 +374,21 @@ impl PreviewAccess {
             .write()
             .await
             .retain(|_, grant| grant.preview_id != preview_id);
+        self.path_leases.revoke_by_preview_id(preview_id).await;
+    }
+
+    pub(crate) async fn revoke_path_leases(&self, preview_id: &str) {
+        self.path_leases.revoke_by_preview_id(preview_id).await;
+    }
+
+    pub(crate) async fn revoke_path_leases_except_generation(
+        &self,
+        preview_id: &str,
+        generation: &str,
+    ) {
+        self.path_leases
+            .revoke_by_preview_id_except_generation(preview_id, generation)
+            .await;
     }
 }
 
@@ -495,19 +555,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_access_requires_explicit_origin() {
+    async fn remote_access_falls_back_to_proxy_path_without_configured_origin() {
         let record = record();
-        assert!(
-            PreviewAccess::new(None, 8080)
-                .unwrap()
-                .issue(
-                    &record,
-                    "https://agena.example.com",
-                    "https://ui.example.com"
-                )
-                .await
-                .is_err()
-        );
+        let fallback_access = PreviewAccess::new(None, 8080).unwrap();
+        let fallback = fallback_access
+            .issue(
+                &record,
+                "https://agena.example.com",
+                "https://ui.example.com",
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback.mode, "proxy-path");
+        assert!(fallback.url.starts_with("/_preview/"));
+        assert!(fallback.url.ends_with('/'));
+        let token = fallback
+            .url
+            .strip_prefix("/_preview/")
+            .unwrap()
+            .strip_suffix('/')
+            .unwrap();
+        assert!(fallback_access.path_leases().lookup(token).await.is_some());
+        // Reuse existing proxy-path lease for same run and workbench origin.
+        let reused = fallback_access
+            .issue(
+                &record,
+                "https://agena.example.com",
+                "https://ui.example.com",
+            )
+            .await
+            .unwrap();
+        assert_eq!(reused.url, fallback.url);
+        assert_eq!(reused.mode, "proxy-path");
+        // Revoking the preview revokes its proxy-path lease.
+        fallback_access.revoke("demo").await;
+        assert!(fallback_access.path_leases().lookup(token).await.is_none());
+
         let access = PreviewAccess::new(Some("https://preview.example.com"), 8080).unwrap();
         let result = access
             .issue(
@@ -517,6 +600,7 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(result.mode, "isolated-origin");
         assert!(
             Url::parse(&result.url)
                 .unwrap()
@@ -569,7 +653,10 @@ mod tests {
         for target in [
             "http://localhost:3210/",
             "http://127.0.0.1:3210/",
+            "http://127.0.0.2:3210/",
+            "http://0.0.0.0:3210/",
             "http://[::1]:3210/",
+            "http://[::]:3210/",
             "https://127.0.0.1:3210/",
         ] {
             let mut record = record();
@@ -587,6 +674,18 @@ mod tests {
                     .await
                     .is_err()
             );
+        }
+        // Non-loopback LAN/container targets on the same numeric port or bare ip:port are allowed.
+        for allowed in [
+            "http://192.168.1.50:3210/",
+            "192.168.1.50:8080/dashboard",
+            "0.0.0.0:5173",
+            "[::]:5173",
+            "web-service:3000",
+        ] {
+            let mut record = record();
+            record.target_url = allowed.into();
+            assert!(access.validate_record(&record).is_ok(), "{allowed}");
         }
         let default_http = PreviewAccess::new(None, 80).unwrap();
         assert!(

@@ -916,13 +916,89 @@ fn is_valid_proxy_base_path(id: &str, proxy_base_path: &str) -> bool {
     proxy_base_path == preview_proxy_base_path(id)
 }
 
-pub(crate) fn validate_preview_target_url(raw: &str) -> ApiResult<Url> {
+const RESERVED_BARE_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "ws",
+    "wss",
+    "ftp",
+    "ftps",
+    "file",
+    "javascript",
+    "vbscript",
+    "data",
+    "blob",
+    "about",
+    "mailto",
+    "tel",
+    "ssh",
+    "git",
+];
+
+/// Prepends `http://` when `raw` is a bare `host:port[/...]` target (IPv4, `[IPv6]`,
+/// `localhost`, domain, or single-label container hostname) without an explicit scheme.
+pub(crate) fn normalize_target_url_input(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed.contains("://")
+        || trimmed.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n'))
+    {
+        return trimmed.to_owned();
+    }
+    let authority_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let authority = &trimmed[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return trimmed.to_owned();
+    }
+
+    let (host_part, port_part) = if authority.starts_with('[') {
+        let Some(close_idx) = authority.find("]:") else {
+            return trimmed.to_owned();
+        };
+        (&authority[..=close_idx], &authority[close_idx + 2..])
+    } else {
+        let Some((h, p)) = authority.rsplit_once(':') else {
+            return trimmed.to_owned();
+        };
+        if h.is_empty() || h.contains(':') {
+            return trimmed.to_owned();
+        }
+        (h, p)
+    };
+
+    if port_part.is_empty()
+        || !port_part.bytes().all(|b| b.is_ascii_digit())
+        || port_part.parse::<u16>().is_err_and(|_| true)
+        || port_part.parse::<u16>() == Ok(0)
+    {
+        return trimmed.to_owned();
+    }
+
+    if !host_part.starts_with('[') {
+        if RESERVED_BARE_SCHEMES
+            .iter()
+            .any(|scheme| host_part.eq_ignore_ascii_case(scheme))
+        {
+            return trimmed.to_owned();
+        }
+        if !host_part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return trimmed.to_owned();
+        }
+    }
+
+    format!("http://{trimmed}")
+}
+
+pub(crate) fn validate_preview_target_url(raw: &str) -> ApiResult<Url> {
+    let normalized_input = normalize_target_url_input(raw);
+    if normalized_input.is_empty() {
         return Err(AppError::bad_request("target is required"));
     }
 
-    let url = Url::parse(trimmed)
+    let url = Url::parse(&normalized_input)
         .map_err(|err| AppError::bad_request(format!("invalid target URL: {err}")))?;
     validate_preview_target(&url)
 }
@@ -937,29 +1013,43 @@ pub(crate) fn validate_preview_target(url: &Url) -> ApiResult<Url> {
         }
     }
 
-    let host = url
-        .host()
-        .ok_or_else(|| AppError::bad_request("target URL host is required"))?;
-    if !is_allowed_loopback_host(host) {
+    if url.host().is_none() {
+        return Err(AppError::bad_request("target URL host is required"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
         return Err(AppError::bad_request(
-            "target URL must use localhost, 127.0.0.1, or [::1]",
+            "preview target URL cannot contain credentials",
         ));
     }
 
     let mut normalized = url.clone();
+    match normalized.host() {
+        Some(Host::Ipv4(ipv4)) if ipv4.is_unspecified() => {
+            normalized
+                .set_ip_host(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+                .map_err(|_| AppError::bad_request("invalid target URL hostname"))?;
+        }
+        Some(Host::Ipv6(ipv6)) if ipv6.is_unspecified() => {
+            normalized
+                .set_ip_host(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+                .map_err(|_| AppError::bad_request("invalid target URL hostname"))?;
+        }
+        Some(Host::Domain(domain)) => {
+            let canonical = domain.trim_end_matches('.').to_owned();
+            if canonical.is_empty() {
+                return Err(AppError::bad_request("invalid target URL hostname"));
+            }
+            normalized
+                .set_host(Some(&canonical))
+                .map_err(|_| AppError::bad_request("invalid target URL hostname"))?;
+        }
+        _ => {}
+    }
     if normalized.path().is_empty() {
         normalized.set_path("/");
     }
     normalized.set_fragment(None);
     Ok(normalized)
-}
-
-fn is_allowed_loopback_host(host: Host<&str>) -> bool {
-    match host {
-        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
-        Host::Ipv4(ipv4) => ipv4.octets() == [127, 0, 0, 1],
-        Host::Ipv6(ipv6) => ipv6.is_loopback(),
-    }
 }
 
 pub(crate) fn preview_proxy_base_path(id: &str) -> String {

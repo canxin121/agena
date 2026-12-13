@@ -141,6 +141,22 @@ fn server_api_router() -> Router<Arc<AppState>> {
             post(crate::server::preview::gateway::create_access),
         )
         .route(
+            "/api/v1/workbench/preview/static/access",
+            post(crate::server::preview::static_lease::create_static_access),
+        )
+        .route(
+            "/api/v1/workbench/preview/target/access",
+            post(crate::server::preview::static_lease::create_target_access),
+        )
+        .route(
+            "/api/v1/workbench/preview/static/{token}/renew",
+            post(crate::server::preview::static_lease::renew_static_access),
+        )
+        .route(
+            "/api/v1/workbench/preview/static/{token}",
+            axum::routing::delete(crate::server::preview::static_lease::revoke_static_access),
+        )
+        .route(
             "/api/v1/workbench/preview/sessions/{id}/rename",
             post(crate::server::preview::routes::workspace_preview_sessions_rename_post),
         )
@@ -711,6 +727,7 @@ pub(crate) async fn run(args: crate::server::ServerArgs) -> Result<()> {
         crate::server::preview::access::PreviewAccess::from_env(bound_addr.port())
             .map_err(|error| anyhow!("invalid preview configuration: {error}"))?,
     );
+    let workspace_preview_leases = workspace_preview_access.path_leases().clone();
     let advertised_ip = if bound_addr.ip().is_unspecified() {
         if bound_addr.is_ipv6() {
             std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
@@ -764,6 +781,7 @@ pub(crate) async fn run(args: crate::server::ServerArgs) -> Result<()> {
         workspace_preview_registry,
         workspace_preview_runtime,
         workspace_preview_access,
+        workspace_preview_leases,
         interactive_apps,
         server_state_db,
         application: application.clone(),

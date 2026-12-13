@@ -650,8 +650,9 @@ alongside the code. Build the plugin and tool pages with
 
 Shared system rules and main/subagent responsibilities are defined in
 `crates/agena-runtime-contracts/src/identity/mod.rs`. Both roles receive the
-adjacent `markdown.md`; user-facing sessions also receive `rich_output.md`
-with chart and interactive reply contracts. Delegated tasks must include any
+adjacent `communication.md` (including universal Markdown and Mermaid rules);
+user-facing sessions also receive `rich_output.md` with Agena-native inline web
+preview and Inline Generative UI contracts. Delegated tasks must include any
 additional output contracts they need, since parent history is not copied.
 
 `crates/agena-runtime-session/src/session/manager/session_prompt.rs` selects

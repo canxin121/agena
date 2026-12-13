@@ -639,31 +639,6 @@ fn capability_sections(role: SessionRelationKind, tools: &AvailableTools) -> Vec
     }
 
     if !subagent {
-        let inline_ui = plugin_tools(
-            tools,
-            "agena.inline_ui",
-            &["guide", "prepare", "read", "update"],
-        );
-        if has("agena.inline_ui.prepare") {
-            let mut guidance = format!(
-                "Use Inline Generative UI ({inline_ui}) when visual structure or local interaction materially improves the answer over Markdown, or the user explicitly requests a supported rich view. Do not add decorative UI to otherwise simple answers. Follow the selection criteria under Presentation. "
-            );
-            if has("agena.inline_ui.guide") {
-                guidance.push_str("A single guide() explains the normal contract; request advanced sections only when needed, and prepare directly once learned. ");
-            }
-            guidance.push_str("Prepare validates content but does not display it. Paste the exact returned inline-ui embed fence between Markdown paragraphs, not the document JSON or an outer code fence. Web and TUI render it there. ");
-            if has("agena.inline_ui.update") {
-                guidance.push_str("For genuine ongoing work, prepare with phase working, display the fence early in commentary, and update the same reference using returned revisions. ");
-            }
-            if has("agena.inline_ui.read") {
-                guidance.push_str("Use read only to inspect or resolve conflicts, not as a mandatory update step. ");
-            }
-            guidance.push_str("Show only observed progress; preserve user-local selections, and never treat UI actions as external tool execution.");
-            paragraphs.push(guidance);
-        }
-    }
-
-    if !subagent {
         let interaction = plugin_tools(tools, "agena.interaction", &["ask", "notify"]);
         if !interaction.is_empty() {
             let mut text = format!(
@@ -944,8 +919,13 @@ impl SessionManager {
         } else {
             Vec::new()
         };
-        let builtins =
-            crate::identity::builtin_prompt_sections(role, inputs.tools_enabled, &guidance);
+        let rich_output = rich_output_prompt_section(role, inputs.tools_enabled, &tools);
+        let builtins = crate::identity::builtin_prompt_sections_with_rich_output(
+            role,
+            inputs.tools_enabled,
+            &guidance,
+            Some(&rich_output),
+        );
         let mut resolution = match resolve_prompt_layers(state, inputs, &builtins) {
             Ok(resolution) => {
                 log_prompt_warnings(&resolution.warnings);
@@ -1060,6 +1040,53 @@ async fn append_profile_skills(
     }
 }
 
+fn rich_output_prompt_section(
+    role: SessionRelationKind,
+    tools_enabled: bool,
+    tools: &AvailableTools,
+) -> String {
+    if role.is_subagent() {
+        return String::new();
+    }
+    let mut sections = vec![crate::identity::rich_output_web_previews_prompt().to_owned()];
+    if tools_enabled && tools.contains_key("agena.inline_ui.prepare") {
+        let inline_ui = plugin_tools(
+            tools,
+            "agena.inline_ui",
+            &["guide", "prepare", "read", "update"],
+        );
+        let mut section = format!(
+            "## Inline Generative UI\n\n\
+            Proactively use Inline Generative UI ({inline_ui}) when a visual structure or local interaction would materially improve understanding or usability over clear Markdown; the user need not explicitly request a UI. There is no UI quota or requirement to use one in every reply.\n\n\
+            Good fits include several related metrics that benefit from a compact overview, multidimensional comparisons or grounded charts that are easier to scan visually, filters or other local controls that help the user explore real data, and meaningful ongoing work whose *observed* status benefits from an updatable panel. Choose the smallest useful UI; keep conclusions, sources, caveats, and necessary explanation in the surrounding prose.\n\n\
+            Honor an explicit request for a supported rich view when possible. Otherwise, skip inline UI for greetings, short factual answers, straightforward explanations, short static lists or steps, simple Markdown tables, code or diffs, and anything already clear as prose or Mermaid. Respect requests for plain text, raw JSON, copyable source, files, or a standalone application: an inline UI must not replace the requested deliverable. Do not add decorative cards, redundant panels, fake interactivity, or a dashboard without enough real data. If the relevant tools are unavailable or the UI cannot represent the content faithfully, use Markdown or the requested output format instead. Never invent measurements or progress to justify a UI. Rich reply content is not a runnable app and starts no services; to display custom HTML/CSS/JS, a workspace HTML file, or a running web service, use `Inline web previews` (`html` or `agena-preview` fences) instead.\n\n"
+        );
+        if tools.contains_key("agena.inline_ui.guide") {
+            section.push_str(
+                "A single `guide()` call explains the normal creation and update contract; request advanced `sections` in batches only when needed, and prepare directly once learned. ",
+            );
+        }
+        section.push_str(
+            "Prepare validates and stores content, but does not display it; no separate validation tool call is needed. Paste the exact returned `inline-ui` embed fence unchanged between Markdown paragraphs (containing only the opaque reference ID, never document JSON, an outer code fence, quote, list, or legacy markers); Web and TUI render it there. ",
+        );
+        if tools.contains_key("agena.inline_ui.update") {
+            section.push_str(
+                "Prepare finished content with initial phase complete by default; for genuine ongoing work, prepare with phase working, display the fence early in commentary, and update the same reference using returned revisions. ",
+            );
+        }
+        if tools.contains_key("agena.inline_ui.read") {
+            section.push_str(
+                "Read only to inspect state or reconcile a conflict, not before every update. ",
+            );
+        }
+        section.push_str(
+            "Show only observed progress, label illustrative data, preserve user-local selections, and never treat local UI actions as external tool execution.",
+        );
+        sections.push(section);
+    }
+    sections.join("\n\n")
+}
+
 #[cfg(test)]
 fn assemble_system_prompt(
     role: SessionRelationKind,
@@ -1075,7 +1102,13 @@ fn assemble_system_prompt(
     } else {
         Vec::new()
     };
-    let mut fragments = crate::identity::builtin_prompt_sections(role, tools_enabled, &sections);
+    let rich_output = rich_output_prompt_section(role, tools_enabled, tools);
+    let mut fragments = crate::identity::builtin_prompt_sections_with_rich_output(
+        role,
+        tools_enabled,
+        &sections,
+        Some(&rich_output),
+    );
     fragments.retain(|part| !part.text.is_empty());
     if let Some(text) = user_system {
         fragments.push(ResolvedFragment::new(
@@ -1357,11 +1390,12 @@ mod tests {
         assert!(prompt.contains("output contracts in delegated tasks"));
         assert_eq!(prompt.matches("- **").count(), 9);
         assert_eq!(prompt.matches("# Presentation\n").count(), 1);
+        assert_eq!(prompt.matches("# Rich output and previews\n").count(), 1);
         assert!(prompt.contains("## Inline web previews"));
         assert!(prompt.contains("`agena-preview`"));
         assert!(prompt.contains("url: http://<ip>:<port>[/path]"));
-        assert!(prompt.contains("## Inline Generative UI"));
-        assert!(prompt.contains("single `guide()` call, when offered"));
+        assert_eq!(prompt.matches("## Inline Generative UI\n").count(), 1);
+        assert!(prompt.contains("A single `guide()` call explains the normal"));
         assert!(prompt.contains("initial phase complete by default"));
         assert!(!prompt.contains("```agena-chart"));
         assert!(!prompt.contains("```agena-ui"));
@@ -1401,6 +1435,9 @@ mod tests {
         }
         assert_eq!(prompt.matches("- **").count(), 9);
         assert!(prompt.contains("`mermaid`"));
+        assert!(!prompt.contains("# Rich output and previews"));
+        assert!(!prompt.contains("## Inline web previews"));
+        assert!(!prompt.contains("agena-preview"));
         assert!(!prompt.contains("## Inline Generative UI"));
         assert!(!prompt.contains("agena-chart"));
         assert!(!prompt.contains("agena-ui"));
@@ -1447,8 +1484,9 @@ mod tests {
         let prompt = prompt(SessionRelationKind::Root, true, &["fs.read"]);
         assert!(prompt.contains("`tools_help`"));
         assert!(!prompt.contains("# Available capabilities"));
-        assert!(prompt.contains("If the relevant tools"));
-        assert!(!prompt.contains("Use Inline Generative UI ("));
+        assert!(prompt.contains("## Inline web previews"));
+        assert!(!prompt.contains("## Inline Generative UI"));
+        assert!(!prompt.contains("Proactively use Inline Generative UI ("));
         assert!(!prompt.contains("facts to inspect rather than recall"));
         for plugin in [
             "agena.plan",
@@ -1564,6 +1602,11 @@ mod tests {
             assert!(prompt.contains("When the tool API is available"));
             assert!(!prompt.contains("# Available capabilities"));
             assert!(!prompt.contains("## Inline Generative UI"));
+            if role.is_subagent() {
+                assert!(!prompt.contains("## Inline web previews"));
+            } else {
+                assert!(prompt.contains("## Inline web previews"));
+            }
             for name in ALL_WORKFLOW_TOOLS {
                 assert!(!prompt.contains(&format!("`{name}`")), "{name}");
             }
@@ -1581,11 +1624,19 @@ mod tests {
             SessionRelationKind::Fork,
             SessionRelationKind::Rewind,
         ] {
-            let prompt = prompt(role, true, &[]);
-            assert!(prompt.contains("# User-facing session"), "{role:?}");
-            assert!(!prompt.contains("# Delegated session"), "{role:?}");
-            assert!(prompt.contains("## Inline Generative UI"), "{role:?}");
-            assert!(!prompt.contains("```agena-ui"), "{role:?}");
+            let without_ui = prompt(role, true, &[]);
+            assert!(without_ui.contains("# User-facing session"), "{role:?}");
+            assert!(!without_ui.contains("# Delegated session"), "{role:?}");
+            assert!(
+                without_ui.contains("# Rich output and previews"),
+                "{role:?}"
+            );
+            assert!(without_ui.contains("## Inline web previews"), "{role:?}");
+            assert!(!without_ui.contains("## Inline Generative UI"), "{role:?}");
+            assert!(!without_ui.contains("```agena-ui"), "{role:?}");
+
+            let with_ui = prompt(role, true, &["inline_ui.prepare"]);
+            assert!(with_ui.contains("## Inline Generative UI"), "{role:?}");
         }
     }
 
@@ -1599,22 +1650,26 @@ mod tests {
         assert!(limited.contains("`inline_ui.guide`"));
         assert!(limited.contains("`inline_ui.prepare`"));
         assert!(!limited.contains("`inline_ui.validate`"));
-        assert!(limited.contains("A single guide() explains the normal contract"));
+        assert!(limited.contains("A single `guide()` call explains the normal"));
         assert!(limited.contains("prepare directly once learned"));
-        assert!(!limited.contains("For genuine ongoing work, prepare with phase working"));
-        assert!(!limited.contains("Use read only to inspect or resolve conflicts"));
+        assert!(!limited.contains("for genuine ongoing work, prepare with phase working"));
+        assert!(!limited.contains("Read only to inspect state or reconcile a conflict"));
         assert!(!limited.contains("read only the needed content kind"));
         assert!(!limited.contains("\"blocks\":"));
 
         let full = prompt(SessionRelationKind::Root, true, ALL_WORKFLOW_TOOLS);
         assert!(full.contains("`inline_ui.read`"));
         assert!(full.contains("`inline_ui.update`"));
-        assert!(full.contains("For genuine ongoing work, prepare with phase working"));
-        assert!(full.contains("Use read only to inspect or resolve conflicts"));
+        assert!(full.contains("for genuine ongoing work, prepare with phase working"));
+        assert!(full.contains("Read only to inspect state or reconcile a conflict"));
+        assert_eq!(
+            full.matches("Prepare validates and stores content").count(),
+            1
+        );
 
         let no_guide = prompt(SessionRelationKind::Root, true, &["inline_ui.prepare"]);
-        assert!(no_guide.contains("Use Inline Generative UI (`inline_ui.prepare`)"));
-        assert!(!no_guide.contains("A single guide() explains the normal contract"));
+        assert!(no_guide.contains("Proactively use Inline Generative UI (`inline_ui.prepare`)"));
+        assert!(!no_guide.contains("A single `guide()` call explains the normal"));
 
         let missing_publisher = assemble_system_prompt(
             SessionRelationKind::Root,
@@ -1625,7 +1680,8 @@ mod tests {
             "",
             None,
         );
-        assert!(!missing_publisher.contains("Use Inline Generative UI ("));
+        assert!(!missing_publisher.contains("## Inline Generative UI"));
+        assert!(!missing_publisher.contains("Proactively use Inline Generative UI ("));
     }
 
     #[test]

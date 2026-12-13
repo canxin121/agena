@@ -461,7 +461,7 @@ async fn system_prompt_preview_and_provider_apply_the_same_required_order() -> T
             let user = case.user().new_session().await?;
             let client = user.client();
             let builtins = client.builtin_prompts().await?;
-            ensure!(builtins.len() == 3 && builtins.iter().all(|item| !item.reusable));
+            ensure!(builtins.len() == 4 && builtins.iter().all(|item| !item.reusable));
             let identity = builtins
                 .iter()
                 .find(|item| item.id.as_str() == "agena.system.identity")
@@ -534,8 +534,10 @@ async fn system_prompt_preview_and_provider_apply_the_same_required_order() -> T
                     .position(|fragment| fragment.id.as_str() == id)
             };
             let delivery = position("agena.system.communication").context("missing delivery instructions")?;
-            ensure!(position("selected").map(|index| index + 1) == Some(delivery));
-            ensure!(position("agena.system.identity") == Some(delivery + 1));
+            let rich_output = position("agena.system.rich-output").context("missing rich-output instructions")?;
+            ensure!(position("selected") == Some(delivery + 1));
+            ensure!(rich_output == delivery + 2);
+            ensure!(position("agena.system.identity") == Some(rich_output + 1));
 
             case.model()
                 .expect(RequestMatch::user_text("Check prompt order"))

@@ -499,12 +499,9 @@ mod tests {
             "Global library rule.",
         ));
         prompts.global.order.push(id("shared-rule"));
-        // Even if global order references host-only `agena.system.communication`,
+        // Even if global order references host-only `agena.system.rich-output`,
         // MCP resolution keeps it inactive without failing.
-        prompts
-            .global
-            .order
-            .push(id("agena.system.communication"));
+        prompts.global.order.push(id("agena.system.rich-output"));
         prompts.workspace.inline.push(PromptFragment::new(
             id("ws-rule"),
             "Workspace rule for {{workspace}}.",
@@ -522,11 +519,15 @@ mod tests {
         let ids: Vec<_> = resolved.fragments.iter().map(|f| f.id.as_str()).collect();
         assert!(ids.contains(&"agena.system.identity"));
         assert!(ids.contains(&"agena.system.tools"));
-        assert!(!ids.contains(&"agena.system.communication"));
+        assert!(ids.contains(&"agena.system.communication"));
+        assert!(!ids.contains(&"agena.system.rich-output"));
         assert!(ids.contains(&"shared-rule"));
         assert!(ids.contains(&"ws-rule"));
         assert!(ids.contains(&"agena.profile.read-only"));
         assert!(ids.contains(&"mcp-local"));
+        assert!(resolved.text.contains("## Markdown"));
+        assert!(!resolved.text.contains("agena-preview"));
+        assert!(!resolved.text.contains("inline-ui"));
         assert!(resolved.text.contains("Global library rule."));
         assert!(resolved.text.contains("Workspace rule for /tmp/demo."));
         assert!(resolved.text.contains("MCP extra guidance."));
@@ -537,12 +538,17 @@ mod tests {
             mode: LayerMode::Replace,
             order: vec![id("mcp-only")],
             disabled: Vec::new(),
-            inline: vec![PromptFragment::new(id("mcp-only"), "Only MCP instructions.")],
+            inline: vec![PromptFragment::new(
+                id("mcp-only"),
+                "Only MCP instructions.",
+            )],
         };
         let replaced = resolve_mcp_instructions(&prompts, &replace_layer, "/tmp/demo").unwrap();
         let replaced_ids: Vec<_> = replaced.fragments.iter().map(|f| f.id.as_str()).collect();
         assert!(replaced_ids.contains(&"agena.system.identity"));
         assert!(replaced_ids.contains(&"agena.system.tools"));
+        assert!(replaced_ids.contains(&"agena.system.communication"));
+        assert!(!replaced_ids.contains(&"agena.system.rich-output"));
         assert!(!replaced_ids.contains(&"shared-rule"));
         assert!(!replaced_ids.contains(&"ws-rule"));
         assert!(replaced_ids.contains(&"mcp-only"));

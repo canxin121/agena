@@ -1,9 +1,12 @@
 # Layered prompt fragments
 
 Agena assembles its system prompt as an ordered list of fragments. The prompt
-library shows three required built-ins for identity and shared rules, tool
-protocol, and communication and delivery. Every session receives these
-fragments. The identity section covers evidence, authorization, and context.
+library shows four built-in system fragments: identity and shared rules, tool
+protocol, communication and delivery (including universal Markdown and diagram
+formatting), and Agena-native rich output and inline UI (including inline web
+previews, applied to user-facing sessions and omitted for delegated subagents
+and external MCP server instructions). The identity section covers evidence,
+authorization, and context.
 Live capability guidance applies when the run exposes tools.
 The required groups can be moved within the order and have read-only bodies.
 Legacy built-in IDs still resolve to their containing group. When a layer

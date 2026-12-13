@@ -16,10 +16,15 @@ pub const AGENA_AGENT_ID: &str = "agena";
 pub const AGENA_GIT_WORKFLOW_PROMPT: &str = include_str!("git_workflow.md");
 
 const TOOL_PROTOCOL_ID: &str = "agena.system.tools";
+const COMMUNICATION_ID: &str = "agena.system.communication";
+const RICH_OUTPUT_ID: &str = "agena.system.rich-output";
+const RICH_OUTPUT_PROMPT: &str = include_str!("rich_output.md");
+const INLINE_UI_HEADING: &str = "## Inline Generative UI";
 
 struct PromptSpec {
     id: &'static str,
     title: &'static str,
+    when: BuiltinPromptWhen,
     aliases: &'static [&'static str],
     sections: &'static [(BuiltinPromptWhen, &'static str)],
 }
@@ -34,12 +39,30 @@ fn applies(when: BuiltinPromptWhen, relation: SessionRelationKind, tools_enabled
     }
 }
 
-use BuiltinPromptWhen::{Always, UserFacingTools};
+use BuiltinPromptWhen::{Always, UserFacing, UserFacingTools};
+
+fn split_rich_output_prompt() -> (&'static str, &'static str) {
+    let marker = "\n## Inline Generative UI\n";
+    let index = RICH_OUTPUT_PROMPT
+        .find(marker)
+        .expect("rich_output.md must contain `## Inline Generative UI` heading");
+    let head = RICH_OUTPUT_PROMPT[..index].trim();
+    let tail = RICH_OUTPUT_PROMPT[index + 1..].trim();
+    debug_assert!(tail.starts_with(INLINE_UI_HEADING));
+    (head, tail)
+}
+
+/// Return the Agena-native web preview guidance (`# Rich output and previews` +
+/// `## Inline web previews`) shared by user-facing sessions.
+pub fn rich_output_web_previews_prompt() -> &'static str {
+    split_rich_output_prompt().0
+}
 
 const BUILTIN_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         id: "agena.system.identity",
         title: "Assistant identity and shared rules",
+        when: Always,
         aliases: &[
             "agena.system.evidence",
             "agena.system.authorization",
@@ -57,18 +80,23 @@ const BUILTIN_PROMPTS: &[PromptSpec] = &[
     PromptSpec {
         id: TOOL_PROTOCOL_ID,
         title: "Tool protocol",
+        when: Always,
         aliases: &[],
         sections: &[(Always, include_str!("tools.md"))],
     },
     PromptSpec {
-        id: "agena.system.communication",
+        id: COMMUNICATION_ID,
         title: "Communication and delivery",
-        aliases: &["agena.system.markdown", "agena.system.rich-output"],
-        sections: &[
-            (Always, include_str!("communication.md")),
-            (Always, include_str!("markdown.md")),
-            (UserFacingTools, include_str!("rich_output.md")),
-        ],
+        when: Always,
+        aliases: &["agena.system.markdown"],
+        sections: &[(Always, include_str!("communication.md"))],
+    },
+    PromptSpec {
+        id: RICH_OUTPUT_ID,
+        title: "Rich output and inline UI",
+        when: UserFacing,
+        aliases: &[],
+        sections: &[],
     },
 ];
 
@@ -130,29 +158,38 @@ pub fn is_builtin_prompt(id: &FragmentId) -> bool {
 
 /// Return the catalog of all built-in system prompt definitions.
 pub fn builtin_prompt_catalog() -> Vec<BuiltinPrompt> {
+    let (web_previews, inline_ui) = split_rich_output_prompt();
     BUILTIN_PROMPTS
         .iter()
-        .map(|spec| BuiltinPrompt {
-            id: fragment_id(spec.id),
-            title: spec.title.to_owned(),
-            body: spec
-                .sections
-                .iter()
-                .map(|(when, body)| {
-                    if *when == UserFacingTools {
-                        format!(
-                            "> Applies to user-facing sessions with tools.\n\n{}",
-                            body.trim()
-                        )
-                    } else {
-                        body.trim().to_owned()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            when: Always,
-            aliases: spec.aliases.iter().map(|id| fragment_id(id)).collect(),
-            reusable: false,
+        .map(|spec| {
+            let dynamic_sections;
+            let sections: &[(BuiltinPromptWhen, &str)] = if spec.id == RICH_OUTPUT_ID {
+                dynamic_sections = [(UserFacing, web_previews), (UserFacingTools, inline_ui)];
+                &dynamic_sections
+            } else {
+                spec.sections
+            };
+            BuiltinPrompt {
+                id: fragment_id(spec.id),
+                title: spec.title.to_owned(),
+                body: sections
+                    .iter()
+                    .map(|(when, body)| {
+                        if *when == UserFacingTools {
+                            format!(
+                                "> Applies to user-facing sessions with tools.\n\n{}",
+                                body.trim()
+                            )
+                        } else {
+                            body.trim().to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                when: spec.when,
+                aliases: spec.aliases.iter().map(|id| fragment_id(id)).collect(),
+                reusable: false,
+            }
         })
         .collect()
 }
@@ -186,9 +223,38 @@ pub fn builtin_prompt_sections(
     tools_enabled: bool,
     sections: &[String],
 ) -> Vec<ResolvedFragment> {
+    builtin_prompt_sections_with_rich_output(relation, tools_enabled, sections, None)
+}
+
+/// Build the required prompt fragments with an optional runtime-tailored rich
+/// output body (for example, filtered to the session's live `inline_ui` tools).
+pub fn builtin_prompt_sections_with_rich_output(
+    relation: SessionRelationKind,
+    tools_enabled: bool,
+    sections: &[String],
+    rich_output_override: Option<&str>,
+) -> Vec<ResolvedFragment> {
+    let (web_previews, inline_ui) = split_rich_output_prompt();
     BUILTIN_PROMPTS
         .iter()
         .map(|spec| {
+            if spec.id == RICH_OUTPUT_ID {
+                let text = if !applies(UserFacing, relation, tools_enabled) {
+                    String::new()
+                } else if let Some(custom) = rich_output_override {
+                    custom.trim().to_owned()
+                } else if applies(UserFacingTools, relation, tools_enabled) {
+                    format!("{web_previews}\n\n{inline_ui}")
+                } else {
+                    web_previews.to_owned()
+                };
+                return ResolvedFragment::new(
+                    fragment_id(spec.id),
+                    spec.title,
+                    PromptScope::Builtin,
+                    text,
+                );
+            }
             let mut body: Vec<_> = spec
                 .sections
                 .iter()
@@ -215,10 +281,11 @@ pub fn builtin_prompt_sections(
 
 /// Build the required prompt fragments for Agena's MCP server `instructions`.
 ///
-/// Reuses the same built-in tool protocol (`tools.md`) and execution discipline
-/// (`authorization.md`, `context.md`) as Agena's native sessions, while omitting
-/// host-only assistant identity, UI formatting, and session-relationship rules
-/// that belong to the calling MCP client.
+/// Reuses Agena's built-in tool protocol (`tools.md`), execution discipline
+/// (`authorization.md`, `context.md`), and universal communication/Markdown
+/// guidance (`communication.md`), while omitting host-only assistant identity,
+/// Agena-proprietary Inline UI / Web Preview contracts (`rich_output.md`), and
+/// session-relationship rules that belong to the calling MCP client.
 pub fn mcp_builtin_prompt_sections() -> Vec<ResolvedFragment> {
     vec![
         ResolvedFragment::new(
@@ -237,11 +304,17 @@ pub fn mcp_builtin_prompt_sections() -> Vec<ResolvedFragment> {
             PromptScope::Builtin,
             include_str!("tools.md").trim().to_owned(),
         ),
+        ResolvedFragment::new(
+            fragment_id(COMMUNICATION_ID),
+            "Communication and delivery",
+            PromptScope::Builtin,
+            include_str!("communication.md").trim().to_owned(),
+        ),
         // Known built-in ID kept inactive (empty text) so global/workspace
         // layers that reorder built-in IDs still resolve cleanly for MCP.
         ResolvedFragment::new(
-            fragment_id("agena.system.communication"),
-            "Communication and delivery",
+            fragment_id(RICH_OUTPUT_ID),
+            "Rich output and inline UI",
             PromptScope::Builtin,
             String::new(),
         ),
@@ -282,4 +355,71 @@ pub fn system_prompt_for_session(
     let mut fragments = builtin_prompt_sections(relation, tools_enabled, sections);
     fragments.push(session_relation_prompt(relation));
     PromptResolution::from_fragments(fragments, Vec::new()).text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_catalog_separates_universal_markdown_from_agena_rich_output() {
+        let catalog = builtin_prompt_catalog();
+        let ids: Vec<_> = catalog.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "agena.system.identity",
+                "agena.system.tools",
+                "agena.system.communication",
+                "agena.system.rich-output",
+            ]
+        );
+
+        let communication = catalog
+            .iter()
+            .find(|p| p.id.as_str() == "agena.system.communication")
+            .unwrap();
+        assert_eq!(communication.when, BuiltinPromptWhen::Always);
+        assert!(communication.body.contains("# Communication and delivery"));
+        assert!(communication.body.contains("## Markdown"));
+        assert!(communication.body.contains("`mermaid`"));
+        assert!(!communication.body.contains("agena-preview"));
+        assert!(!communication.body.contains("inline-ui"));
+
+        let rich = catalog
+            .iter()
+            .find(|p| p.id.as_str() == "agena.system.rich-output")
+            .unwrap();
+        assert_eq!(rich.when, BuiltinPromptWhen::UserFacing);
+        assert!(rich.body.contains("# Rich output and previews"));
+        assert!(rich.body.contains("## Inline web previews"));
+        assert!(rich.body.contains("## Inline Generative UI"));
+
+        assert_eq!(
+            canonical_builtin_prompt_id(&fragment_id("agena.system.markdown")),
+            Some("agena.system.communication")
+        );
+        assert_eq!(
+            canonical_builtin_prompt_id(&fragment_id("agena.system.rich-output")),
+            Some("agena.system.rich-output")
+        );
+    }
+
+    #[test]
+    fn mcp_builtins_keep_universal_markdown_and_exclude_proprietary_rich_output() {
+        let mcp = mcp_builtin_prompt_sections();
+        let comm = mcp
+            .iter()
+            .find(|f| f.id.as_str() == "agena.system.communication")
+            .unwrap();
+        assert!(comm.text.contains("## Markdown"));
+        assert!(!comm.text.contains("agena-preview"));
+        assert!(!comm.text.contains("inline-ui"));
+
+        let rich = mcp
+            .iter()
+            .find(|f| f.id.as_str() == "agena.system.rich-output")
+            .unwrap();
+        assert!(rich.text.is_empty());
+    }
 }

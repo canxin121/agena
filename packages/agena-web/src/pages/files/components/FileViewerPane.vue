@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, useId } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   RiArrowDownSLine,
   RiArrowLeftSLine,
   RiClipboardLine,
   RiCloseLine,
+  RiExternalLinkLine,
   RiFileCopy2Line,
   RiHistoryLine,
   RiLoader4Line,
@@ -36,6 +37,14 @@ import { useUiStore, type ImageViewerItem } from '@/stores/ui'
 import { isImagePath, isMermaidPath } from '../fileKinds'
 import type { FileNode, MarkdownViewMode, SelectionRange, ViewerMode } from '../types'
 import type { GitBlameLine, GitDiffMeta, GitLogCommit } from '@/types/git'
+import HtmlPreviewFrame from '@/features/htmlPreview/HtmlPreviewFrame.vue'
+import { appendCacheBustParam, buildDraftHtmlSrcdoc, buildSafeNewTabHtml } from '@/features/htmlPreview/sandboxHtml'
+import {
+  createStaticHtmlPreview,
+  releaseStaticHtmlPreview,
+  renewStaticHtmlPreview,
+  type StaticHtmlPreviewLease,
+} from '@/features/htmlPreview/staticPreviewApi'
 
 const MonacoCodeEditor = defineAsyncComponent(() => import('@/components/MonacoCodeEditor.vue'))
 const MarkdownRenderer = defineAsyncComponent(() => import('@/components/markdown/MarkdownRenderer.vue'))
@@ -76,6 +85,7 @@ const props = defineProps<{
   isCompactTouch?: boolean
   selectedFile: FileNode | null
   displaySelectedPath: string
+  rootDir?: string
   viewerMode: ViewerMode
   canEdit: boolean
   dirty: boolean
@@ -155,18 +165,25 @@ const viewMenuAnchorEl = ref<HTMLElement | null>(null)
 
 const isSelectedImage = computed(() => Boolean(props.selectedFile && isImagePath(props.selectedFile.path)))
 const supportsSourceEditor = computed(
-  () => props.viewerMode === 'text' || (props.viewerMode === 'markdown' && markdownViewMode.value !== 'preview'),
+  () =>
+    props.viewerMode === 'text' ||
+    ((props.viewerMode === 'markdown' || props.viewerMode === 'html') && markdownViewMode.value !== 'preview'),
 )
 const showMarkdownPreview = computed(() => props.viewerMode === 'markdown' && markdownViewMode.value !== 'source')
 const showMarkdownSource = computed(() => props.viewerMode === 'markdown' && markdownViewMode.value !== 'preview')
 const showMarkdownSplit = computed(() => props.viewerMode === 'markdown' && markdownViewMode.value === 'split')
+const showHtmlPreview = computed(() => props.viewerMode === 'html' && markdownViewMode.value !== 'source')
+const showHtmlSource = computed(() => props.viewerMode === 'html' && markdownViewMode.value !== 'preview')
+const showHtmlSplit = computed(() => props.viewerMode === 'html' && markdownViewMode.value === 'split')
 const markdownPreviewContent = computed(() => {
   if (!isMermaidPath(props.selectedPath)) return draftContent.value
   const source = draftContent.value.replace(/\r\n/g, '\n').trim()
   if (!source) return ''
   return ['```mermaid', source, '```'].join('\n')
 })
-const canShowViewMenu = computed(() => props.viewerMode === 'text' || props.viewerMode === 'markdown')
+const canShowViewMenu = computed(
+  () => props.viewerMode === 'text' || props.viewerMode === 'markdown' || props.viewerMode === 'html',
+)
 const isMobileFormFactor = computed(() => props.isMobileFormFactor ?? props.isCompactTouch)
 const isTouchPointer = computed(() => props.isTouchPointer ?? isMobileFormFactor.value)
 const shouldShowHeaderBackButton = computed(
@@ -1178,6 +1195,243 @@ function handleHeaderBackClick() {
   showMobileViewer.value = false
   if (props.isCompactLayout) void props.openSidebar()
 }
+
+const HTML_PREVIEW_RENEW_INTERVAL_MS = 10 * 60_000
+const HTML_DRAFT_DEBOUNCE_MS = 300
+
+const htmlPreviewLease = ref<StaticHtmlPreviewLease | null>(null)
+const htmlPreviewLoading = ref(false)
+const htmlPreviewError = ref<string | null>(null)
+const htmlPreviewRefreshKey = ref(0)
+const debouncedDraftHtml = ref('')
+const documentVisible = ref(typeof document === 'undefined' || document.visibilityState !== 'hidden')
+
+let htmlLeaseSeq = 0
+let htmlLeaseController: AbortController | null = null
+let htmlRenewTimer: ReturnType<typeof setTimeout> | null = null
+let htmlDraftDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let htmlWasDirty = false
+
+const htmlFileIdentity = computed(() => {
+  if (props.viewerMode !== 'html') return ''
+  const rootDir = String(props.rootDir || '').trim()
+  const entryPath = String(props.selectedPath || '').trim()
+  return rootDir && entryPath ? `${rootDir}\0${entryPath}` : ''
+})
+
+const htmlPreviewSrc = computed(() => {
+  const url = htmlPreviewLease.value?.url || ''
+  if (!url) return ''
+  return appendCacheBustParam(url, htmlPreviewRefreshKey.value)
+})
+
+const htmlDraftSrcdoc = computed(() => buildDraftHtmlSrcdoc(debouncedDraftHtml.value, htmlPreviewLease.value?.baseUrl))
+
+function clearHtmlRenewTimer() {
+  if (htmlRenewTimer !== null) {
+    clearTimeout(htmlRenewTimer)
+    htmlRenewTimer = null
+  }
+}
+
+function clearHtmlDraftDebounceTimer() {
+  if (htmlDraftDebounceTimer !== null) {
+    clearTimeout(htmlDraftDebounceTimer)
+    htmlDraftDebounceTimer = null
+  }
+}
+
+function releaseActiveHtmlLease() {
+  clearHtmlRenewTimer()
+  htmlLeaseController?.abort()
+  htmlLeaseController = null
+  const token = htmlPreviewLease.value?.token
+  htmlPreviewLease.value = null
+  htmlPreviewLoading.value = false
+  if (token) {
+    void releaseStaticHtmlPreview(token).catch(() => {})
+  }
+}
+
+function scheduleHtmlLeaseRenewal(lease: StaticHtmlPreviewLease) {
+  clearHtmlRenewTimer()
+  if (!paneVisible.value || !documentVisible.value) return
+  if (htmlPreviewLease.value?.token !== lease.token) return
+  const remaining = lease.expiresAt - Date.now() - 60_000
+  const delay = Math.max(10_000, Math.min(HTML_PREVIEW_RENEW_INTERVAL_MS, Number.isFinite(remaining) ? remaining : HTML_PREVIEW_RENEW_INTERVAL_MS))
+  htmlRenewTimer = setTimeout(() => {
+    htmlRenewTimer = null
+    void renewActiveHtmlLease(lease.token)
+  }, delay)
+}
+
+async function renewActiveHtmlLease(token: string) {
+  if (!paneVisible.value || !documentVisible.value) return
+  if (htmlPreviewLease.value?.token !== token) return
+  const seq = htmlLeaseSeq
+  try {
+    const resp = await renewStaticHtmlPreview(token)
+    if (seq !== htmlLeaseSeq || htmlPreviewLease.value?.token !== token) return
+    const updated: StaticHtmlPreviewLease = { ...htmlPreviewLease.value, expiresAt: resp.expiresAt }
+    htmlPreviewLease.value = updated
+    scheduleHtmlLeaseRenewal(updated)
+  } catch {
+    if (seq !== htmlLeaseSeq || htmlPreviewLease.value?.token !== token) return
+    // If renewal fails (e.g. lease expired on server), re-acquire cleanly.
+    void acquireHtmlPreviewLease()
+  }
+}
+
+async function acquireHtmlPreviewLease() {
+  const identity = htmlFileIdentity.value
+  const rootDir = String(props.rootDir || '').trim()
+  const entryPath = String(props.selectedPath || '').trim()
+  htmlLeaseSeq += 1
+  const seq = htmlLeaseSeq
+  releaseActiveHtmlLease()
+  htmlPreviewError.value = null
+
+  if (!identity || !rootDir || !entryPath) return
+
+  const controller = new AbortController()
+  htmlLeaseController = controller
+  htmlPreviewLoading.value = true
+  try {
+    const workbenchOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+    const lease = await createStaticHtmlPreview({ rootDir, entryPath, workbenchOrigin }, controller.signal)
+    if (seq !== htmlLeaseSeq || controller.signal.aborted || htmlFileIdentity.value !== identity) {
+      if (lease?.token) void releaseStaticHtmlPreview(lease.token).catch(() => {})
+      return
+    }
+    htmlPreviewLease.value = lease
+    htmlPreviewError.value = null
+    scheduleHtmlLeaseRenewal(lease)
+  } catch (err) {
+    if (seq !== htmlLeaseSeq || controller.signal.aborted) return
+    htmlPreviewLease.value = null
+    htmlPreviewError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (seq === htmlLeaseSeq) {
+      htmlLeaseController = null
+      htmlPreviewLoading.value = false
+    }
+  }
+}
+
+function refreshHtmlPreview() {
+  if (props.viewerMode !== 'html') return
+  if (props.dirty) {
+    clearHtmlDraftDebounceTimer()
+    debouncedDraftHtml.value = draftContent.value
+    htmlPreviewRefreshKey.value += 1
+    return
+  }
+  if (!htmlPreviewLease.value || htmlPreviewError.value) {
+    void acquireHtmlPreviewLease()
+    return
+  }
+  htmlPreviewRefreshKey.value += 1
+}
+
+function openHtmlPreviewInNewTab() {
+  if (typeof window === 'undefined') return
+  if (!props.dirty && htmlPreviewLease.value?.url) {
+    window.open(htmlPreviewLease.value.url, '_blank', 'noopener,noreferrer')
+    return
+  }
+  const html = buildSafeNewTabHtml(draftContent.value)
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  window.open(url, '_blank', 'noopener,noreferrer')
+  window.setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // ignore
+    }
+  }, 60_000)
+}
+
+watch(
+  htmlFileIdentity,
+  (next) => {
+    htmlPreviewRefreshKey.value = 0
+    if (!next) {
+      htmlLeaseSeq += 1
+      releaseActiveHtmlLease()
+      htmlPreviewError.value = null
+      return
+    }
+    void acquireHtmlPreviewLease()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => [paneVisible.value, documentVisible.value] as const,
+  ([visible, docVisible]) => {
+    if (!visible || !docVisible) {
+      clearHtmlRenewTimer()
+      return
+    }
+    const lease = htmlPreviewLease.value
+    if (lease && props.viewerMode === 'html') {
+      scheduleHtmlLeaseRenewal(lease)
+    }
+  },
+)
+
+watch(
+  () => props.displayedContent,
+  () => {
+    if (props.viewerMode === 'html' && htmlPreviewLease.value) {
+      htmlPreviewRefreshKey.value += 1
+    }
+  },
+)
+
+watch(
+  () => [props.viewerMode, props.dirty, draftContent.value] as const,
+  ([mode, isDirty, content]) => {
+    if (mode !== 'html' || !isDirty) {
+      clearHtmlDraftDebounceTimer()
+      htmlWasDirty = false
+      debouncedDraftHtml.value = content
+      return
+    }
+    if (!htmlWasDirty) {
+      htmlWasDirty = true
+      clearHtmlDraftDebounceTimer()
+      debouncedDraftHtml.value = content
+      return
+    }
+    clearHtmlDraftDebounceTimer()
+    htmlDraftDebounceTimer = setTimeout(() => {
+      htmlDraftDebounceTimer = null
+      debouncedDraftHtml.value = draftContent.value
+    }, HTML_DRAFT_DEBOUNCE_MS)
+  },
+  { immediate: true },
+)
+
+function handleDocumentVisibilityChange() {
+  documentVisible.value = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleDocumentVisibilityChange)
+  }
+})
+
+onBeforeUnmount(() => {
+  htmlLeaseSeq += 1
+  clearHtmlDraftDebounceTimer()
+  releaseActiveHtmlLease()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleDocumentVisibilityChange)
+  }
+})
 </script>
 
 <template>
@@ -1263,15 +1517,15 @@ function handleHeaderBackClick() {
     />
 
     <div
-      v-if="mobileHeader.active.value && viewerMode === 'markdown'"
+      v-if="mobileHeader.active.value && (viewerMode === 'markdown' || viewerMode === 'html')"
       class="flex shrink-0 items-center justify-center border-b border-border/40 px-2 py-1"
     >
       <SegmentedControl class="grid-cols-2 max-w-[220px]">
-        <SegmentedButton :active="markdownViewMode === 'source'" size="xs" @click="markdownViewMode = 'source'">
-          {{ t('files.viewer.markdown.mode.source') }}
-        </SegmentedButton>
         <SegmentedButton :active="markdownViewMode === 'preview'" size="xs" @click="markdownViewMode = 'preview'">
           {{ t('files.viewer.markdown.mode.preview') }}
+        </SegmentedButton>
+        <SegmentedButton :active="markdownViewMode === 'source'" size="xs" @click="markdownViewMode = 'source'">
+          {{ t('files.viewer.markdown.mode.source') }}
         </SegmentedButton>
       </SegmentedControl>
     </div>
@@ -1310,7 +1564,48 @@ function handleHeaderBackClick() {
         </SegmentedControl>
       </div>
 
+      <div v-else-if="viewerMode === 'html'" class="shrink-0">
+        <SegmentedControl class="grid-cols-3 max-w-xs">
+          <SegmentedButton :active="markdownViewMode === 'preview'" size="xs" @click="markdownViewMode = 'preview'">
+            {{ t('files.viewer.markdown.mode.preview') }}
+          </SegmentedButton>
+          <SegmentedButton :active="markdownViewMode === 'source'" size="xs" @click="markdownViewMode = 'source'">
+            {{ t('files.viewer.markdown.mode.source') }}
+          </SegmentedButton>
+          <SegmentedButton :active="markdownViewMode === 'split'" size="xs" @click="markdownViewMode = 'split'">
+            {{ t('files.viewer.markdown.mode.split') }}
+          </SegmentedButton>
+        </SegmentedControl>
+      </div>
+
       <div class="flex items-center gap-1">
+        <IconButton
+          v-if="viewerMode === 'html' && selectedFile"
+          variant="ghost"
+          size="sm"
+          class="h-7 w-7"
+          tooltip="Refresh preview"
+          :is-touch-pointer="isTouchPointer"
+          :disabled="htmlPreviewLoading"
+          title="Refresh preview"
+          @click="refreshHtmlPreview"
+        >
+          <RiLoader4Line v-if="htmlPreviewLoading" class="h-4 w-4 animate-spin" />
+          <RiRefreshLine v-else class="h-4 w-4" />
+        </IconButton>
+
+        <IconButton
+          v-if="viewerMode === 'html' && selectedFile"
+          variant="ghost"
+          size="sm"
+          class="h-7 w-7"
+          tooltip="Open in new tab"
+          :is-touch-pointer="isTouchPointer"
+          title="Open in new tab"
+          @click="openHtmlPreviewInNewTab"
+        >
+          <RiExternalLinkLine class="h-4 w-4" />
+        </IconButton>
         <IconButton
           v-if="selectedFile"
           variant="ghost"
@@ -1599,6 +1894,73 @@ function handleHeaderBackClick() {
               :reveal-request-seq="revealRequestSeq"
             />
           </div>
+        </div>
+      </div>
+
+      <div
+        v-else-if="viewerMode === 'html'"
+        class="h-full flex min-h-0"
+        :class="showHtmlSplit && isCompactLayout ? 'flex-col' : ''"
+      >
+        <div
+          v-if="fileChunkUi && (fileChunkUi.hasMore || fileChunkUi.loadingMore)"
+          class="w-full border-b border-border/40 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span>{{
+              t('files.viewer.largeFile.partialLoadedBanner', {
+                loaded: fileChunkUi.loadedLabel,
+                total: fileChunkUi.totalLabel,
+              })
+            }}</span>
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="fileChunkUi.loadingMore || !fileChunkUi.hasMore"
+              @click="() => props.loadMoreFileContent()"
+            >
+              {{ fileChunkUi.loadingMore ? t('common.loading') : t('files.viewer.largeFile.loadMore') }}
+            </Button>
+          </div>
+        </div>
+        <div
+          v-if="showHtmlSource"
+          class="min-h-0 min-w-0"
+          :class="
+            showHtmlSplit
+              ? isCompactLayout
+                ? 'flex-1 border-b border-border/30'
+                : 'flex-1 border-r border-border/30'
+              : 'flex-1'
+          "
+          @pointerup="updateSelectionFromEditor"
+          @keyup="updateSelectionFromEditor"
+        >
+          <MonacoCodeEditor
+            ref="editorRef"
+            v-model="draftContent"
+            :path="selectedPath"
+            :reveal-line="revealLine"
+            :reveal-column="revealColumn"
+            :reveal-request-seq="revealRequestSeq"
+            :use-files-theme="true"
+            :wrap="wrapLines"
+            :read-only="!canEdit"
+            @editor-scroll="onEditorScroll"
+          />
+        </div>
+
+        <div v-if="showHtmlPreview" class="min-h-0 min-w-0 flex-1">
+          <HtmlPreviewFrame
+            :src="dirty ? undefined : htmlPreviewSrc"
+            :srcdoc="dirty ? htmlDraftSrcdoc : undefined"
+            :title="selectedFile?.name || 'HTML Preview'"
+            :loading="dirty ? false : htmlPreviewLoading"
+            :error="dirty ? null : htmlPreviewError"
+            :refresh-key="htmlPreviewRefreshKey"
+            @refresh="refreshHtmlPreview"
+            @open-in-new-tab="openHtmlPreviewInNewTab"
+          />
         </div>
       </div>
 

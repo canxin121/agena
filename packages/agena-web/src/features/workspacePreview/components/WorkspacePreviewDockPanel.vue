@@ -26,6 +26,7 @@ import { usePickerMenu } from '@/components/ui/usePickerMenu'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { waitForPreviewProxyReady } from '@/features/workspacePreview/api/previewProxyProbe'
 import PreviewCreateSessionDialog from './PreviewCreateSessionDialog.vue'
+import { previewIframeSandboxForSrc } from '../model/previewAccess'
 import { usePreviewAccess } from '../model/usePreviewAccess'
 import { buildPreviewFrameSrc } from '@/features/workspacePreview/model/previewUrl'
 import { useChatStore } from '@/stores/chat'
@@ -747,6 +748,7 @@ async function keepIframeCenterOnZoom() {
 }
 
 const frameSrc = shallowRef('')
+const frameSandbox = computed(() => previewIframeSandboxForSrc(frameSrc.value))
 const frameDocumentVisible = ref(typeof document === 'undefined' || document.visibilityState !== 'hidden')
 const frameVisible = computed(() => visible.value && frameDocumentVisible.value)
 const iframeLoading = ref(false)
@@ -1426,7 +1428,7 @@ onBeforeUnmount(() => {
                     v-if="frameSrc"
                     ref="iframeEl"
                     :src="frameSrc"
-                    sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"
+                    :sandbox="frameSandbox"
                     referrerpolicy="no-referrer"
                     :tabindex="keyboardBridgeReady ? 0 : -1"
                     class="h-full w-full border-0"
@@ -1528,7 +1530,7 @@ onBeforeUnmount(() => {
               v-if="frameSrc"
               ref="iframeEl"
               :src="frameSrc"
-              sandbox="allow-scripts allow-forms allow-same-origin allow-downloads"
+              :sandbox="frameSandbox"
               referrerpolicy="no-referrer"
               :tabindex="keyboardBridgeReady ? 0 : -1"
               class="h-full w-full border-0"

@@ -1,5 +1,12 @@
 import { apiJson, apiUrl } from '@/lib/api'
-import { normalizePreviewAccess, previewAccessOrigins, type WorkspacePreviewAccess } from '../model/previewAccess'
+import {
+  normalizePreviewAccess,
+  previewAccessOrigins,
+  type PreviewAccessMode,
+  type WorkspacePreviewAccess,
+} from '../model/previewAccess'
+
+export type { PreviewAccessMode, WorkspacePreviewAccess }
 
 /** The bearer-authenticated control API issues a capability; it never authenticates the app itself. */
 export async function requestWorkspacePreviewAccess(

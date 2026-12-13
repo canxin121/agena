@@ -27,6 +27,7 @@ import type { WorkspacePreviewSession } from '@/features/workspacePreview/api/wo
 import PreviewCreateSessionDialog from './PreviewCreateSessionDialog.vue'
 import PreviewSessionRow from './PreviewSessionRow.vue'
 import SidebarPagedSection from '@/layout/SidebarPagedSection.vue'
+import { normalizePreviewTargetInput } from '../model/previewUrl'
 import { usePreviewHealth, type PreviewHealthState } from '../model/usePreviewHealth'
 import { normalizeDirForCompare } from '@/features/sessions/model/labels'
 import { writeWorkspaceWindowTemplateToDataTransfer } from '@/layout/workspaceWindowDrag'
@@ -392,7 +393,7 @@ function openEditDialog(sessionId: string) {
 async function saveEditDialog() {
   if (editBusy.value) return
   const sessionId = String(editSessionId.value || '').trim()
-  const targetUrl = String(editTargetUrl.value || '').trim()
+  const targetUrl = normalizePreviewTargetInput(editTargetUrl.value)
   if (!sessionId || !targetUrl) return
 
   editBusy.value = true
@@ -775,7 +776,11 @@ function selectSession(sessionId: string) {
           <Input
             v-model="editTargetUrl"
             data-preview-target-url
-            type="url"
+            type="text"
+            inputmode="url"
+            autocapitalize="off"
+            autocomplete="off"
+            :spellcheck="false"
             :readonly="editBusy"
             :aria-invalid="editError ? true : undefined"
             :aria-describedby="editError ? `${editFormId}-error` : undefined"

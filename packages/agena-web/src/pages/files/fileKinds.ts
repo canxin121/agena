@@ -196,6 +196,7 @@ export const DOCUMENT_EXTENSIONS = new Set([
 
 export const MARKDOWN_EXTENSIONS = new Set(['md', 'mdx', 'markdown', 'mdown', 'mkd'])
 const MERMAID_EXTENSIONS = new Set(['mermaid', 'mmd'])
+export const HTML_EXTENSIONS = new Set(['html', 'htm'])
 
 export const PDF_EXTENSIONS = new Set(['pdf'])
 
@@ -203,7 +204,7 @@ export const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac
 
 export const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'ogv', 'mov', 'm4v', 'mkv'])
 
-export type PreviewMode = 'text' | 'markdown' | 'image' | 'pdf' | 'audio' | 'video'
+export type PreviewMode = 'text' | 'markdown' | 'html' | 'image' | 'pdf' | 'audio' | 'video'
 
 export function extensionFromPath(path: string): string {
   const base = path.split(/[\\/]/).pop() || ''
@@ -232,6 +233,10 @@ export function isMermaidPath(path: string): boolean {
   return MERMAID_EXTENSIONS.has(extensionFromPath(path))
 }
 
+export function isHtmlPath(path: string): boolean {
+  return HTML_EXTENSIONS.has(extensionFromPath(path))
+}
+
 export function detectPreviewMode(path: string): PreviewMode {
   const ext = extensionFromPath(path)
   if (IMAGE_EXTENSIONS.has(ext)) return 'image'
@@ -239,6 +244,7 @@ export function detectPreviewMode(path: string): PreviewMode {
   if (AUDIO_EXTENSIONS.has(ext)) return 'audio'
   if (VIDEO_EXTENSIONS.has(ext)) return 'video'
   if (MARKDOWN_EXTENSIONS.has(ext) || MERMAID_EXTENSIONS.has(ext)) return 'markdown'
+  if (HTML_EXTENSIONS.has(ext)) return 'html'
   return 'text'
 }
 

@@ -24,6 +24,7 @@ import {
   detectPreviewMode,
   extensionFromPath,
   isHiddenName,
+  isHtmlPath,
   isMermaidPath,
   languageForPath,
   shouldIgnoreEntryName,
@@ -517,7 +518,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   // Cmd/Ctrl+S: save current file.
   if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
   if ((e.key || '').toLowerCase() !== 's') return
-  if (!['text', 'markdown'].includes(viewerMode.value) || !canEdit.value) return
+  if (!['text', 'markdown', 'html'].includes(viewerMode.value) || !canEdit.value) return
   if (!selectedFile.value?.path) return
 
   e.preventDefault()
@@ -841,7 +842,7 @@ const fileChunkUi = computed(() => {
 const canEdit = computed(() =>
   Boolean(
     selectedFile.value &&
-    ['text', 'markdown'].includes(viewerMode.value) &&
+    ['text', 'markdown', 'html'].includes(viewerMode.value) &&
     !fileChunkHasMore.value &&
     !largeFilePrompt.value,
   ),
@@ -872,7 +873,7 @@ const refreshConflictLargeHint = computed(() => {
 })
 
 const fileStatusLabel = computed(() => {
-  if (!selectedFile.value?.path || !['text', 'markdown'].includes(viewerMode.value)) return ''
+  if (!selectedFile.value?.path || !['text', 'markdown', 'html'].includes(viewerMode.value)) return ''
   if (largeFilePrompt.value) {
     return String(
       t('files.viewer.largeFile.pendingStatus', {
@@ -1586,8 +1587,8 @@ async function applyGitNavigationTarget(
     await openFile(buildFileNode(targetPath))
     const line = parsePositiveInt(location?.line)
     const anchor = parseAnchor(location?.anchor)
-    if (line && (viewerMode.value === 'text' || viewerMode.value === 'markdown')) {
-      if (viewerMode.value === 'markdown' && markdownViewMode.value === 'preview') {
+    if (line && (viewerMode.value === 'text' || viewerMode.value === 'markdown' || viewerMode.value === 'html')) {
+      if ((viewerMode.value === 'markdown' || viewerMode.value === 'html') && markdownViewMode.value === 'preview') {
         markdownViewMode.value = 'source'
       }
       queueFileReveal(line, parsePositiveInt(location?.column))
@@ -2875,7 +2876,7 @@ async function refreshCurrentFile(opts?: {
   if (!path) return false
   if (isSaving.value || isRefreshingFile.value || fileLoading.value || fileChunkLoadingMore.value) return false
 
-  const inEditableMode = ['text', 'markdown'].includes(viewerMode.value) && canEdit.value
+  const inEditableMode = ['text', 'markdown', 'html'].includes(viewerMode.value) && canEdit.value
   if (!inEditableMode) {
     if (source === 'auto') return false
     if (usesBlobPreview.value) {
@@ -3012,9 +3013,12 @@ async function openFile(node: FileNode) {
   }
 
   const shouldRestoreTimeline = timelineVisibilityPreference.value
-  viewerMode.value = previewMode === 'markdown' ? 'markdown' : 'text'
+  const isHtml = previewMode === 'html' || isHtmlPath(node.path)
+  viewerMode.value = previewMode === 'markdown' ? 'markdown' : isHtml ? 'html' : 'text'
   if (previewMode === 'markdown') {
     markdownViewMode.value = isMermaidPath(node.path) ? 'preview' : 'source'
+  } else if (isHtml) {
+    markdownViewMode.value = 'preview'
   }
   try {
     const meta = await readFileChunkCached({ directory: rootPath, path: node.path, offset: 0, limit: 0 })
@@ -3567,7 +3571,7 @@ async function uploadFilesToDirectory(files: readonly File[] | FileList, targetD
 
 function scheduleAutoSave() {
   clearAutoSaveTimer()
-  if (!autoSaveEnabled.value || !['text', 'markdown'].includes(viewerMode.value) || !canEdit.value) return
+  if (!autoSaveEnabled.value || !['text', 'markdown', 'html'].includes(viewerMode.value) || !canEdit.value) return
   if (!dirty.value || isSaving.value || fileRefreshConflict.value) return
   autoSaveTimer = window.setTimeout(() => {
     autoSaveTimer = null
@@ -4765,6 +4769,7 @@ onMounted(async () => {
                 :is-mobile-form-factor="isMobileFormFactor"
                 :selected-file="selectedFile"
                 :display-selected-path="displaySelectedPath"
+                :root-dir="root"
                 :viewer-mode="viewerMode"
                 :can-edit="canEdit"
                 :dirty="dirty"

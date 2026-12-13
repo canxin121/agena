@@ -1,11 +1,18 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  ISOLATED_ORIGIN_PREVIEW_IFRAME_SANDBOX,
+  PROXY_PATH_PREVIEW_IFRAME_SANDBOX,
   buildIsolatedPreviewFrameSrc,
   normalizePreviewAccess,
   previewAccessOrigins,
+  previewIframeSandboxForSrc,
   previewRunIdentity,
 } from '../src/features/workspacePreview/model/previewAccess'
-import { buildPreviewFrameSrc, normalizePreviewProxyBasePath } from '../src/features/workspacePreview/model/previewUrl'
+import {
+  buildPreviewFrameSrc,
+  normalizePreviewProxyBasePath,
+  normalizePreviewTargetInput,
+} from '../src/features/workspacePreview/model/previewUrl'
 
 const now = 1_700_000_000_000
 const origins = { backendOrigin: 'https://api.example.com', workbenchOrigin: 'https://agena.example.com' }
@@ -105,6 +112,33 @@ describe('preview access boundary', () => {
       '/api/v1/workbench/preview/s/../../sessions',
     ]) {
       expect(normalizePreviewProxyBasePath(path)).toBe('')
+    }
+  })
+
+  test('proxy-path iframe sandbox omits allow-same-origin while isolated-origin retains it', () => {
+    for (const proxySrc of ['', '/_preview/tok123/', '/_preview/tok123/dashboard?__oc_preview_refresh=1']) {
+      const sb = previewIframeSandboxForSrc(proxySrc)
+      expect(sb).toBe(PROXY_PATH_PREVIEW_IFRAME_SANDBOX)
+      expect(sb).not.toContain('allow-same-origin')
+      expect(sb).toContain('allow-popups')
+      expect(sb).toContain('allow-modals')
+    }
+    const iso = previewIframeSandboxForSrc('https://p-random.preview.example.com/?__oc_preview_refresh=0')
+    expect(iso).toBe(ISOLATED_ORIGIN_PREVIEW_IFRAME_SANDBOX)
+    expect(iso).toContain('allow-same-origin')
+  })
+
+  test('bare host:port target inputs normalize to http:// without rewriting dangerous schemes', () => {
+    expect(normalizePreviewTargetInput('127.0.0.1:5173')).toBe('http://127.0.0.1:5173')
+    expect(normalizePreviewTargetInput('  192.168.1.50:8080/dashboard?tab=1  ')).toBe(
+      'http://192.168.1.50:8080/dashboard?tab=1',
+    )
+    expect(normalizePreviewTargetInput('[::1]:3000/app')).toBe('http://[::1]:3000/app')
+    expect(normalizePreviewTargetInput('0.0.0.0:4173')).toBe('http://0.0.0.0:4173')
+    expect(normalizePreviewTargetInput('web-service:3000')).toBe('http://web-service:3000')
+    expect(normalizePreviewTargetInput('https://127.0.0.1:5173/')).toBe('https://127.0.0.1:5173/')
+    for (const unsafe of ['javascript:alert(1)', 'javascript:1234', 'data:text/html,hi', 'user:pass@127.0.0.1:8080']) {
+      expect(normalizePreviewTargetInput(unsafe)).toBe(unsafe)
     }
   })
 })

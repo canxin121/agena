@@ -31,7 +31,7 @@ export type FileNode = {
   relativePath?: string
 }
 
-export type ViewerMode = 'none' | 'text' | 'markdown' | 'image' | 'pdf' | 'audio' | 'video' | 'binary'
+export type ViewerMode = 'none' | 'text' | 'markdown' | 'html' | 'image' | 'pdf' | 'audio' | 'video' | 'binary'
 
 export type MarkdownViewMode = 'source' | 'preview' | 'split'
 

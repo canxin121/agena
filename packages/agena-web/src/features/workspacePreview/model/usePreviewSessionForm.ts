@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 
 import type { WorkspacePreviewSessionCreateInput } from '../api/workspacePreviewApi'
 import { parsePreviewArgs } from './previewArgs'
+import { normalizePreviewTargetInput } from './previewUrl'
 
 type Options = {
   directory: Readonly<Ref<string>>
@@ -78,7 +79,7 @@ export function usePreviewSessionForm(options: Options) {
         command: createCommand.value.trim(),
         args: parsedArgs.value.args,
         logsPath: createLogsPath.value.trim(),
-        targetUrl: createTargetUrl.value.trim(),
+        targetUrl: normalizePreviewTargetInput(createTargetUrl.value),
         ...(agenaSessionId ? { agenaSessionId } : {}),
         select: true,
       })

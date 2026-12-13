@@ -114,7 +114,11 @@ defineExpose({ open: openCreateDialog, busy: actionLoading })
           {{ t('workspaceDock.preview.emptyState.targetUrlLabel') }}
           <Input
             v-model="createTargetUrl"
-            type="url"
+            type="text"
+            inputmode="url"
+            autocapitalize="off"
+            autocomplete="off"
+            :spellcheck="false"
             :placeholder="t('workspaceDock.preview.emptyState.targetUrlPlaceholder')"
             class="font-mono text-xs"
           />

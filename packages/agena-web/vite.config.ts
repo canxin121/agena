@@ -37,6 +37,7 @@ export default defineConfig(({ mode }) => {
         '/plugin-assets': 'http://127.0.0.1:3210',
         '/auth': 'http://127.0.0.1:3210',
         '/health': 'http://127.0.0.1:3210',
+        '/_preview': { target: 'http://127.0.0.1:3210', ws: true },
       },
     },
   }

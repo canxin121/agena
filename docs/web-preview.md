@@ -95,10 +95,53 @@ cookie behavior. The preview ingress must permit the gateway's own grant-based
 access flow; an extra control-token challenge at that ingress cannot be
 satisfied by a plain iframe navigation.
 
-A non-local backend without `AGENA_PREVIEW_ORIGIN` returns a configuration
-error. It does not fall back to serving executable app documents on the
-workbench origin. This setting does not provision DNS, certificates, or reverse
-proxy routes; those remain deployment work.
+A non-local backend without `AGENA_PREVIEW_ORIGIN` automatically falls back to
+single-port **L2 `proxy-path`** mode (`/_preview/{token}/`). The access response
+returns `mode: "proxy-path"` with a `/_preview/{token}/` URL that proxies HTTP
+and WebSocket traffic to the local loopback upstream over Agena's single gateway
+port. Executable HTML/SVG documents served on this path carry a strict
+`Content-Security-Policy` `sandbox` directive without `allow-same-origin`
+(forcing an opaque `null` origin), `X-Content-Type-Options: nosniff`, and
+`Referrer-Policy: no-referrer`, while non-HTML subresources include
+`Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
+Configure `AGENA_PREVIEW_ORIGIN` (plus DNS, certificates, and reverse-proxy
+routes) when an application requires full isolated-origin cookies, `localStorage`,
+or hardcoded root-relative asset paths.
+
+## Static HTML preview (single-port L1)
+
+For static HTML files in a workspace (used by the Files workbench preview and
+Chat inline HTML previews), Agena provides short-lived, single-port static
+directory leases under `/_preview/{token}/{*path}` without requiring a running
+dev server or wildcard DNS. See [`docs/html-preview-design.md`](html-preview-design.md)
+for the complete architecture.
+
+### Static lease API
+
+- `POST /api/v1/workbench/preview/static/access`
+  - Request body: `{ "rootDir": string, "entryPath": string, "workbenchOrigin": string }`
+  - Response: `{ "url": "/_preview/{token}/{encodedEntryPath}", "baseUrl": "/_preview/{token}/{encodedEntryDir}/", "token": string, "expiresAt": number, "mode": "static-path" }`
+- `POST /api/v1/workbench/preview/static/{token}/renew` -> `{ "expiresAt": number }`
+- `DELETE /api/v1/workbench/preview/static/{token}` -> `{ "ok": true }`
+
+### Serving and security guarantees
+
+- **Assets and ranges**: `/_preview/{token}/{*path}` serves the entry HTML file
+  along with relative CSS, JS, images, SVG, and HTTP `Range` (`206 Partial Content`)
+  requests without requiring the control API bearer token.
+- **Filesystem containment**: Path traversal (`..` and percent-encoded `%2e%2e`),
+  symlinks escaping `rootDir`, and sensitive paths such as `.git` and `.env` are
+  rejected.
+- **Opaque-origin sandboxing**: HTML and SVG responses include a
+  `Content-Security-Policy` header with `sandbox` (and never `allow-same-origin`),
+  `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. Non-HTML
+  subresources include `Access-Control-Allow-Origin: *` and
+  `Cross-Origin-Resource-Policy: cross-origin` so opaque-origin documents can load
+  sibling assets.
+- **No fallthrough and control protection**: Invalid, expired, or revoked tokens
+  under `/_preview/{token}/...` always return `403 Forbidden` and never fall
+  through to the control API or workbench SPA. Requests to the control API with
+  `Origin: null` return `403 Forbidden`.
 
 ## Grant lifetime and run identity
 
@@ -462,6 +505,7 @@ From the repository root, run the targeted Rust regressions:
 
 ```bash
 cargo test -p agena --offline server::preview::
+cargo test -p agena --offline --test system scenarios::html_preview
 cargo test -p agena-web --offline managed_preview
 cargo test -p agena-bundled-plugins --offline managed_preview
 cargo test -p agena-runtime-session --lib --offline operator_

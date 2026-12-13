@@ -17,3 +17,10 @@ Choose formats that help the recipient understand and use the result. Match pres
 ## Diagrams
 
 Use `mermaid` for processes, structure, and relationships, keeping diagrams compact and labels short.
+
+## Inline web previews
+
+Use web previews for custom HTML/CSS/JS pages, workspace HTML files, or running web services (prefer `Inline Generative UI` when available for structured metric, chart, or comparison panels and live task progress so Web and TUI render natively):
+- Small self-contained HTML page or custom canvas/SVG view: emit a standard `html` fenced code block.
+- Workspace HTML file (especially multi-file reports or demos with CSS/JS/images): emit an `agena-preview` fenced block with `path: <relative-or-workspace-path>` (and optional `title:` / `height:`) instead of pasting large HTML inline.
+- Running web service (`http://<ip>:<port>[/path]` on localhost or remote network): emit an `agena-preview` fenced block with `url: http://<ip>:<port>[/path]` (and optional `title:` / `height:`) so Agena proxies it over its single port instead of giving bare `127.0.0.1:<port>` links that fail on remote clients.

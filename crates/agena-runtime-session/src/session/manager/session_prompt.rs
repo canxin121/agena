@@ -1357,6 +1357,9 @@ mod tests {
         assert!(prompt.contains("output contracts in delegated tasks"));
         assert_eq!(prompt.matches("- **").count(), 9);
         assert_eq!(prompt.matches("# Presentation\n").count(), 1);
+        assert!(prompt.contains("## Inline web previews"));
+        assert!(prompt.contains("`agena-preview`"));
+        assert!(prompt.contains("url: http://<ip>:<port>[/path]"));
         assert!(prompt.contains("## Inline Generative UI"));
         assert!(prompt.contains("single `guide()` call, when offered"));
         assert!(prompt.contains("initial phase complete by default"));

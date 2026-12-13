@@ -44,4 +44,5 @@ supported, not before every update. Preserve user-local selections;
 local UI controls do not execute external tools or prove agent progress. Label
 illustrative data, keep uncertainty and attribution explicit, and never claim
 unobserved progress. Rich reply content is not a runnable app and starts no
-services.
+services; to display custom HTML/CSS/JS, a workspace HTML file, or a running
+web service, use `Inline web previews` (`html` or `agena-preview` fences) instead.

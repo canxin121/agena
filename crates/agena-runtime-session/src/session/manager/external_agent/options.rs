@@ -32,6 +32,9 @@ impl SessionManager {
             .external_agent
             .clone()
             .ok_or_else(|| AppError::Config("This session has no external agent.".into()))?;
+        if let Some(read_only) = mirrored_subagent_options_guard(&configuration, change.as_ref())? {
+            return Ok(read_only);
+        }
         let spec = self.resolve_external_agent(&agent)?;
         let expected = &configuration.external_agent_selection;
         let link = configuration.native_session_link();
@@ -484,6 +487,23 @@ impl SessionManager {
             preview_commands,
         })
     }
+}
+
+fn mirrored_subagent_options_guard(
+    configuration: &agena_storage::kernel::SessionConfiguration,
+    change: Option<&ExternalAgentOptionChange>,
+) -> Result<Option<ExternalAgentOptions>, AppError> {
+    if !is_mirrored_acp_subagent(configuration) {
+        return Ok(None);
+    }
+    if change.is_some() {
+        return Err(mirrored_subagent_read_only_error());
+    }
+    Ok(Some(ExternalAgentOptions {
+        selection: configuration.external_agent_selection.clone(),
+        options: configuration.external_agent_state.options.clone(),
+        preview_commands: Vec::new(),
+    }))
 }
 
 pub(super) fn option_offers(options: &[ExternalAgentOption], kind: &Kind, value: &str) -> bool {
@@ -1019,5 +1039,83 @@ mod tests {
             &json!({"sessionUpdate": "config_option_update", "configOptions": []})
         ));
         assert_eq!(state.options, full);
+    }
+
+    #[test]
+    fn mirrored_subagent_options_guard_rejects_changes_and_returns_cached_snapshot_for_reads() {
+        let cached_options = config_options(&json!({
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}]
+            }]
+        }));
+        let mut selection = std::collections::BTreeMap::new();
+        selection.insert(Kind::Model, "gemini-4-neon".to_owned());
+
+        let mirrored = agena_storage::kernel::SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: agena_domain::SessionRelationKind::Subagent,
+            external_agent: Some(ExternalAgent::Antigravity),
+            external_agent_selection: selection.clone(),
+            external_agent_state: ExternalAgentState {
+                options: cached_options.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Read-only inspection (including when opening a mirrored subagent) returns
+        // the cached snapshot without launching an external agent control plane.
+        let read_only = mirrored_subagent_options_guard(&mirrored, None)
+            .unwrap()
+            .expect("mirrored subagent should short-circuit read-only options");
+        assert_eq!(read_only.selection, selection);
+        assert_eq!(read_only.options, cached_options);
+        assert!(read_only.preview_commands.is_empty());
+
+        // Empty cached state still returns an empty read-only snapshot cleanly.
+        let mirrored_empty = agena_storage::kernel::SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: agena_domain::SessionRelationKind::Subagent,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        let empty_read_only = mirrored_subagent_options_guard(&mirrored_empty, None)
+            .unwrap()
+            .expect("empty mirrored subagent should return empty read-only options");
+        assert!(empty_read_only.selection.is_empty());
+        assert!(empty_read_only.options.is_empty());
+        assert!(empty_read_only.preview_commands.is_empty());
+
+        // Mutating an option on a mirrored subagent is rejected with read-only error.
+        let change = ExternalAgentOptionChange {
+            kind: Kind::Model,
+            value: Some("gemini-4-argon".to_owned()),
+        };
+        let err = mirrored_subagent_options_guard(&mirrored, Some(&change)).unwrap_err();
+        assert!(matches!(err, AppError::Config(_)));
+        assert!(err.to_string().contains("read-only"));
+        assert!(err.to_string().contains("parent session"));
+
+        // Root ACP sessions bypass the guard and continue to live option handling.
+        let root_acp = agena_storage::kernel::SessionConfiguration {
+            relation_kind: agena_domain::SessionRelationKind::Root,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        assert!(
+            mirrored_subagent_options_guard(&root_acp, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            mirrored_subagent_options_guard(&root_acp, Some(&change))
+                .unwrap()
+                .is_none()
+        );
     }
 }

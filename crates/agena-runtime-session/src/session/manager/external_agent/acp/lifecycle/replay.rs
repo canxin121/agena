@@ -209,6 +209,14 @@ fn message_kind(role: &Role) -> &'static str {
     }
 }
 
+fn is_non_terminal_subagent_state(state: &Value) -> bool {
+    let raw = state
+        .as_str()
+        .or_else(|| state.get("state").and_then(Value::as_str))
+        .map(str::trim);
+    matches!(raw, Some("running" | "requires_action"))
+}
+
 impl Replay {
     pub(super) fn preview(before_turn: Option<u64>) -> Self {
         Self {
@@ -258,9 +266,15 @@ impl Replay {
                 } else {
                     !self.complete_children.contains(source)
                 };
-            if historical && kind == "subagent_update" && update.get("state").is_some() {
+            if historical
+                && kind == "subagent_update"
+                && update
+                    .get("state")
+                    .is_some_and(is_non_terminal_subagent_state)
+            {
                 // The replay establishes the parent/child relationship. Historical
-                // subagents must not retain stale running states after import.
+                // subagents must not retain stale running states after import,
+                // while genuine terminal states (completed/failed/cancelled) are preserved.
                 let mut association = update.clone();
                 association
                     .as_object_mut()
@@ -1824,5 +1838,67 @@ mod tests {
         assert_eq!(content[1]["session_id"], "child-wire");
         assert_eq!(content[1]["agena_session_id"], 7777);
         assert_eq!(content[1]["title"], "Wire Worker");
+    }
+
+    #[test]
+    fn historical_subagent_replay_strips_non_terminal_states_and_preserves_terminal_states() {
+        let mut replay = Replay::default();
+        for (child_id, state) in [
+            ("child-running", json!({ "state": "running" })),
+            ("child-action", json!({ "state": "requires_action" })),
+            (
+                "child-completed",
+                json!({ "state": "completed", "stopReason": "end_turn" }),
+            ),
+            (
+                "child-failed",
+                json!({ "state": "failed", "stopReason": "error", "error": { "message": "boom" } }),
+            ),
+            (
+                "child-cancelled",
+                json!({ "state": "cancelled", "stopReason": "cancelled" }),
+            ),
+        ] {
+            replay
+                .update(
+                    "root-1",
+                    "root-1",
+                    &json!({
+                        "sessionUpdate": "subagent_update",
+                        "sessionId": child_id,
+                        "title": child_id,
+                        "state": state,
+                    }),
+                    true,
+                )
+                .unwrap();
+        }
+
+        assert_eq!(replay.state.details.subagents["child-running"].state, None);
+        assert_eq!(replay.state.details.subagents["child-action"].state, None);
+        assert_eq!(
+            replay.state.details.subagents["child-completed"]
+                .state
+                .as_deref(),
+            Some("completed")
+        );
+        assert_eq!(
+            replay.state.details.subagents["child-failed"]
+                .state
+                .as_deref(),
+            Some("failed")
+        );
+        assert_eq!(
+            replay.state.details.subagents["child-failed"]
+                .error
+                .as_deref(),
+            Some("boom")
+        );
+        assert_eq!(
+            replay.state.details.subagents["child-cancelled"]
+                .state
+                .as_deref(),
+            Some("cancelled")
+        );
     }
 }

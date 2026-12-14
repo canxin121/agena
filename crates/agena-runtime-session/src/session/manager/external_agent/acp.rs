@@ -61,19 +61,46 @@ use protocol::{ActivitySnapshot, PromptLifecycle};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const CANCELLATION_GRACE: Duration = Duration::from_millis(500);
+const ANTIGRAVITY_CANCELLATION_GRACE: Duration = Duration::from_secs(5);
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_OPENING_SESSIONS: usize = 8;
 const MAX_OPENING_MESSAGE_UPDATES: usize = 256;
 const MAX_REPLAYED_USERS: usize = 6_000;
 const MAX_PEER_REQUESTS: usize = 128;
 const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
+const MAX_STDERR_LINE_BUFFER_BYTES: usize = 16 * 1024;
 const MAX_STDERR_DIAGNOSTIC_BYTES: usize = 512;
 pub(super) const MAX_CURSOR_BYTES: usize = 4096;
 
 struct StderrCapture {
     tail: Arc<Mutex<VecDeque<u8>>>,
     auth_url: Arc<Mutex<Option<String>>>,
+    line_buf: Arc<Mutex<String>>,
     reader: AbortHandle,
+}
+
+fn scan_stderr_chunk(line_buf: &mut String, chunk: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(chunk);
+    line_buf.push_str(&raw);
+    if line_buf.len() > MAX_STDERR_LINE_BUFFER_BYTES {
+        let keep_from = line_buf.len() - MAX_STDERR_LINE_BUFFER_BYTES;
+        let boundary = line_buf
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .find(|&idx| idx >= keep_from)
+            .unwrap_or(line_buf.len());
+        line_buf.drain(..boundary);
+    }
+    let mut found = None;
+    while let Some(pos) = line_buf.find(['\n', '\r']) {
+        let line = &line_buf[..pos];
+        if let Some(url) = extract_oauth_login_url(line) {
+            found = Some(url);
+        }
+        let next = pos + 1;
+        line_buf.drain(..next);
+    }
+    found
 }
 
 fn extract_oauth_login_url(raw: &str) -> Option<String> {
@@ -103,13 +130,26 @@ impl StderrCapture {
     fn spawn(agent: ExternalAgent, mut stderr: ChildStderr) -> Self {
         let tail = Arc::new(Mutex::new(VecDeque::with_capacity(1024)));
         let auth_url = Arc::new(Mutex::new(None));
+        let line_buf = Arc::new(Mutex::new(String::new()));
         let captured = Arc::clone(&tail);
         let captured_auth_url = Arc::clone(&auth_url);
+        let captured_line_buf = Arc::clone(&line_buf);
         let reader = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
                 match stderr.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        let remaining = captured_line_buf
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        if let Some(url) = extract_oauth_login_url(&remaining) {
+                            *captured_auth_url
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = Some(url);
+                        }
+                        break;
+                    }
                     Ok(n) => {
                         let chunk = &buf[..n];
                         {
@@ -124,12 +164,18 @@ impl StderrCapture {
                                 guard.extend(chunk);
                             }
                         }
-                        let raw = String::from_utf8_lossy(chunk);
-                        if let Some(url) = extract_oauth_login_url(&raw) {
+                        let completed_url = {
+                            let mut pending = captured_line_buf
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            scan_stderr_chunk(&mut pending, chunk)
+                        };
+                        if let Some(url) = completed_url {
                             *captured_auth_url
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner()) = Some(url);
                         }
+                        let raw = String::from_utf8_lossy(chunk);
                         let cleaned = sanitize_diagnostic(&raw);
                         let text = truncate_utf8_prefix(&cleaned, MAX_STDERR_DIAGNOSTIC_BYTES).text;
                         if !text.is_empty() {
@@ -143,15 +189,22 @@ impl StderrCapture {
         Self {
             tail,
             auth_url,
+            line_buf,
             reader,
         }
     }
 
     fn latest_auth_url(&self) -> Option<String> {
-        self.auth_url
+        if let Some(url) = self
+            .auth_url
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+        {
+            return Some(url);
+        }
+        let pending = self.line_buf.lock().unwrap_or_else(|e| e.into_inner());
+        extract_oauth_login_url(&pending)
     }
 
     fn summary(&self) -> String {
@@ -250,6 +303,7 @@ pub(super) struct AcpClient {
     antigravity_update_steps: protocol::AntigravityUpdateStepsTracker,
     antigravity_read_repair: protocol::AntigravityReadRepair,
     antigravity_authenticated: bool,
+    stdout_auth_url: Option<String>,
 }
 
 struct ActiveRequest {
@@ -280,10 +334,14 @@ impl InteractionKind {
         turn: &ExternalTurn,
         params: &Value,
         withdrawal: &CancellationToken,
+        is_antigravity: bool,
+        ask_question_form: Option<protocol::AntigravityAskQuestionForm>,
     ) -> Result<Reply, AppError> {
         match self {
             Self::Permission => {
-                if let Some(elicit_params) = protocol::antigravity_user_input_to_elicitation(params)
+                if is_antigravity
+                    && let Some(elicit_params) =
+                        protocol::antigravity_user_input_to_elicitation(params)
                 {
                     let reply = turn
                         .request_elicitation(&elicit_params, withdrawal)
@@ -300,7 +358,12 @@ impl InteractionKind {
             }
             Self::Form => Ok(turn.request_elicitation(params, withdrawal).await?.map_or(
                 Reply::Error(-32602, "Invalid or unsupported ACP elicitation request"),
-                Reply::Result,
+                |mut reply| {
+                    if let Some(form) = ask_question_form {
+                        form.encode_reply(&mut reply);
+                    }
+                    Reply::Result(reply)
+                },
             )),
             Self::Mcp => unreachable!("MCP requests use the registered endpoint"),
             Self::ClientTool(operation) => {
@@ -853,6 +916,7 @@ impl AcpClient {
             antigravity_update_steps: protocol::AntigravityUpdateStepsTracker::default(),
             antigravity_read_repair: protocol::AntigravityReadRepair::default(),
             antigravity_authenticated: false,
+            stdout_auth_url: None,
         })
     }
 
@@ -881,8 +945,11 @@ impl AcpClient {
             Version::V2
         };
         let (initialized, version) = loop {
-            let mut params =
-                requested.initialize_params(self.spec.client_tools, self.terminal_auth);
+            let mut params = requested.initialize_params(
+                &self.agent,
+                self.spec.client_tools,
+                self.terminal_auth,
+            );
             if requested == Version::V1
                 && self.agent == ExternalAgent::ClaudeCode
                 && !self.air_index
@@ -1108,14 +1175,44 @@ impl AcpClient {
                     },
                 )) => return Err(error),
                 Ok(Err(error)) => {
+                    if let Some(url) = self.latest_auth_url() {
+                        return Err(AppError::ProviderClassified {
+                            provider: self.agent_label().into(),
+                            message: format!(
+                                "{} requires authentication. Sign in at: {url}",
+                                self.agent_label()
+                            ),
+                            kind: ProviderErrorKind::Authentication,
+                            retryable: false,
+                        });
+                    }
                     tracing::debug!(%error, "ignoring non-fatal Antigravity proactive authenticate response");
                 }
                 Err(_) => {
+                    if let Some(url) = self.latest_auth_url() {
+                        return Err(AppError::ProviderClassified {
+                            provider: self.agent_label().into(),
+                            message: format!(
+                                "{} authentication timed out. Sign in at: {url}",
+                                self.agent_label()
+                            ),
+                            kind: ProviderErrorKind::Authentication,
+                            retryable: false,
+                        });
+                    }
                     tracing::debug!("Antigravity proactive authenticate timed out");
                 }
             }
         }
         Ok(capabilities)
+    }
+
+    fn latest_auth_url(&self) -> Option<String> {
+        self.stdout_auth_url.clone().or_else(|| {
+            self.stderr
+                .as_ref()
+                .and_then(StderrCapture::latest_auth_url)
+        })
     }
 
     fn antigravity_version(&self) -> Option<&str> {
@@ -1602,14 +1699,12 @@ impl AcpClient {
                     kind.label(),
                 ))
             })?;
-        if option.current_value == effective_value
-            || legacy_family_match
-                .as_deref()
-                .is_some_and(|family| option.current_value == family)
-        {
+        if option.current_value == effective_value {
             return Ok(());
         }
-        let target_value = legacy_family_match.as_deref().unwrap_or(&effective_value);
+        // Preserve the full 1.3 model ID (including its thinking-level suffix)
+        // when forwarding to `session/set_config_option` / `session/set_model`.
+        let target_value = effective_value.as_str();
         let legacy_mode = option.legacy_mode && !self.uses_v2();
         let legacy_model = option.legacy_model && !self.uses_v2();
         let legacy = legacy_mode || legacy_model;
@@ -1682,7 +1777,11 @@ impl AcpClient {
         session.options.clone_from(&session.state.options);
         if !session.options.iter().any(|option| {
             &option.kind == kind
-                && (option.current_value == target_value || option.current_value == effective_value)
+                && (option.current_value == target_value
+                    || option.current_value == effective_value
+                    || legacy_family_match
+                        .as_deref()
+                        .is_some_and(|family| option.current_value == family))
         }) {
             return Err(AppError::Config(format!(
                 "{} did not confirm the selected {}.",
@@ -1778,15 +1877,17 @@ impl AcpClient {
         } else {
             None
         };
+        if self.agent == ExternalAgent::Antigravity {
+            self.antigravity_read_repair.reset();
+        }
         let v2 = self.uses_v2();
         let previous_tail = turn.transcript.lock().await.cursor_tail();
-        let mut replayed_users = replayed_users;
         let mut lifecycle = PromptLifecycle::new(
             activity,
             previous_tail.clone(),
             self.capabilities.is_some_and(|caps| caps.air_rewind),
         );
-        lifecycle.replayed_users = replayed_users.take();
+        lifecycle.replayed_users = replayed_users;
         const MAX_TRANSIENT_PROMPT_ATTEMPTS: usize = 2;
         let mut attempt = 0usize;
         let result = loop {
@@ -1811,18 +1912,19 @@ impl AcpClient {
                 )
                 .await;
             drop(lease);
-            let retryable_transient = matches!(
+            let mcp_used = self.mcp_activity.as_ref().is_some_and(|progress| {
+                let state = *progress.activity.borrow();
+                state.active > 0 || state.finished_at.is_some()
+            });
+            let has_side_effects = lifecycle.has_side_effects() || mcp_used;
+            if should_retry_prompt(
+                v2,
+                has_side_effects,
                 &attempt_result,
-                Err(AppError::ProviderClassified {
-                    kind: ProviderErrorKind::RateLimited | ProviderErrorKind::Unavailable,
-                    retryable: true,
-                    ..
-                })
-            );
-            if retryable_transient
-                && attempt < MAX_TRANSIENT_PROMPT_ATTEMPTS
-                && !turn.control.cancel.is_cancelled()
-            {
+                attempt,
+                MAX_TRANSIENT_PROMPT_ATTEMPTS,
+                turn.control.cancel.is_cancelled(),
+            ) {
                 tracing::warn!(
                     agent = self.agent.id(),
                     attempt,
@@ -1833,15 +1935,23 @@ impl AcpClient {
                     _ = turn.control.cancel.cancelled() => break Err(AppError::Cancelled),
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
+                let preserved_replayed = lifecycle.replayed_users.take();
                 lifecycle = PromptLifecycle::new(
                     activity,
                     previous_tail.clone(),
                     self.capabilities.is_some_and(|caps| caps.air_rewind),
                 );
+                lifecycle.replayed_users = preserved_replayed;
+                if self.agent == ExternalAgent::Antigravity {
+                    self.antigravity_read_repair.reset();
+                }
                 continue;
             }
             break attempt_result;
         };
+        if self.agent == ExternalAgent::Antigravity {
+            self.antigravity_read_repair.reset();
+        }
         if !turn.control.cancel.is_cancelled() {
             let succeeded = result.as_ref().is_ok_and(|value| {
                 !matches!(value["stopReason"].as_str(), Some("cancelled" | "error"))
@@ -2081,6 +2191,8 @@ impl AcpClient {
         let mut antigravity_last_real_progress = Instant::now();
         let prompt_started_at = std::time::SystemTime::now();
         let mut steer_boundary = protocol::AntigravitySteerBoundary::default();
+        let mut deferred_steers: VecDeque<(super::RequestId, String)> = VecDeque::new();
+        let mut recorded_steers: HashSet<super::RequestId> = HashSet::new();
         const MAX_ALIVE_SUBAGENT_SILENCE: Duration = Duration::from_secs(1800);
         // Requests and updates share the transcript mutex. Let request tasks
         // make progress while the stream loop records updates.
@@ -2098,6 +2210,12 @@ impl AcpClient {
                 && !steering_pending
                 && let Some((turn, root)) = turn
             {
+                while let Some((steer_id, steer_text)) = deferred_steers.pop_front() {
+                    if recorded_steers.insert(steer_id) {
+                        finalize_steer_segment(turn).await?;
+                        record_steer_notice(turn, steer_id, steer_text).await?;
+                    }
+                }
                 if let Some(mut bridge) = antigravity_bridge.take() {
                     let final_poll = bridge.poll();
                     turn.update_antigravity_children(final_poll.active_children);
@@ -2130,12 +2248,26 @@ impl AcpClient {
                 biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 id = abandoned_steering(steering_requests), if !steering_requests.is_empty() => {
-                    steering_requests.remove(&id);
+                    if let Some(removed) = steering_requests.remove(&id) {
+                        deferred_steers.retain(|(sid, _)| *sid != removed.id);
+                    }
                     self.abandon_rpc(id).await;
                     continue;
                 }
                 Some(reply) = replies.join_next(), if !replies.is_empty() => {
-                    self.reply_to_interaction(reply, cancel).await?;
+                    if let Some((read_session, tool_call_id)) = self.reply_to_interaction(reply, cancel).await?
+                        && let Some((turn, root)) = turn
+                    {
+                        let synthetic = json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": tool_call_id,
+                            "status": "completed",
+                        });
+                        if let Some(inactivity) = &mut inactivity {
+                            inactivity.observe_update(read_session == root, &synthetic);
+                        }
+                        turn.update_native(root, &read_session, &synthetic).await?;
+                    }
                     if let Some(inactivity) = &mut inactivity {
                         inactivity.record();
                     }
@@ -2155,7 +2287,7 @@ impl AcpClient {
                     if request.answer.is_closed() {
                         continue;
                     }
-                    let Some((_, root)) = turn else { unreachable!("steering is scoped to a prompt") };
+                    let Some((turn, root)) = turn else { unreachable!("steering is scoped to a prompt") };
                     let steer_method = steering.as_ref().expect("steering receiver").0;
                     self.next_id += 1;
                     let request_id = self.next_id;
@@ -2179,7 +2311,17 @@ impl AcpClient {
                         if self.agent == ExternalAgent::Antigravity
                             && steer_method == "session/prompt"
                         {
-                            steer_boundary.note_steer_sent();
+                            match steer_boundary.on_steer_queued() {
+                                protocol::SteerQueueAction::ReleaseNow => {
+                                    if recorded_steers.insert(request.id) {
+                                        record_steer_notice(turn, request.id, request.text.clone())
+                                            .await?;
+                                    }
+                                }
+                                protocol::SteerQueueAction::DeferUntilBoundary => {
+                                    deferred_steers.push_back((request.id, request.text.clone()));
+                                }
+                            }
                         }
                         steering_requests.insert(request_id, request);
                     }
@@ -2193,8 +2335,7 @@ impl AcpClient {
                     inactivity.as_mut().expect("enabled for a session operation").expired(authorizing_until).await;
                 }, if inactivity.is_some()
                     && !background_only
-                    && self.pending.is_empty()
-                    && !inactivity.as_ref().is_some_and(PromptIdle::has_active_foreground_tools) =>
+                    && self.pending.is_empty() =>
                 {
                     if startup {
                         return Err(AppError::Config(format!(
@@ -2241,6 +2382,18 @@ impl AcpClient {
                                 session = root,
                                 "Antigravity native session already settled on disk; suppressing prompt_inactive"
                             );
+                            if let Some(mut bridge) = antigravity_bridge.take() {
+                                let final_poll = bridge.poll();
+                                turn.update_antigravity_children(final_poll.active_children);
+                                for (source, update) in final_poll.updates {
+                                    turn.update_native(root, &source, &update).await?;
+                                }
+                                for (source, update) in bridge.settle_alive_as_idle() {
+                                    turn.update_native(root, &source, &update).await?;
+                                }
+                                turn.update_antigravity_children(Vec::new());
+                                self.antigravity_bridges.insert(root.to_owned(), bridge);
+                            }
                             self.finish_interactions(replies, cancel).await?;
                             return Ok(json!({"stopReason": "end_turn"}));
                         }
@@ -2314,9 +2467,26 @@ impl AcpClient {
             if line.trim().is_empty() {
                 continue;
             }
-            let message: Value = serde_json::from_str(&line).map_err(|error| {
-                AppError::Internal(format!("external agent sent invalid ACP JSON: {error}"))
-            })?;
+            let message: Value = match serde_json::from_str(&line) {
+                Ok(message) => message,
+                Err(error) => {
+                    if self.agent == ExternalAgent::Antigravity {
+                        if let Some(url) = extract_oauth_login_url(&line) {
+                            self.stdout_auth_url = Some(url);
+                        }
+                        let cleaned = sanitize_diagnostic(&line);
+                        tracing::debug!(
+                            agent = self.agent.id(),
+                            detail = %truncate_utf8_prefix(&cleaned, MAX_STDERR_DIAGNOSTIC_BYTES).text,
+                            "ignoring non-JSON Antigravity stdout line"
+                        );
+                        continue;
+                    }
+                    return Err(AppError::Internal(format!(
+                        "external agent sent invalid ACP JSON: {error}"
+                    )));
+                }
+            };
             if let Some(peer_method) = message.get("method").and_then(Value::as_str) {
                 let params = &message["params"];
                 if peer_method == index::CHANGES_METHOD
@@ -2340,6 +2510,9 @@ impl AcpClient {
                         continue;
                     }
                     if peer_method == "mcp/message" {
+                        if let Some(lifecycle) = &mut prompt {
+                            lifecycle.note_side_effect();
+                        }
                         self.receive_mcp(
                             peer_id,
                             params,
@@ -2416,6 +2589,19 @@ impl AcpClient {
                             .await?;
                         continue;
                     };
+                    if let Some(lifecycle) = &mut prompt {
+                        lifecycle.note_side_effect();
+                    }
+                    if self.agent == ExternalAgent::Antigravity
+                        && matches!(kind, InteractionKind::Permission | InteractionKind::Form)
+                        && steer_boundary.on_interaction_boundary()
+                            == protocol::SteerBoundaryAction::FinalizePriorAndReleaseSteer
+                        && let Some((steer_id, steer_text)) = deferred_steers.pop_front()
+                        && recorded_steers.insert(steer_id)
+                    {
+                        finalize_steer_segment(turn).await?;
+                        record_steer_notice(turn, steer_id, steer_text).await?;
+                    }
                     if v2
                         && kind == InteractionKind::Permission
                         && let Some(source) = params["sessionId"].as_str()
@@ -2463,14 +2649,28 @@ impl AcpClient {
                     } else {
                         params.clone()
                     };
-                    if kind == InteractionKind::Permission {
+                    let is_antigravity = self.agent == ExternalAgent::Antigravity;
+                    let ask_question_form = if is_antigravity && kind == InteractionKind::Permission
+                    {
                         protocol::enrich_antigravity_security_warnings(&mut params);
-                    } else if kind == InteractionKind::Form {
-                        protocol::sort_antigravity_ask_question_schema(&mut params);
-                    }
+                        None
+                    } else if is_antigravity && kind == InteractionKind::Form {
+                        let form = protocol::AntigravityAskQuestionForm::prepare(&mut params);
+                        (!form.is_empty()).then_some(form)
+                    } else {
+                        None
+                    };
                     let turn = Arc::clone(turn);
                     replies.spawn(async move {
-                        let reply = kind.request(&turn, &params, &withdrawal).await?;
+                        let reply = kind
+                            .request(
+                                &turn,
+                                &params,
+                                &withdrawal,
+                                is_antigravity,
+                                ask_question_form,
+                            )
+                            .await?;
                         Ok((peer_id, reply))
                     });
                 } else if peer_method == "$/cancel_request" {
@@ -2505,7 +2705,8 @@ impl AcpClient {
                         {
                             continue;
                         }
-                        self.antigravity_read_repair.repair_update(&mut update);
+                        self.antigravity_read_repair
+                            .repair_update(session, &mut update);
                     }
                     self.observe_native_work(session, &update);
                     match &mut updates {
@@ -2539,13 +2740,29 @@ impl AcpClient {
                             let accepted_session = session == *root
                                 || turn.accepts_native_session(root, session).await;
                             if accepted_session {
-                                antigravity_last_real_progress = Instant::now();
-                                if let Some(inactivity) = &mut inactivity {
-                                    inactivity.observe_update(session == *root, &update);
+                                let substantive = inactivity.as_mut().is_some_and(|idle| {
+                                    idle.observe_update(session == *root, &update)
+                                });
+                                if substantive {
+                                    antigravity_last_real_progress = Instant::now();
                                 }
                             }
-                            if session == *root {
-                                steer_boundary.observe_update(&update);
+                            if session == *root && self.agent == ExternalAgent::Antigravity {
+                                match steer_boundary.on_session_update(&update) {
+                                    protocol::SteerBoundaryAction::None => {}
+                                    protocol::SteerBoundaryAction::FinalizePriorAndReleaseSteer => {
+                                        finalize_steer_segment(turn).await?;
+                                        if let Some((steer_id, steer_text)) =
+                                            deferred_steers.pop_front()
+                                            && recorded_steers.insert(steer_id)
+                                        {
+                                            record_steer_notice(turn, steer_id, steer_text).await?;
+                                        }
+                                    }
+                                    protocol::SteerBoundaryAction::FinalizeReplySegment => {
+                                        finalize_steer_segment(turn).await?;
+                                    }
+                                }
                             }
                             if session == *root
                                 && let Some(lifecycle) = &mut prompt
@@ -2623,7 +2840,13 @@ impl AcpClient {
             }
             let response_id = message.get("id").and_then(Value::as_u64);
             if let Some(request) = response_id.and_then(|id| steering_requests.remove(&id)) {
-                steer_boundary.note_steer_settled();
+                let antigravity_prompt_steer = self.agent == ExternalAgent::Antigravity
+                    && steering
+                        .as_ref()
+                        .is_some_and(|(steer_method, _)| *steer_method == "session/prompt");
+                if antigravity_prompt_steer {
+                    steer_boundary.on_steer_settled();
+                }
                 if let Some(inactivity) = &mut inactivity {
                     inactivity.record();
                 }
@@ -2633,15 +2856,29 @@ impl AcpClient {
                 let steer_message_id =
                     bounded_string(&message["result"]["messageId"], MAX_CURSOR_BYTES);
                 let result = if let Some(error) = message.get("error") {
+                    deferred_steers.retain(|(sid, _)| *sid != request.id);
                     Err(self.peer_error("steering", error))
                 } else if message["result"]["outcome"] == "promptRequired" {
+                    deferred_steers.retain(|(sid, _)| *sid != request.id);
                     Err(AppError::Config("The external turn ended before it could accept the additional instruction.".into()))
                 } else if message.get("result").is_some() && (!v2 || steer_message_id.is_some()) {
                     if v2 && let Some(lifecycle) = &mut prompt {
                         lifecycle.note_steering_accepted(steer_message_id);
                     }
-                    turn.record_steer(&request).await
+                    if antigravity_prompt_steer {
+                        v1_result = Some(message["result"].clone());
+                        deferred_steers.retain(|(sid, _)| *sid != request.id);
+                        if recorded_steers.insert(request.id) {
+                            finalize_steer_segment(turn).await?;
+                            turn.record_steer(&request).await
+                        } else {
+                            Ok(())
+                        }
+                    } else {
+                        turn.record_steer(&request).await
+                    }
                 } else {
+                    deferred_steers.retain(|(sid, _)| *sid != request.id);
                     Err(AppError::Internal(
                         "The external agent did not acknowledge the additional instruction.".into(),
                     ))
@@ -2977,10 +3214,7 @@ impl AcpClient {
             .get("code")
             .and_then(Value::as_i64)
             .unwrap_or_default();
-        let auth_url = self
-            .stderr
-            .as_ref()
-            .and_then(StderrCapture::latest_auth_url);
+        let auth_url = self.latest_auth_url();
         let diagnostic = sanitized_error_message(error);
         if !diagnostic.is_empty() {
             tracing::warn!(
@@ -3064,6 +3298,11 @@ impl AcpClient {
         steering_ids: impl Iterator<Item = u64>,
     ) {
         let v2 = self.uses_v2();
+        let grace = if self.agent == ExternalAgent::Antigravity {
+            ANTIGRAVITY_CANCELLATION_GRACE
+        } else {
+            CANCELLATION_GRACE
+        };
         let cancel = CancellationToken::new();
         let stop = async {
             self.write(
@@ -3159,7 +3398,7 @@ impl AcpClient {
             }
             Ok::<(), AppError>(())
         };
-        let _ = tokio::time::timeout(CANCELLATION_GRACE, stop).await;
+        let _ = tokio::time::timeout(grace, stop).await;
         self.withdraw_interactions();
         self.pending.clear();
     }
@@ -3246,12 +3485,12 @@ impl AcpClient {
         &mut self,
         completed: Result<Result<(Value, Reply), AppError>, JoinError>,
         cancel: &CancellationToken,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<(String, String)>, AppError> {
         let (id, reply) = completed.map_err(|error| {
             AppError::Internal(format!("ACP interaction task stopped: {error}"))
         })??;
         let Some(pending) = self.pending.get(&id) else {
-            return Ok(());
+            return Ok(None);
         };
         // A tool can commit before the withdrawal reaches its executor.
         // Return the actual outcome instead of implying it did not execute.
@@ -3267,9 +3506,13 @@ impl AcpClient {
         let accepted = matches!(&reply, Reply::Result(result) if result["action"] == "accept");
         let served_ok = matches!(&reply, Reply::Result(_));
         self.write(&reply.message(&id), cancel).await?;
+        let mut synthetic_read_close = None;
         if let Some(removed) = self.pending.remove(&id) {
-            if let Some(path) = removed.read_file_path {
-                self.antigravity_read_repair
+            if let Some(path) = removed.read_file_path
+                && self.agent == ExternalAgent::Antigravity
+            {
+                synthetic_read_close = self
+                    .antigravity_read_repair
                     .record_attempt(&path, served_ok);
             }
             if let Some(url_id) = removed.url_elicitation
@@ -3279,7 +3522,7 @@ impl AcpClient {
                     .insert(url_id, Instant::now() + input_requests::INPUT_TIMEOUT);
             }
         }
-        Ok(())
+        Ok(synthetic_read_close)
     }
 
     async fn write(&mut self, message: &Value, cancel: &CancellationToken) -> Result<(), AppError> {
@@ -3445,7 +3688,24 @@ impl AcpClient {
             if line.trim().is_empty() {
                 continue;
             }
-            let message: Value = serde_json::from_str(&line)?;
+            let message: Value = match serde_json::from_str(&line) {
+                Ok(message) => message,
+                Err(error) => {
+                    if self.agent == ExternalAgent::Antigravity {
+                        if let Some(url) = extract_oauth_login_url(&line) {
+                            self.stdout_auth_url = Some(url);
+                        }
+                        let cleaned = sanitize_diagnostic(&line);
+                        tracing::debug!(
+                            agent = self.agent.id(),
+                            detail = %truncate_utf8_prefix(&cleaned, MAX_STDERR_DIAGNOSTIC_BYTES).text,
+                            "ignoring non-JSON idle Antigravity stdout line"
+                        );
+                        continue;
+                    }
+                    return Err(error.into());
+                }
+            };
             let Some(method) = message["method"].as_str() else {
                 self.complete_native_cancellation(&message);
                 continue;
@@ -3642,6 +3902,51 @@ impl AcpClient {
     }
 }
 
+async fn finalize_steer_segment(turn: &ExternalTurn) -> Result<(), AppError> {
+    let mut transcript = turn.transcript.lock().await;
+    transcript.flush_messages(turn).await?;
+    transcript.finish_text().await
+}
+
+async fn record_steer_notice(
+    turn: &ExternalTurn,
+    id: super::RequestId,
+    text: String,
+) -> Result<(), AppError> {
+    let notice = serde_json::to_string(&agena_runtime_contracts::NoticePart {
+        kind: "external_agent_steer".into(),
+        summary: text,
+        detail: None,
+        title: Some("Additional instruction".into()),
+    })?;
+    super::persist(|| turn.attempt.notice(id, notice.clone()))
+        .await
+        .map_err(super::kernel_error)?;
+    Ok(())
+}
+
+fn should_retry_prompt(
+    uses_v2: bool,
+    has_side_effects: bool,
+    result: &Result<Value, AppError>,
+    attempt: usize,
+    max_attempts: usize,
+    cancelled: bool,
+) -> bool {
+    if cancelled || attempt >= max_attempts {
+        return false;
+    }
+    let retryable_transient = matches!(
+        result,
+        Err(AppError::ProviderClassified {
+            kind: ProviderErrorKind::RateLimited | ProviderErrorKind::Unavailable,
+            retryable: true,
+            ..
+        })
+    );
+    retryable_transient && (uses_v2 || !has_side_effects)
+}
+
 fn sanitized_error_message(error: &Value) -> String {
     error
         .get("message")
@@ -3766,7 +4071,7 @@ fn classify_peer_error(
             provider: agent_label.into(),
             message: format!("Rejected {method} (ACP error {code}): session busy.{detail_suffix}"),
             kind: ProviderErrorKind::Unavailable,
-            retryable: true,
+            retryable: false,
         };
     }
 
@@ -3810,6 +4115,7 @@ mod path_tests {
         let capture = StderrCapture {
             tail: Arc::new(Mutex::new(tail.bytes().collect())),
             auth_url: Arc::new(Mutex::new(None)),
+            line_buf: Arc::new(Mutex::new(String::new())),
             reader: tokio::spawn(std::future::pending::<()>()).abort_handle(),
         };
         let summary = capture.summary();
@@ -4017,7 +4323,7 @@ mod path_tests {
                 kind, retryable, ..
             } => {
                 assert_eq!(kind, ProviderErrorKind::Unavailable);
-                assert!(retryable);
+                assert!(!retryable);
             }
             other => panic!("expected busy classification, got {other:?}"),
         }
@@ -4033,5 +4339,59 @@ mod path_tests {
             }
             other => panic!("expected config error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn stderr_line_buffering_reassembles_oauth_url_split_across_chunks() {
+        let mut line_buf = String::new();
+        let part1 = b"Open this URL: https://accounts.google.com/o/oauth2/auth?client_id=abc";
+        let part2 = b"&redirect_uri=http://localhost:8080/cb&state=xyz\n";
+        assert_eq!(scan_stderr_chunk(&mut line_buf, part1), None);
+        assert_eq!(
+            scan_stderr_chunk(&mut line_buf, part2).as_deref(),
+            Some(
+                "https://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=http://localhost:8080/cb&state=xyz"
+            )
+        );
+    }
+
+    #[test]
+    fn prompt_retry_blocks_v1_after_side_effects_and_never_retries_busy() {
+        let rate_limited: Result<Value, AppError> = Err(AppError::ProviderClassified {
+            provider: "Antigravity".into(),
+            message: "429".into(),
+            kind: ProviderErrorKind::RateLimited,
+            retryable: true,
+        });
+        let busy: Result<Value, AppError> = Err(classify_peer_error(
+            "Antigravity",
+            "session/prompt",
+            &json!({"code": 409, "message": "already running"}),
+            None,
+        ));
+
+        // v1 without side effects allows retry on genuine transient 429.
+        assert!(should_retry_prompt(
+            false,
+            false,
+            &rate_limited,
+            1,
+            2,
+            false
+        ));
+        // v1 with observed streaming/tool side effects must NOT retry without idempotencyKey.
+        assert!(!should_retry_prompt(
+            false,
+            true,
+            &rate_limited,
+            1,
+            2,
+            false
+        ));
+        // v2 (with idempotencyKey) may retry even if updates were observed.
+        assert!(should_retry_prompt(true, true, &rate_limited, 1, 2, false));
+        // Busy/409 is never retryable even on v2 or before side effects.
+        assert!(!should_retry_prompt(true, false, &busy, 1, 2, false));
+        assert!(!should_retry_prompt(false, false, &busy, 1, 2, false));
     }
 }

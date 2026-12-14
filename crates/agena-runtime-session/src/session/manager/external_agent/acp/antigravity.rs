@@ -27,6 +27,7 @@ const STOP_NOTICE_REASONS: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::session::manager::external_agent) struct AntigravityMcpHint {
+    pub(in crate::session::manager::external_agent) seq: u64,
     pub(in crate::session::manager::external_agent) mcp_function: String,
     pub(in crate::session::manager::external_agent) target_tool: Option<String>,
 }
@@ -165,6 +166,8 @@ struct TrackedChild {
     pending_tools: VecDeque<PendingChildTool>,
     live_background_tasks: HashMap<String, String>,
     next_tool_seq: u64,
+    next_message_seq: u64,
+    next_mcp_hint_seq: u64,
     last_activity_seq: u64,
     recent_mcp_hints: VecDeque<AntigravityMcpHint>,
 }
@@ -370,6 +373,8 @@ impl AntigravitySubagentBridge {
                     pending_tools: VecDeque::new(),
                     live_background_tasks: HashMap::new(),
                     next_tool_seq: 0,
+                    next_message_seq: 0,
+                    next_mcp_hint_seq: 0,
                     last_activity_seq: seq,
                     recent_mcp_hints: VecDeque::new(),
                 },
@@ -461,6 +466,9 @@ impl AntigravitySubagentBridge {
                 child.title = title;
                 emit_subagent_update = true;
             }
+            if !child.alive && alive {
+                child.last_error_message = None;
+            }
             if child.lifecycle != lifecycle || child.alive != alive {
                 child.lifecycle = lifecycle.clone();
                 child.alive = alive;
@@ -503,10 +511,11 @@ impl AntigravitySubagentBridge {
                     child_id.to_owned(),
                     json!({
                         "sessionUpdate": "session_message",
-                        "content": {
+                        "messageId": format!("init:{child_id}"),
+                        "content": [{
                             "type": "text",
                             "text": prompt,
-                        },
+                        }],
                     }),
                 ));
             }
@@ -639,15 +648,7 @@ impl AntigravitySubagentBridge {
                 && !self.has_descendant_at_work(child_id, 0)
             {
                 let _ = report.read;
-                let existing_err = self
-                    .children
-                    .get(child_id)
-                    .and_then(|c| c.last_error_message.clone());
-                let state = match existing_err {
-                    Some(msg) => ChildLifecycleState::failed(Some(msg)),
-                    None => ChildLifecycleState::completed(),
-                };
-                return (state, false);
+                return (ChildLifecycleState::completed(), false);
             }
         }
 
@@ -963,7 +964,6 @@ fn map_explicit_terminal_state(raw: Option<&str>) -> Option<ChildLifecycleState>
 
 fn is_stop_notice(msg: &InboxMessage) -> bool {
     msg.sender == "system"
-        && msg.source_conversation_id.is_none()
         && msg.content.as_deref().is_some_and(|text| {
             text.starts_with("[Notice]")
                 && STOP_NOTICE_REASONS
@@ -1020,10 +1020,24 @@ fn parse_child_transcript_line(
         return;
     }
 
+    let step_prefix = entry["step_index"]
+        .as_u64()
+        .map(|idx| format!("step:{idx}"))
+        .unwrap_or_else(|| {
+            child.next_message_seq += 1;
+            format!("seq:{}", child.next_message_seq)
+        });
+
     match step_type {
         "PLANNER_RESPONSE" => {
             // Clear any unmatched pending tools from an earlier turn boundary.
             child.pending_tools.clear();
+            let is_error_status = entry["status"].as_str().is_some_and(|s| {
+                map_tool_result_status(&s.trim().to_ascii_uppercase()) == "failed"
+            });
+            if !is_error_status && entry["error"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                child.last_error_message = None;
+            }
             if let Some(thinking) = entry["thinking"]
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
@@ -1032,7 +1046,8 @@ fn parse_child_transcript_line(
                     child_id.to_owned(),
                     json!({
                         "sessionUpdate": "agent_thought",
-                        "content": { "type": "text", "text": thinking },
+                        "messageId": format!("{step_prefix}:thought"),
+                        "content": [{ "type": "text", "text": thinking }],
                     }),
                 ));
             }
@@ -1057,10 +1072,12 @@ fn parse_child_transcript_line(
                         let target_tool = decoded_args["tool"]
                             .as_str()
                             .and_then(normalize_agena_target_tool);
+                        child.next_mcp_hint_seq += 1;
                         if child.recent_mcp_hints.len() >= MAX_MCP_HINTS_PER_CHILD {
                             child.recent_mcp_hints.pop_front();
                         }
                         child.recent_mcp_hints.push_back(AntigravityMcpHint {
+                            seq: child.next_mcp_hint_seq,
                             mcp_function,
                             target_tool,
                         });
@@ -1083,7 +1100,8 @@ fn parse_child_transcript_line(
                     child_id.to_owned(),
                     json!({
                         "sessionUpdate": "agent_message",
-                        "content": { "type": "text", "text": content },
+                        "messageId": format!("{step_prefix}:message"),
+                        "content": [{ "type": "text", "text": content }],
                     }),
                 ));
             }
@@ -1120,11 +1138,13 @@ fn parse_child_transcript_line(
                 }
             }
             if let Some(delivered) = extract_delivered_system_message(content) {
+                child.last_error_message = None;
                 out.push((
                     child_id.to_owned(),
                     json!({
                         "sessionUpdate": "user_message",
-                        "content": { "type": "text", "text": delivered },
+                        "messageId": format!("{step_prefix}:user"),
+                        "content": [{ "type": "text", "text": delivered }],
                     }),
                 ));
             }
@@ -1136,11 +1156,13 @@ fn parse_child_transcript_line(
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
             {
+                child.last_error_message = None;
                 out.push((
                     child_id.to_owned(),
                     json!({
                         "sessionUpdate": "user_message",
-                        "content": { "type": "text", "text": text },
+                        "messageId": format!("{step_prefix}:user"),
+                        "content": [{ "type": "text", "text": text }],
                     }),
                 ));
             }
@@ -1261,6 +1283,7 @@ fn parse_child_transcript_line(
 fn map_tool_result_status(raw_status_upper: &str) -> &'static str {
     if raw_status_upper == "ERROR"
         || raw_status_upper == "FAILED"
+        || raw_status_upper == "INVALID"
         || raw_status_upper.contains("ERROR")
         || raw_status_upper.contains("FAIL")
     {
@@ -2178,6 +2201,7 @@ mod tests {
         assert_eq!(
             child_info.recent_mcp_hints,
             vec![AntigravityMcpHint {
+                seq: 1,
                 mcp_function: "tools_call".to_owned(),
                 target_tool: Some("fs.read".to_owned()),
             }]
@@ -2217,7 +2241,8 @@ mod tests {
             .position(|(src, u)| {
                 src == child_id
                     && u["sessionUpdate"] == "agent_message"
-                    && u["content"]["text"] == "Investigation complete."
+                    && u["messageId"] == "step:5:message"
+                    && u["content"][0]["text"] == "Investigation complete."
             })
             .expect("final agent_message");
         let term_idx = third
@@ -2339,7 +2364,8 @@ mod tests {
         assert!(outcome.updates.iter().any(|(src, u)| {
             src == child_id
                 && u["sessionUpdate"] == "session_message"
-                && u["content"]["text"] == "True initial prompt"
+                && u["messageId"] == format!("init:{child_id}")
+                && u["content"][0]["text"] == "True initial prompt"
         }));
     }
 
@@ -2640,12 +2666,14 @@ mod tests {
         assert!(outcome.updates.iter().any(|(src, u)| {
             src == child_id
                 && u["sessionUpdate"] == "user_message"
-                && u["content"]["text"] == "Please wrap up"
+                && u["messageId"] == "step:6:user"
+                && u["content"][0]["text"] == "Please wrap up"
         }));
         assert!(outcome.updates.iter().any(|(src, u)| {
             src == child_id
                 && u["sessionUpdate"] == "user_message"
-                && u["content"]["text"] == "Direct user follow-up"
+                && u["messageId"] == "step:7:user"
+                && u["content"][0]["text"] == "Direct user follow-up"
         }));
         assert!(outcome.updates.iter().any(|(src, u)| {
             src == child_id
@@ -2761,5 +2789,428 @@ mod tests {
                 .iter()
                 .any(|c| c.native_id == "escaped-child")
         );
+    }
+
+    #[test]
+    fn bridged_text_messages_apply_cleanly_to_external_agent_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("antigravity-cli");
+        let root_id = "root-state-e2e";
+        let child_id = "child-state-e2e";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({
+                "conversationId": child_id,
+                "subagentDescriptor": { "role": "State Verifier" },
+                "state": "SUBAGENT_STATE_ALIVE"
+            }),
+        );
+        write_json(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/messages/001.json"),
+            &json!({
+                "sender": root_id,
+                "recipient": child_id,
+                "timestamp": "2026-12-14T12:00:00Z",
+                "content": "Initial task prompt",
+                "sourceMetadata": {
+                    "tool": {
+                        "conversationId": root_id,
+                        "toolCall": { "id": "call_init", "name": "invoke_subagent" }
+                    }
+                }
+            }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[
+                json!({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "thinking": "First thought",
+                    "content": "First reply"
+                }),
+                json!({
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "thinking": "Second thought",
+                    "content": "Second reply"
+                }),
+            ],
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data, root_id.to_owned(), HashSet::new());
+        let outcome = bridge.poll();
+
+        let mut state = agena_storage::kernel::ExternalAgentState::default();
+        let mut text_updates_applied = 0usize;
+        for (source, update) in &outcome.updates {
+            let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+            let changed = crate::session::manager::external_agent::state::apply_native_update(
+                &mut state, root_id, source, update,
+            );
+            if matches!(
+                kind,
+                "session_message" | "agent_thought" | "agent_message" | "user_message"
+            ) {
+                assert!(
+                    changed,
+                    "state::apply_native_update dropped {kind}: {update}"
+                );
+                text_updates_applied += 1;
+            }
+        }
+        assert_eq!(text_updates_applied, 5);
+
+        let child = state
+            .details
+            .subagents
+            .get(child_id)
+            .expect("child registered in state");
+        let summary: Vec<(&str, &str, &str)> = child
+            .messages
+            .iter()
+            .map(|m| (m.id.as_str(), m.role.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "init:child-state-e2e",
+                    "inter_session",
+                    "Initial task prompt"
+                ),
+                ("step:1:thought", "reasoning", "First thought"),
+                ("step:1:message", "assistant", "First reply"),
+                ("step:2:thought", "reasoning", "Second thought"),
+                ("step:2:message", "assistant", "Second reply"),
+            ]
+        );
+    }
+
+    #[test]
+    fn transient_error_is_cleared_by_planner_recovery_and_send_message_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("antigravity-cli");
+        let root_id = "root-transient-err";
+        let child_id = "child-transient-err";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({
+                "conversationId": child_id,
+                "subagentDescriptor": { "role": "Resilient Worker" },
+                "state": "SUBAGENT_STATE_ALIVE"
+            }),
+        );
+        let transcript = app_data
+            .join("brain")
+            .join(child_id)
+            .join(".system_generated/logs/transcript.jsonl");
+        let parent_inbox = app_data
+            .join("brain")
+            .join(root_id)
+            .join(".system_generated/messages");
+
+        // Poll 1: child hits a transient ERROR_MESSAGE while still running.
+        append_jsonl(
+            &transcript,
+            &[json!({
+                "step_index": 1,
+                "type": "ERROR_MESSAGE",
+                "created_at": "2026-12-14T13:00:00Z",
+                "error": "temporary rate limit"
+            })],
+        );
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data.clone(), root_id.to_owned(), HashSet::new());
+        let poll1 = bridge.poll();
+        assert!(poll1.has_alive_subagents);
+
+        // Poll 2: child recovers with a non-error PLANNER_RESPONSE and reports completion.
+        append_jsonl(
+            &transcript,
+            &[json!({
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-14T13:00:05Z",
+                "content": "Recovered and finished."
+            })],
+        );
+        write_json(
+            &parent_inbox.join("report-1.json"),
+            &json!({
+                "id": "report-1",
+                "sender": child_id,
+                "recipient": root_id,
+                "timestamp": "2026-12-14T13:00:06Z",
+                "content": "Done"
+            }),
+        );
+        let poll2 = bridge.poll();
+        assert!(poll2.updates.iter().any(|(src, u)| {
+            src == root_id
+                && u["sessionUpdate"] == "subagent_update"
+                && u["sessionId"] == child_id
+                && u["state"] == json!({ "state": "completed", "stopReason": "end_turn" })
+        }));
+
+        // Poll 3: child is woken, fails with ERROR_MESSAGE and reports -> failed.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/messages/wake-1.json"),
+            &json!({
+                "id": "wake-1",
+                "sender": root_id,
+                "recipient": child_id,
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "timestamp": "2026-12-14T13:01:00Z",
+                "content": "Second task"
+            }),
+        );
+        let _ = bridge.poll();
+        append_jsonl(
+            &transcript,
+            &[json!({
+                "step_index": 3,
+                "type": "ERROR_MESSAGE",
+                "created_at": "2026-12-14T13:01:05Z",
+                "error": "hard failure"
+            })],
+        );
+        write_json(
+            &parent_inbox.join("report-2.json"),
+            &json!({
+                "id": "report-2",
+                "sender": child_id,
+                "recipient": root_id,
+                "timestamp": "2026-12-14T13:01:06Z",
+                "content": "Failed"
+            }),
+        );
+        write_json(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/messages/read.json"),
+            &json!({ "wake-1": true }),
+        );
+        let poll_failed = bridge.poll();
+        assert!(poll_failed.updates.iter().any(|(src, u)| {
+            src == root_id
+                && u["sessionUpdate"] == "subagent_update"
+                && u["sessionId"] == child_id
+                && u["state"]["state"] == "failed"
+        }));
+
+        // Poll 4: send_message wakes child again -> clears last_error_message -> completes cleanly.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/messages/wake-2.json"),
+            &json!({
+                "id": "wake-2",
+                "sender": root_id,
+                "recipient": child_id,
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "timestamp": "2026-12-14T13:02:00Z",
+                "content": "Retry task"
+            }),
+        );
+        let _ = bridge.poll();
+        write_json(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/messages/read.json"),
+            &json!({ "wake-1": true, "wake-2": true }),
+        );
+        write_json(
+            &parent_inbox.join("report-3.json"),
+            &json!({
+                "id": "report-3",
+                "sender": child_id,
+                "recipient": root_id,
+                "timestamp": "2026-12-14T13:02:05Z",
+                "content": "Succeeded on retry"
+            }),
+        );
+        let poll_recovered = bridge.poll();
+        assert!(poll_recovered.updates.iter().any(|(src, u)| {
+            src == root_id
+                && u["sessionUpdate"] == "subagent_update"
+                && u["sessionId"] == child_id
+                && u["state"] == json!({ "state": "completed", "stopReason": "end_turn" })
+        }));
+    }
+
+    #[test]
+    fn stop_notice_with_source_conversation_id_cancels_child_without_polluting_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("antigravity-cli");
+        let root_id = "root-stop-src";
+        let child_id = "child-stop-src";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({
+                "conversationId": child_id,
+                "subagentDescriptor": { "role": "Cancelled Worker" },
+                "state": "SUBAGENT_STATE_ALIVE"
+            }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "step_index": 0,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-14T14:00:00Z",
+                "content": "Working..."
+            })],
+        );
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/messages/stop.json"),
+            &json!({
+                "id": "stop-1",
+                "sender": "system",
+                "timestamp": "2026-12-14T14:05:00Z",
+                "content": "[Notice] Subagent stopped due to user force cancellation.",
+                "sourceMetadata": {
+                    "conversationId": child_id
+                }
+            }),
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data, root_id.to_owned(), HashSet::new());
+        let summary = bridge.read_parent_inbox_summary(root_id);
+        assert!(summary.stopped_at_ms.is_some());
+        assert!(
+            !summary.reported.contains_key(child_id),
+            "stop notice must not pollute summary.reported"
+        );
+
+        let outcome = bridge.poll();
+        assert!(outcome.updates.iter().any(|(src, u)| {
+            src == root_id
+                && u["sessionUpdate"] == "subagent_update"
+                && u["sessionId"] == child_id
+                && u["state"] == json!({ "state": "cancelled", "stopReason": "cancelled" })
+        }));
+    }
+
+    #[test]
+    fn invalid_tool_result_status_maps_to_failed_and_mcp_hints_have_monotonic_seq() {
+        assert_eq!(map_tool_result_status("INVALID"), "failed");
+
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("antigravity-cli");
+        let root_id = "root-seq-invalid";
+        let child_id = "child-seq-invalid";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({
+                "conversationId": child_id,
+                "subagentDescriptor": { "role": "Loop Worker" },
+                "state": "SUBAGENT_STATE_ALIVE"
+            }),
+        );
+        let mut entries = Vec::new();
+        for i in 1..=20u64 {
+            entries.push(json!({
+                "step_index": i * 2,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "id": format!("mcp_{i}"),
+                    "name": "mcp_agena_tools_call",
+                    "args": { "tool": "\"fs.read\"" }
+                }]
+            }));
+            entries.push(json!({
+                "step_index": i * 2 + 1,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "ok"
+            }));
+        }
+        entries.push(json!({
+            "step_index": 100,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "id": "bad_tc",
+                "name": "view_file",
+                "args": { "Path": "\"/bad\"" }
+            }]
+        }));
+        entries.push(json!({
+            "step_index": 101,
+            "type": "GENERIC",
+            "status": "INVALID",
+            "error": "invalid arguments"
+        }));
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &entries,
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data, root_id.to_owned(), HashSet::new());
+        let outcome = bridge.poll();
+
+        let child_info = outcome
+            .active_children
+            .iter()
+            .find(|c| c.native_id == child_id)
+            .unwrap();
+        let seqs: Vec<u64> = child_info.recent_mcp_hints.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, (5..=20).collect::<Vec<u64>>());
+
+        let bad_update = outcome
+            .updates
+            .iter()
+            .find(|(src, u)| {
+                src == child_id
+                    && u["sessionUpdate"] == "tool_call_update"
+                    && u["toolCallId"] == "bad_tc"
+            })
+            .map(|(_, u)| u)
+            .expect("bad_tc update");
+        assert_eq!(bad_update["status"], "failed");
     }
 }

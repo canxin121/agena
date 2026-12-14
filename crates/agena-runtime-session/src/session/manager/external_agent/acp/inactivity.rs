@@ -12,15 +12,19 @@ const DEFAULT_SECONDS: u64 = 600;
 const SLEEP_SLICE: Duration = Duration::from_secs(60);
 const HOST_SLEEP_TOLERANCE: Duration = Duration::from_secs(10);
 const MAX_TRACKED_FOREGROUND_TOOLS: usize = 256;
+const MAX_FOREGROUND_TOOL_PAUSE: Duration = Duration::from_secs(900);
 
 pub(super) struct PromptIdle {
     interval: Duration,
     sleep_slice: Duration,
     host_sleep_tolerance: Duration,
+    max_foreground_tool_pause: Duration,
     explicit_override: bool,
     last_progress: Instant,
     state: ActivitySnapshot,
     active_foreground_tools: HashSet<String>,
+    daemon_tool_ids: HashSet<String>,
+    foreground_tool_pause_started: Option<Instant>,
     mcp: Option<mcp::ToolProgress>,
 }
 
@@ -43,10 +47,13 @@ impl PromptIdle {
             interval,
             sleep_slice: SLEEP_SLICE,
             host_sleep_tolerance: HOST_SLEEP_TOLERANCE,
+            max_foreground_tool_pause: MAX_FOREGROUND_TOOL_PAUSE,
             explicit_override: false,
             last_progress: Instant::now(),
             state: ActivitySnapshot::default(),
             active_foreground_tools: HashSet::new(),
+            daemon_tool_ids: HashSet::new(),
+            foreground_tool_pause_started: None,
             mcp,
         }
     }
@@ -55,15 +62,28 @@ impl PromptIdle {
         self.explicit_override
     }
 
+    #[cfg(test)]
     pub(super) fn has_active_foreground_tools(&self) -> bool {
-        !self.active_foreground_tools.is_empty()
+        if self.active_foreground_tools.is_empty() {
+            return false;
+        }
+        self.foreground_tool_pause_started
+            .is_some_and(|started| started.elapsed() < self.max_foreground_tool_pause)
+    }
+
+    fn foreground_tool_pause_deadline(&self) -> Option<Instant> {
+        if self.active_foreground_tools.is_empty() {
+            return None;
+        }
+        self.foreground_tool_pause_started
+            .map(|started| started + self.max_foreground_tool_pause)
     }
 
     pub(super) fn record(&mut self) {
         self.last_progress = Instant::now();
     }
 
-    pub(super) fn observe_update(&mut self, root: bool, update: &Value) {
+    pub(super) fn observe_update(&mut self, root: bool, update: &Value) -> bool {
         if root
             && matches!(
                 update["sessionUpdate"].as_str(),
@@ -74,16 +94,36 @@ impl PromptIdle {
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
         {
-            match update["status"].as_str() {
-                Some("in_progress") => {
-                    if self.active_foreground_tools.len() < MAX_TRACKED_FOREGROUND_TOOLS {
-                        self.active_foreground_tools.insert(tool_call_id.to_owned());
+            if is_daemon_tool(update) {
+                self.active_foreground_tools.remove(tool_call_id);
+                if self.daemon_tool_ids.len() < MAX_TRACKED_FOREGROUND_TOOLS {
+                    self.daemon_tool_ids.insert(tool_call_id.to_owned());
+                }
+                if self.active_foreground_tools.is_empty() {
+                    self.foreground_tool_pause_started = None;
+                }
+            } else {
+                match update["status"].as_str() {
+                    Some("in_progress") => {
+                        if !self.daemon_tool_ids.contains(tool_call_id) {
+                            if self.active_foreground_tools.len() < MAX_TRACKED_FOREGROUND_TOOLS {
+                                self.active_foreground_tools.insert(tool_call_id.to_owned());
+                            }
+                            self.foreground_tool_pause_started = Some(Instant::now());
+                        }
                     }
+                    Some("completed" | "failed" | "cancelled") => {
+                        self.daemon_tool_ids.remove(tool_call_id);
+                        if self.active_foreground_tools.remove(tool_call_id) {
+                            if self.active_foreground_tools.is_empty() {
+                                self.foreground_tool_pause_started = None;
+                            } else {
+                                self.foreground_tool_pause_started = Some(Instant::now());
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                Some("completed" | "failed" | "cancelled") => {
-                    self.active_foreground_tools.remove(tool_call_id);
-                }
-                _ => {}
             }
         }
         let progress = match update["sessionUpdate"].as_str() {
@@ -122,6 +162,7 @@ impl PromptIdle {
         if progress {
             self.record();
         }
+        progress
     }
 
     pub(super) async fn expired(&mut self, authorizing_until: Option<Instant>) {
@@ -130,8 +171,12 @@ impl PromptIdle {
             if let Some(until) = authorizing_until {
                 since = since.max(until);
             }
+            let tool_pause_deadline = self.foreground_tool_pause_deadline();
             let Some(mcp) = &mut self.mcp else {
-                let deadline = since + self.interval;
+                let mut deadline = since + self.interval;
+                if let Some(pause_deadline) = tool_pause_deadline {
+                    deadline = deadline.max(pause_deadline);
+                }
                 let now = Instant::now();
                 let remaining = deadline.saturating_duration_since(now);
                 if remaining.is_zero() {
@@ -148,6 +193,9 @@ impl PromptIdle {
                     self.host_sleep_tolerance,
                 ) {
                     self.record();
+                    if self.foreground_tool_pause_started.is_some() {
+                        self.foreground_tool_pause_started = Some(Instant::now());
+                    }
                     continue;
                 }
                 if Instant::now() >= deadline {
@@ -159,7 +207,10 @@ impl PromptIdle {
             if let Some(finished_at) = activity.finished_at {
                 since = since.max(finished_at);
             }
-            let deadline = since + self.interval;
+            let mut deadline = since + self.interval;
+            if let Some(pause_deadline) = tool_pause_deadline {
+                deadline = deadline.max(pause_deadline);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if activity.active == 0 && remaining.is_zero() {
                 // Synchronize expiration with tool admission on the bridge.
@@ -192,6 +243,9 @@ impl PromptIdle {
                         self.host_sleep_tolerance,
                     ) {
                         self.record();
+                        if self.foreground_tool_pause_started.is_some() {
+                            self.foreground_tool_pause_started = Some(Instant::now());
+                        }
                         continue;
                     }
                     if Instant::now() >= deadline {
@@ -231,6 +285,20 @@ fn detect_host_sleep_drift(
 ) -> bool {
     let limit = expected_slice.saturating_add(tolerance);
     monotonic_elapsed > limit || wall_elapsed.is_some_and(|elapsed| elapsed > limit)
+}
+
+fn is_daemon_tool(update: &Value) -> bool {
+    let Some(raw_input) = update.get("rawInput").and_then(Value::as_object) else {
+        return false;
+    };
+    raw_input
+        .get("IsDaemon")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || raw_input
+            .get("is_daemon")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 fn has_substantive_content(content: &Value) -> bool {
@@ -352,6 +420,80 @@ mod tests {
                 "status": "failed"
             }),
         );
+        assert!(!idle.has_active_foreground_tools());
+    }
+
+    #[test]
+    fn daemon_tools_do_not_pause_inactivity_watchdog() {
+        let mut idle = PromptIdle::new(Duration::from_secs(60), None);
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "daemon-1",
+                "status": "in_progress",
+                "rawInput": {"IsDaemon": true, "CommandLine": "npm run dev"}
+            }),
+        ));
+        assert!(!idle.has_active_foreground_tools());
+
+        // Subsequent updates without rawInput must remain excluded as daemon.
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "daemon-1",
+                "status": "in_progress"
+            }),
+        ));
+        assert!(!idle.has_active_foreground_tools());
+
+        // Lowercase is_daemon is also excluded.
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "daemon-2",
+                "status": "in_progress",
+                "rawInput": {"is_daemon": true}
+            }),
+        ));
+        assert!(!idle.has_active_foreground_tools());
+    }
+
+    #[tokio::test]
+    async fn foreground_tool_pause_caps_at_limit_and_resets_on_status_change() {
+        let mut idle = PromptIdle::new(Duration::from_millis(5), None);
+        idle.max_foreground_tool_pause = Duration::from_millis(25);
+
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "stuck-1",
+                "status": "in_progress"
+            }),
+        ));
+        assert!(idle.has_active_foreground_tools());
+        let first_started = idle.foreground_tool_pause_started.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // Another tool status change resets the pause timer.
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "stuck-2",
+                "status": "in_progress"
+            }),
+        ));
+        assert!(idle.foreground_tool_pause_started.unwrap() > first_started);
+
+        // Even while stuck-1/stuck-2 remain in_progress, expired() finishes once
+        // the bounded pause cap elapses instead of hanging forever.
+        tokio::time::timeout(Duration::from_secs(1), idle.expired(None))
+            .await
+            .expect("watchdog must expire after bounded foreground tool pause");
         assert!(!idle.has_active_foreground_tools());
     }
 }

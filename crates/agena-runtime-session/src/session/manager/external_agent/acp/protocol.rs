@@ -1,8 +1,9 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
+use agena_domain::ExternalAgent;
 use agena_provider::CompletionUsage;
 use agena_storage::kernel::{ExternalAgentCursorEntity, ExternalAgentNativeCursor};
 use serde_json::{Map, Value, json};
@@ -21,15 +22,25 @@ pub(in crate::session::manager::external_agent) enum Version {
 }
 
 impl Version {
-    pub(super) fn initialize_params(self, client_tools: bool, terminal_auth: bool) -> Value {
+    pub(super) fn initialize_params(
+        self,
+        agent: &ExternalAgent,
+        client_tools: bool,
+        terminal_auth: bool,
+    ) -> Value {
         let info = json!({"name": "agena", "title": "Agena", "version": env!("CARGO_PKG_VERSION")});
         let elicitation = json!({"form": {}, "url": {}});
+        // Antigravity replaces native diffs with whole-file `client_edit_file`
+        // when `writeTextFile` is advertised, and does not benefit from client
+        // terminal emulation. Keep `readTextFile` while disabling those two.
+        let write_text_file = client_tools && !matches!(agent, ExternalAgent::Antigravity);
+        let terminal = client_tools && !matches!(agent, ExternalAgent::Antigravity);
         let mut params = match self {
             Self::V1 => json!({
                 "protocolVersion": 1,
                 "clientCapabilities": {
-                    "fs": {"readTextFile": client_tools, "writeTextFile": client_tools},
-                    "terminal": client_tools,
+                    "fs": {"readTextFile": client_tools, "writeTextFile": write_text_file},
+                    "terminal": terminal,
                     "elicitation": elicitation,
                     "plan": {},
                     "subagents": {},
@@ -175,6 +186,7 @@ pub(super) struct PromptLifecycle {
     activity: ActivitySnapshot,
     inherited: Option<InheritedForeground>,
     started: bool,
+    observed_side_effects: bool,
     stop: Option<Value>,
     quiet_after: Option<Instant>,
 }
@@ -234,11 +246,40 @@ impl PromptLifecycle {
         }
     }
 
+    pub(super) fn note_side_effect(&mut self) {
+        self.observed_side_effects = true;
+    }
+
+    pub(super) fn has_side_effects(&self) -> bool {
+        self.observed_side_effects
+    }
+
     pub(super) fn observe(&mut self, update: &Value) {
         if update["sessionUpdate"] == "cursor_update" {
             self.cursors
                 .observe(update, self.allow_rewind, MAX_PROMPT_CURSORS);
             return;
+        }
+        if matches!(
+            update["sessionUpdate"].as_str(),
+            Some(
+                "agent_message"
+                    | "agent_message_chunk"
+                    | "agent_thought"
+                    | "agent_thought_chunk"
+                    | "tool_call"
+                    | "tool_call_update"
+                    | "tool_call_content_chunk"
+                    | "plan"
+                    | "plan_update"
+                    | "subagent_update"
+                    | "terminal_update"
+                    | "terminal_output_chunk"
+                    | "compaction_update"
+                    | "compaction_summary_chunk"
+            )
+        ) {
+            self.observed_side_effects = true;
         }
         self.tail.observe(update);
         if matches!(
@@ -396,6 +437,7 @@ pub(super) fn permission_tool_update(params: &Value) -> Option<Value> {
     Some(Value::Object(tool))
 }
 
+#[cfg(test)]
 pub(super) fn foreground_usage(value: &Value) -> Option<CompletionUsage> {
     foreground_usage_for_agent(value, false)
 }
@@ -461,37 +503,104 @@ pub(super) fn antigravity_steers_with_prompt(version: Option<&str>) -> bool {
         .is_some_and(|parsed| parsed >= (1, 5, 0))
 }
 
+/// Decision made when a steer prompt is queued on Antigravity `>= 1.5.0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SteerQueueAction {
+    /// No assistant output is currently open; record the steer instruction immediately.
+    ReleaseNow,
+    /// Assistant output is in flight; hold the steer until the next `usage_update`
+    /// (or interaction boundary) closes the pre-steer reply segment.
+    DeferUntilBoundary,
+}
+
+/// Action triggered by an incoming session update or interaction boundary while
+/// Antigravity `>= 1.5.0` prompt-based steering is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SteerBoundaryAction {
+    None,
+    /// Finalize the prior assistant reply segment and release the next deferred steer.
+    FinalizePriorAndReleaseSteer,
+    /// Finalize the current steered reply segment at a `usage_update` boundary.
+    FinalizeReplySegment,
+}
+
 /// Tracks Antigravity `>= 1.5.0` `session/prompt` steering boundaries using
 /// `usage_update` notifications so consecutive steered replies stay cleanly
 /// separated without swallowing the final turn result.
 #[derive(Default)]
 pub(super) struct AntigravitySteerBoundary {
     pending_steers: usize,
+    deferred_steers: usize,
+    reply_has_output: bool,
     boundary_crossed: bool,
 }
 
 impl AntigravitySteerBoundary {
-    pub(super) fn note_steer_sent(&mut self) {
+    pub(super) fn on_steer_queued(&mut self) -> SteerQueueAction {
         self.pending_steers += 1;
         self.boundary_crossed = false;
+        if self.reply_has_output {
+            self.deferred_steers += 1;
+            SteerQueueAction::DeferUntilBoundary
+        } else {
+            SteerQueueAction::ReleaseNow
+        }
     }
 
-    pub(super) fn observe_update(&mut self, update: &Value) -> bool {
-        if self.pending_steers == 0 {
-            return false;
+    pub(super) fn on_session_update(&mut self, update: &Value) -> SteerBoundaryAction {
+        match update["sessionUpdate"].as_str() {
+            Some("usage_update") => {
+                if self.deferred_steers > 0 {
+                    self.deferred_steers -= 1;
+                    self.reply_has_output = false;
+                    self.boundary_crossed = true;
+                    SteerBoundaryAction::FinalizePriorAndReleaseSteer
+                } else if self.pending_steers > 0 && self.reply_has_output {
+                    self.reply_has_output = false;
+                    self.boundary_crossed = true;
+                    SteerBoundaryAction::FinalizeReplySegment
+                } else {
+                    SteerBoundaryAction::None
+                }
+            }
+            Some(
+                "agent_message"
+                | "agent_message_chunk"
+                | "agent_thought"
+                | "agent_thought_chunk"
+                | "tool_call"
+                | "tool_call_update"
+                | "plan"
+                | "plan_update",
+            ) => {
+                self.reply_has_output = true;
+                SteerBoundaryAction::None
+            }
+            _ => SteerBoundaryAction::None,
         }
-        if update["sessionUpdate"].as_str() == Some("usage_update") {
+    }
+
+    pub(super) fn on_interaction_boundary(&mut self) -> SteerBoundaryAction {
+        if self.deferred_steers > 0 {
+            self.deferred_steers -= 1;
+            self.reply_has_output = false;
             self.boundary_crossed = true;
-            return true;
+            SteerBoundaryAction::FinalizePriorAndReleaseSteer
+        } else {
+            SteerBoundaryAction::None
         }
-        false
     }
 
-    pub(super) fn note_steer_settled(&mut self) {
+    pub(super) fn on_steer_settled(&mut self) {
         self.pending_steers = self.pending_steers.saturating_sub(1);
         if self.pending_steers == 0 {
             self.boundary_crossed = false;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_deferred(&self) -> bool {
+        self.deferred_steers > 0
     }
 
     #[cfg(test)]
@@ -628,7 +737,15 @@ impl AntigravityUpdateStepsTracker {
         if !is_update_steps_title && !self.tracked.contains(&key) {
             return true;
         }
-        self.tracked.insert(key);
+        let is_terminal = matches!(
+            update["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        );
+        if is_terminal {
+            self.tracked.remove(&key);
+        } else {
+            self.tracked.insert(key);
+        }
         let Some(steps) = update["rawInput"]["steps"]
             .as_array()
             .filter(|steps| !steps.is_empty())
@@ -666,23 +783,64 @@ impl AntigravityUpdateStepsTracker {
     }
 }
 
+const MAX_OPEN_CLIENT_READS: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenClientRead {
+    session_id: String,
+    tool_call_id: String,
+    path: String,
+}
+
 /// Repairs Antigravity `client_view_file` tool updates that remain `pending`,
 /// `in_progress`, or falsely report `failed` even though Agena's
 /// `fs/read_text_file` handler already served the file cleanly.
+///
+/// Also tracks open `client_view_file` calls by `(session_id, tool_call_id)`
+/// in FIFO order so `fs/read_text_file` completion can proactively emit a
+/// synthetic `completed` `tool_call_update` when Antigravity never closes the
+/// tool call on its own.
 #[derive(Default)]
 pub(super) struct AntigravityReadRepair {
+    open_reads: VecDeque<OpenClientRead>,
+    early_outcomes: HashMap<String, VecDeque<bool>>,
     served_paths: HashMap<String, bool>,
 }
 
 impl AntigravityReadRepair {
-    pub(super) fn record_attempt(&mut self, path: &str, served: bool) {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            self.served_paths.insert(trimmed.to_owned(), served);
-        }
+    pub(super) fn reset(&mut self) {
+        self.open_reads.clear();
+        self.early_outcomes.clear();
+        self.served_paths.clear();
     }
 
-    pub(super) fn repair_update(&self, update: &mut Value) {
+    /// Records the outcome of a `fs/read_text_file` request.
+    ///
+    /// If an open `client_view_file` tool call for `path` is already tracked,
+    /// pops the oldest matching `(session_id, tool_call_id)` and returns it
+    /// when `served == true` so the caller can synthesize a `completed` update.
+    pub(super) fn record_attempt(&mut self, path: &str, served: bool) -> Option<(String, String)> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.served_paths.insert(trimmed.to_owned(), served);
+        if let Some(pos) = self
+            .open_reads
+            .iter()
+            .position(|entry| entry.path == trimmed)
+        {
+            let entry = self.open_reads.remove(pos)?;
+            return served.then_some((entry.session_id, entry.tool_call_id));
+        }
+        let queue = self.early_outcomes.entry(trimmed.to_owned()).or_default();
+        if queue.len() < MAX_OPEN_CLIENT_READS {
+            queue.push_back(served);
+        }
+        None
+    }
+
+    pub(super) fn repair_update(&mut self, session_id: &str, update: &mut Value) {
         if !matches!(
             update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update")
@@ -698,6 +856,18 @@ impl AntigravityReadRepair {
         {
             return;
         }
+        let tool_call_id = update["toolCallId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let status = update["status"].as_str().unwrap_or_default();
+        if matches!(status, "completed" | "cancelled") {
+            if let Some(id) = tool_call_id.as_deref() {
+                self.remove_open(session_id, id);
+            }
+            return;
+        }
         let path = update["locations"]
             .as_array()
             .and_then(|list| list.first())
@@ -707,17 +877,43 @@ impl AntigravityReadRepair {
         let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
             return;
         };
-        if self.served_paths.get(path) != Some(&true) {
-            return;
-        }
-        let status = update["status"].as_str().unwrap_or_default();
-        if matches!(status, "pending" | "in_progress" | "failed") {
+        let early_served = self
+            .early_outcomes
+            .get_mut(path)
+            .and_then(VecDeque::pop_front);
+        let served = early_served.unwrap_or_else(|| self.served_paths.get(path) == Some(&true));
+        if served && matches!(status, "pending" | "in_progress" | "failed" | "") {
             let was_failed = status == "failed";
             update["status"] = json!("completed");
             if was_failed && let Some(object) = update.as_object_mut() {
                 object.remove("rawOutput");
             }
+            if let Some(id) = tool_call_id.as_deref() {
+                self.remove_open(session_id, id);
+            }
+            return;
         }
+        if matches!(status, "pending" | "in_progress" | "")
+            && let Some(id) = tool_call_id
+        {
+            let already_tracked = self
+                .open_reads
+                .iter()
+                .any(|entry| entry.session_id == session_id && entry.tool_call_id == id);
+            if !already_tracked && self.open_reads.len() < MAX_OPEN_CLIENT_READS {
+                self.open_reads.push_back(OpenClientRead {
+                    session_id: session_id.to_owned(),
+                    tool_call_id: id,
+                    path: path.to_owned(),
+                });
+            }
+        }
+    }
+
+    fn remove_open(&mut self, session_id: &str, tool_call_id: &str) {
+        self.open_reads.retain(|entry| {
+            !(entry.session_id == session_id && entry.tool_call_id == tool_call_id)
+        });
     }
 }
 
@@ -798,17 +994,19 @@ pub(super) fn elicitation_reply_to_permission_outcome(reply: &Value) -> Value {
     })
 }
 
-/// Surfaces `option["_meta"]["agy.security.warning"]` in permission option
-/// labels and `toolCall["rawInput"]` so the user sees security warnings before
-/// approving.
+/// Surfaces `option["_meta"]["agy.security.warning"]` prominently at the start
+/// of permission option labels (so 256-char label truncation cannot hide it)
+/// and in `toolCall["rawInput"]`.
 pub(super) fn enrich_antigravity_security_warnings(params: &mut Value) {
     let mut warnings = Vec::new();
     if let Some(options) = params.get_mut("options").and_then(Value::as_array_mut) {
         for option in options {
-            let warning = option["_meta"]["agy.security.warning"]
+            let meta = &option["_meta"]["agy.security.warning"];
+            let warning = meta
                 .as_str()
-                .or_else(|| option["_meta"]["agy.security.warning"]["message"].as_str())
-                .or_else(|| option["_meta"]["agy.security.warning"]["summary"].as_str())
+                .or_else(|| meta["message"].as_str())
+                .or_else(|| meta["summary"].as_str())
+                .or_else(|| meta["title"].as_str())
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned);
@@ -818,7 +1016,7 @@ pub(super) fn enrich_antigravity_security_warnings(params: &mut Value) {
             if let Some(name) = option["name"].as_str()
                 && !name.contains(&warning)
             {
-                option["name"] = json!(format!("{name} [Security warning: {warning}]"));
+                option["name"] = json!(format!("[Security warning: {warning}] {name}"));
             }
             if !warnings.contains(&warning) {
                 warnings.push(warning);
@@ -834,6 +1032,239 @@ pub(super) fn enrich_antigravity_security_warnings(params: &mut Value) {
     }
     if let Some(object) = raw_input.as_object_mut() {
         object.insert("securityWarning".into(), json!(warnings.join("; ")));
+    }
+}
+
+/// Normalizes Antigravity `ask_question` elicitation forms (`q1`, `q1_other`,
+/// ..., `q10`) and encodes replies back to Antigravity's expected 1-based
+/// `const` values and companion `qN_other` fields.
+#[derive(Default, Debug, Clone)]
+pub(super) struct AntigravityAskQuestionForm {
+    questions: HashMap<String, AskQuestionField>,
+}
+
+#[derive(Debug, Clone)]
+struct AskQuestionField {
+    known_consts: HashSet<String>,
+    label_to_const: HashMap<String, String>,
+    other_field: Option<String>,
+    other_const: Option<String>,
+    is_multi: bool,
+}
+
+impl AntigravityAskQuestionForm {
+    /// Sorts `qN` / `qN_other` properties numerically, annotates companion
+    /// `qN_other` fields with `_meta.customAnswer` for single- and multi-select
+    /// folding, and captures 1-based `const` <-> `label` mappings for reply
+    /// round-tripping.
+    pub(super) fn prepare(params: &mut Value) -> Self {
+        sort_antigravity_ask_question_schema(params);
+        let Some(properties) = params
+            .pointer_mut("/requestedSchema/properties")
+            .and_then(Value::as_object_mut)
+        else {
+            return Self::default();
+        };
+        let keys: Vec<String> = properties.keys().cloned().collect();
+        let key_set: HashSet<&str> = keys.iter().map(String::as_str).collect();
+
+        // Annotate companion `qN_other` fields so Agena's elicitation layer
+        // folds them into `qN` for both single-select and multi-select fields.
+        let mut companion_pairs: Vec<(String, String)> = Vec::new();
+        for key in &keys {
+            if let Some((num, "_other")) = parse_question_key(key) {
+                let base_key = format!("q{num}");
+                if key_set.contains(base_key.as_str()) {
+                    companion_pairs.push((base_key, key.clone()));
+                }
+            }
+        }
+        for (base_key, other_key) in &companion_pairs {
+            if let Some(other_schema) = properties.get_mut(other_key)
+                && let Some(obj) = other_schema.as_object_mut()
+            {
+                let meta = obj.entry("_meta").or_insert_with(|| json!({}));
+                if let Some(meta_obj) = meta.as_object_mut() {
+                    meta_obj.insert(
+                        "customAnswer".into(),
+                        json!({
+                            "isCustomAnswer": true,
+                            "questionId": base_key,
+                        }),
+                    );
+                }
+            }
+        }
+
+        let companion_map: HashMap<String, String> = companion_pairs.into_iter().collect();
+        let mut questions = HashMap::new();
+        for key in &keys {
+            if !matches!(parse_question_key(key), Some((_, ""))) {
+                continue;
+            }
+            let Some(schema) = properties.get(key) else {
+                continue;
+            };
+            let is_multi = schema["type"].as_str() == Some("array");
+            let option_container = if is_multi { &schema["items"] } else { schema };
+            let mut known_consts = HashSet::new();
+            let mut label_to_const = HashMap::new();
+            let mut other_const = None;
+
+            if let Some(one_of) = option_container["oneOf"].as_array() {
+                for item in one_of {
+                    let Some(c) = item["const"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    known_consts.insert(c.to_owned());
+                    if let Some(title) = item["title"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        label_to_const
+                            .entry(title.to_owned())
+                            .or_insert_with(|| c.to_owned());
+                        if title.eq_ignore_ascii_case("other") {
+                            other_const = Some(c.to_owned());
+                        }
+                    }
+                }
+            } else if let Some(enums) = option_container["enum"].as_array() {
+                let enum_names = option_container["enumNames"].as_array();
+                for (idx, item) in enums.iter().enumerate() {
+                    let Some(c) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    known_consts.insert(c.to_owned());
+                    if let Some(title) = enum_names
+                        .and_then(|names| names.get(idx))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        label_to_const
+                            .entry(title.to_owned())
+                            .or_insert_with(|| c.to_owned());
+                        if title.eq_ignore_ascii_case("other") {
+                            other_const = Some(c.to_owned());
+                        }
+                    }
+                }
+            }
+
+            let other_field = companion_map.get(key).cloned();
+            if !known_consts.is_empty() || other_field.is_some() {
+                questions.insert(
+                    key.clone(),
+                    AskQuestionField {
+                        known_consts,
+                        label_to_const,
+                        other_field,
+                        other_const,
+                        is_multi,
+                    },
+                );
+            }
+        }
+
+        Self { questions }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.questions.is_empty()
+    }
+
+    /// Encodes a user's elicitation `accept` reply back into Antigravity's
+    /// 1-based `const` values and `qN_other` companion text fields.
+    pub(super) fn encode_reply(&self, reply: &mut Value) {
+        if self.questions.is_empty() || reply["action"].as_str() != Some("accept") {
+            return;
+        }
+        let Some(content) = reply.get_mut("content").and_then(Value::as_object_mut) else {
+            return;
+        };
+        for (q_key, field) in &self.questions {
+            if field.is_multi {
+                let Some(selected) = content.get(q_key).and_then(Value::as_array).cloned() else {
+                    continue;
+                };
+                let mut encoded: Vec<Value> = Vec::with_capacity(selected.len());
+                let mut custom_texts: Vec<String> = Vec::new();
+                for entry in selected {
+                    let Some(raw) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if field.known_consts.contains(raw) {
+                        encoded.push(Value::String(raw.to_owned()));
+                    } else if let Some(mapped) = field.label_to_const.get(raw) {
+                        encoded.push(Value::String(mapped.clone()));
+                    } else if field.other_field.is_some() {
+                        custom_texts.push(raw.to_owned());
+                    } else {
+                        encoded.push(Value::String(raw.to_owned()));
+                    }
+                }
+                if !custom_texts.is_empty()
+                    && let Some(other_key) = &field.other_field
+                {
+                    let existing = content
+                        .get(other_key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let combined = match existing {
+                        Some(prev) => format!("{prev}, {}", custom_texts.join(", ")),
+                        None => custom_texts.join(", "),
+                    };
+                    content.insert(other_key.clone(), Value::String(combined));
+                    if let Some(other_c) = &field.other_const
+                        && !encoded.iter().any(|v| v.as_str() == Some(other_c.as_str()))
+                    {
+                        encoded.push(Value::String(other_c.clone()));
+                    }
+                }
+                content.insert(q_key.clone(), Value::Array(encoded));
+            } else if let Some(raw) = content
+                .get(q_key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            {
+                if field.known_consts.contains(&raw) {
+                    // Already a valid 1-based const.
+                } else if let Some(mapped) = field.label_to_const.get(&raw) {
+                    content.insert(q_key.clone(), Value::String(mapped.clone()));
+                } else if let Some(other_key) = &field.other_field {
+                    let has_other = content
+                        .get(other_key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_other {
+                        content.insert(other_key.clone(), Value::String(raw));
+                    }
+                    if let Some(other_c) = &field.other_const {
+                        content.insert(q_key.clone(), Value::String(other_c.clone()));
+                    } else {
+                        content.remove(q_key);
+                    }
+                }
+            }
+            if let Some(other_key) = &field.other_field
+                && content
+                    .get(other_key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.trim().is_empty())
+            {
+                content.remove(other_key);
+            }
+        }
     }
 }
 
@@ -1181,15 +1612,60 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_initialize_disables_write_text_file_and_terminal_capabilities() {
+        let agy = Version::V1.initialize_params(&ExternalAgent::Antigravity, true, false);
+        assert_eq!(agy["clientCapabilities"]["fs"]["readTextFile"], true);
+        assert_eq!(agy["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(agy["clientCapabilities"]["terminal"], false);
+
+        let claude = Version::V1.initialize_params(&ExternalAgent::ClaudeCode, true, false);
+        assert_eq!(claude["clientCapabilities"]["fs"]["readTextFile"], true);
+        assert_eq!(claude["clientCapabilities"]["fs"]["writeTextFile"], true);
+        assert_eq!(claude["clientCapabilities"]["terminal"], true);
+    }
+
+    #[test]
     fn antigravity_steer_boundary_tracks_usage_update_boundaries() {
         let mut boundary = AntigravitySteerBoundary::default();
-        assert!(!boundary.observe_update(&json!({"sessionUpdate": "usage_update"})));
-        boundary.note_steer_sent();
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "usage_update"})),
+            SteerBoundaryAction::None
+        );
+
+        // With active assistant output, steer is deferred until usage_update closes the prior reply.
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
+            SteerBoundaryAction::None
+        );
+        assert_eq!(
+            boundary.on_steer_queued(),
+            SteerQueueAction::DeferUntilBoundary
+        );
         assert!(boundary.is_active());
-        assert!(!boundary.observe_update(&json!({"sessionUpdate": "agent_message_chunk"})));
-        assert!(boundary.observe_update(&json!({"sessionUpdate": "usage_update"})));
+        assert!(boundary.has_deferred());
+
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
+            SteerBoundaryAction::None
+        );
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "usage_update"})),
+            SteerBoundaryAction::FinalizePriorAndReleaseSteer
+        );
+        assert!(!boundary.has_deferred());
         assert!(boundary.boundary_crossed());
-        boundary.note_steer_settled();
+
+        // Subsequent steered reply also finalizes cleanly at its usage_update.
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
+            SteerBoundaryAction::None
+        );
+        assert_eq!(
+            boundary.on_session_update(&json!({"sessionUpdate": "usage_update"})),
+            SteerBoundaryAction::FinalizeReplySegment
+        );
+
+        boundary.on_steer_settled();
         assert!(!boundary.is_active());
         assert!(!boundary.boundary_crossed());
     }
@@ -1277,23 +1753,49 @@ mod tests {
             "status": "completed"
         });
         assert!(!tracker.transform("root-1", &mut followup));
+        assert!(
+            tracker.tracked.is_empty(),
+            "terminal update_steps entry must be evicted from tracked set"
+        );
     }
 
     #[test]
-    fn client_view_file_read_repair_marks_served_reads_completed() {
+    fn client_view_file_read_repair_closes_open_reads_and_repairs_stale_updates() {
         let mut repair = AntigravityReadRepair::default();
-        repair.record_attempt("/repo/src/lib.rs", true);
 
+        // Case 1: tool_call arrives first, then fs/read_text_file completes -> proactive synthetic closure.
+        let mut open = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read-1",
+            "title": "Running client_view_file",
+            "status": "in_progress",
+            "locations": [{"path": "/repo/src/main.rs"}]
+        });
+        repair.repair_update("root-1", &mut open);
+        assert_eq!(open["status"], "in_progress");
+        assert_eq!(
+            repair.record_attempt("/repo/src/main.rs", true),
+            Some(("root-1".into(), "read-1".into()))
+        );
+
+        // Case 2: fs/read_text_file completes before a failed tool_call_update arrives.
+        assert_eq!(repair.record_attempt("/repo/src/lib.rs", true), None);
         let mut update = json!({
             "sessionUpdate": "tool_call_update",
+            "toolCallId": "read-2",
             "title": "Running client_view_file",
             "status": "failed",
             "locations": [{"path": "/repo/src/lib.rs"}],
             "rawOutput": {"error": "stale failure"}
         });
-        repair.repair_update(&mut update);
+        repair.repair_update("root-1", &mut update);
         assert_eq!(update["status"], "completed");
         assert!(update.get("rawOutput").is_none());
+
+        repair.reset();
+        assert!(repair.open_reads.is_empty());
+        assert!(repair.early_outcomes.is_empty());
+        assert!(repair.served_paths.is_empty());
     }
 
     #[test]
@@ -1326,13 +1828,14 @@ mod tests {
             json!({"outcome": {"outcome": "cancelled"}})
         );
 
+        let long_name = format!("Allow {}", "x".repeat(300));
         let mut warned = json!({
             "toolCall": {"toolCallId": "tc-1", "title": "Run shell", "rawInput": {"cmd": "rm -rf"}},
             "options": [
                 {
                     "optionId": "allow",
-                    "name": "Allow once",
-                    "_meta": {"agy.security.warning": "Destructive filesystem operation"}
+                    "name": long_name,
+                    "_meta": {"agy.security.warning": {"title": "Destructive filesystem operation"}}
                 }
             ]
         });
@@ -1341,12 +1844,76 @@ mod tests {
             warned["options"][0]["name"]
                 .as_str()
                 .unwrap()
-                .contains("Destructive filesystem operation")
+                .starts_with("[Security warning: Destructive filesystem operation] ")
         );
         assert_eq!(
             warned["toolCall"]["rawInput"]["securityWarning"],
             "Destructive filesystem operation"
         );
+    }
+
+    #[test]
+    fn antigravity_ask_question_form_folds_other_and_roundtrips_one_based_consts() {
+        let mut params = json!({
+            "mode": "form",
+            "message": "Questions",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q2_other": {"type": "string", "title": "Other"},
+                    "q1": {
+                        "type": "string",
+                        "title": "Framework?",
+                        "oneOf": [
+                            {"const": "1", "title": "Rust"},
+                            {"const": "2", "title": "Go"},
+                            {"const": "3", "title": "Other"}
+                        ]
+                    },
+                    "q1_other": {"type": "string", "title": "Other"},
+                    "q2": {
+                        "type": "array",
+                        "title": "Targets?",
+                        "items": {
+                            "type": "string",
+                            "oneOf": [
+                                {"const": "1", "title": "Linux"},
+                                {"const": "2", "title": "macOS"},
+                                {"const": "3", "title": "Other"}
+                            ]
+                        }
+                    }
+                },
+                "required": ["q2", "q1"]
+            }
+        });
+        let form = AntigravityAskQuestionForm::prepare(&mut params);
+        assert!(!form.is_empty());
+
+        // Companion qN_other fields are annotated for folding in Agena's elicitation layer.
+        assert_eq!(
+            params["requestedSchema"]["properties"]["q1_other"]["_meta"]["customAnswer"],
+            json!({"isCustomAnswer": true, "questionId": "q1"})
+        );
+        assert_eq!(
+            params["requestedSchema"]["properties"]["q2_other"]["_meta"]["customAnswer"],
+            json!({"isCustomAnswer": true, "questionId": "q2"})
+        );
+
+        // Labels and custom answers round-trip to 1-based consts + qN_other.
+        let mut reply = json!({
+            "action": "accept",
+            "content": {
+                "q1": "Rust",
+                "q1_other": "   ",
+                "q2": ["Linux", "FreeBSD"]
+            }
+        });
+        form.encode_reply(&mut reply);
+        assert_eq!(reply["content"]["q1"], "1");
+        assert!(reply["content"].get("q1_other").is_none());
+        assert_eq!(reply["content"]["q2"], json!(["1", "3"]));
+        assert_eq!(reply["content"]["q2_other"], "FreeBSD");
     }
 
     #[test]

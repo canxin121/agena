@@ -867,7 +867,7 @@ struct RootMcpCall {
 struct TrackedAntigravityChild {
     alive: bool,
     last_activity_seq: u64,
-    last_raw_hints: Vec<NormalizedMcpHint>,
+    last_seen_seq: u64,
     available_hints: std::collections::VecDeque<NormalizedMcpHint>,
 }
 
@@ -950,10 +950,7 @@ impl McpSubagentRouter {
             .is_empty()
     }
 
-    fn update_antigravity_children(
-        &self,
-        children: Vec<acp::antigravity::ActiveAntigravityChild>,
-    ) {
+    fn update_antigravity_children(&self, children: Vec<acp::antigravity::ActiveAntigravityChild>) {
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if children.is_empty() {
@@ -961,38 +958,35 @@ impl McpSubagentRouter {
             } else {
                 let mut seen = std::collections::HashSet::with_capacity(children.len());
                 for child in children {
-                    let normalized_hints: Vec<NormalizedMcpHint> = child
-                        .recent_mcp_hints
-                        .into_iter()
-                        .filter_map(|hint| {
+                    seen.insert(child.native_id.clone());
+                    let tracked = state.children.entry(child.native_id).or_default();
+                    tracked.alive = child.alive;
+                    tracked.last_activity_seq = child.last_activity_seq;
+                    if !child.alive {
+                        tracked.available_hints.clear();
+                        if let Some(max_seq) = child.recent_mcp_hints.iter().map(|h| h.seq).max() {
+                            tracked.last_seen_seq = tracked.last_seen_seq.max(max_seq);
+                        }
+                    } else {
+                        for hint in child.recent_mcp_hints {
+                            if hint.seq <= tracked.last_seen_seq {
+                                continue;
+                            }
+                            tracked.last_seen_seq = hint.seq;
                             let mcp_function = normalize_mcp_function_name(&hint.mcp_function);
                             if mcp_function.is_empty() {
-                                return None;
+                                continue;
                             }
                             let target_tool = hint
                                 .target_tool
                                 .as_deref()
                                 .map(normalize_target_tool_name)
                                 .filter(|value| !value.is_empty());
-                            Some(NormalizedMcpHint {
+                            tracked.available_hints.push_back(NormalizedMcpHint {
                                 mcp_function,
                                 target_tool,
-                            })
-                        })
-                        .collect();
-                    seen.insert(child.native_id.clone());
-                    let tracked = state.children.entry(child.native_id).or_default();
-                    tracked.alive = child.alive;
-                    tracked.last_activity_seq = child.last_activity_seq;
-                    if !child.alive || normalized_hints.is_empty() {
-                        tracked.available_hints.clear();
-                        tracked.last_raw_hints = normalized_hints;
-                    } else {
-                        let overlap = hint_overlap_len(&tracked.last_raw_hints, &normalized_hints);
-                        tracked
-                            .available_hints
-                            .extend(normalized_hints[overlap..].iter().cloned());
-                        tracked.last_raw_hints = normalized_hints;
+                            });
+                        }
                     }
                 }
                 state.children.retain(|id, _| seen.contains(id));
@@ -1006,10 +1000,16 @@ impl McpSubagentRouter {
     }
 
     fn set_refresh_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
-        *self
-            .refresh_hook
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = hook;
+        *self.refresh_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn has_refresh_listener(&self) -> bool {
+        Arc::strong_count(&self.refresh_notify) > 1
+            || self
+                .refresh_hook
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
     }
 
     fn request_refresh(&self) {
@@ -1047,24 +1047,27 @@ impl McpSubagentRouter {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
+            let has_refresh = self.has_refresh_listener();
             let should_wait = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if !state.children.values().any(|child| child.alive) {
-                    return None;
-                }
                 let root_matches =
                     root_matches_request(&state.root_mcp_calls, &req_fn, req_tool.as_deref());
-                if !root_matches
+                if root_matches {
+                    return None;
+                }
+                let has_alive = state.children.values().any(|child| child.alive);
+                if !has_alive && !has_refresh {
+                    return None;
+                }
+                if has_alive
                     && let Some(matched) =
                         try_consume_strong_match(&mut state.children, &req_fn, req_tool.as_deref())
                 {
                     return Some(matched);
                 }
-                if root_matches {
-                    return None;
-                }
                 if tokio::time::Instant::now() >= deadline {
-                    if state.root_mcp_calls.is_empty()
+                    if has_alive
+                        && state.root_mcp_calls.is_empty()
                         && let Some(matched) = try_consume_unique_weak_match(
                             &mut state.children,
                             &req_fn,
@@ -1159,16 +1162,6 @@ fn normalize_target_tool_name(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn hint_overlap_len(previous: &[NormalizedMcpHint], current: &[NormalizedMcpHint]) -> usize {
-    let max_overlap = previous.len().min(current.len());
-    for len in (1..=max_overlap).rev() {
-        if previous[previous.len() - len..] == current[..len] {
-            return len;
-        }
-    }
-    0
-}
-
 fn root_matches_request(
     root_calls: &std::collections::HashMap<String, RootMcpCall>,
     req_fn: &str,
@@ -1221,16 +1214,17 @@ fn try_consume_unique_weak_match(
     req_tool: Option<&str>,
 ) -> Option<String> {
     req_tool?;
-    let mut matches = children
-        .iter()
-        .filter(|(_, child)| child.alive)
-        .filter_map(|(native_id, child)| {
-            let hint_index = child
-                .available_hints
-                .iter()
-                .position(|hint| hint.mcp_function == req_fn && hint.target_tool.is_none())?;
-            Some((native_id.clone(), hint_index))
-        });
+    let mut matches =
+        children
+            .iter()
+            .filter(|(_, child)| child.alive)
+            .filter_map(|(native_id, child)| {
+                let hint_index = child
+                    .available_hints
+                    .iter()
+                    .position(|hint| hint.mcp_function == req_fn && hint.target_tool.is_none())?;
+                Some((native_id.clone(), hint_index))
+            });
     let (native_id, hint_index) = matches.next()?;
     if matches.next().is_some() {
         return None;
@@ -1298,7 +1292,8 @@ impl ExternalTurn {
 
     #[allow(dead_code)]
     fn note_root_mcp_tool_start(&self, call_id: &str) {
-        self.mcp_router.note_root_mcp_tool_start(call_id, None, None);
+        self.mcp_router
+            .note_root_mcp_tool_start(call_id, None, None);
     }
 
     fn note_root_mcp_tool_from_update(&self, call_id: &str, name: Option<&str>, update: &Value) {
@@ -1310,10 +1305,7 @@ impl ExternalTurn {
         self.mcp_router.note_root_mcp_tool_finish(call_id);
     }
 
-    fn update_antigravity_children(
-        &self,
-        children: Vec<acp::antigravity::ActiveAntigravityChild>,
-    ) {
+    fn update_antigravity_children(&self, children: Vec<acp::antigravity::ActiveAntigravityChild>) {
         self.mcp_router.update_antigravity_children(children);
     }
 
@@ -2190,6 +2182,7 @@ mod permission_tests {
             alive: true,
             last_activity_seq: 10,
             recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                seq: 1,
                 mcp_function: "mcp_agena_62af60cf_tools_call".into(),
                 target_tool: Some("agena.fs.read".into()),
             }],
@@ -2221,6 +2214,7 @@ mod permission_tests {
     async fn mcp_router_consumes_hints_and_dedupes_repeated_polls() {
         let router = McpSubagentRouter::default();
         let single_hint = vec![acp::antigravity::AntigravityMcpHint {
+            seq: 1,
             mcp_function: "mcp__agena__tools_call".into(),
             target_tool: Some("mcp_agena_fs.read".into()),
         }];
@@ -2265,6 +2259,7 @@ mod permission_tests {
         // When a second real hint is appended on disk, only the new suffix is queued.
         let mut two_hints = single_hint;
         two_hints.push(acp::antigravity::AntigravityMcpHint {
+            seq: 2,
             mcp_function: "agena.tools_call".into(),
             target_tool: Some("fs.read".into()),
         });
@@ -2303,17 +2298,16 @@ mod permission_tests {
         let router_bg = router.clone();
         let responder = tokio::spawn(async move {
             refresh.notified().await;
-            router_bg.update_antigravity_children(vec![
-                acp::antigravity::ActiveAntigravityChild {
-                    native_id: "child-a".into(),
-                    alive: true,
-                    last_activity_seq: 2,
-                    recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
-                        mcp_function: "tools_call".into(),
-                        target_tool: Some("fs.grep".into()),
-                    }],
-                },
-            ]);
+            router_bg.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+                native_id: "child-a".into(),
+                alive: true,
+                last_activity_seq: 2,
+                recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    seq: 1,
+                    mcp_function: "tools_call".into(),
+                    target_tool: Some("fs.grep".into()),
+                }],
+            }]);
         });
 
         let start = tokio::time::Instant::now();
@@ -2455,6 +2449,7 @@ mod permission_tests {
                 alive: true,
                 last_activity_seq: 10,
                 recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    seq: 1,
                     mcp_function: "tools_call".into(),
                     target_tool: None,
                 }],
@@ -2464,6 +2459,7 @@ mod permission_tests {
                 alive: true,
                 last_activity_seq: 20,
                 recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    seq: 1,
                     mcp_function: "tools_call".into(),
                     target_tool: None,
                 }],
@@ -2488,6 +2484,7 @@ mod permission_tests {
             alive: true,
             last_activity_seq: 30,
             recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                seq: 1,
                 mcp_function: "tools_call".into(),
                 target_tool: None,
             }],
@@ -2514,5 +2511,108 @@ mod permission_tests {
                 .await,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_router_routes_over_20_consecutive_identical_tool_calls_by_seq() {
+        let router = McpSubagentRouter::default();
+        let mut window = std::collections::VecDeque::new();
+        for seq in 1..=24u64 {
+            if window.len() >= 16 {
+                window.pop_front();
+            }
+            window.push_back(acp::antigravity::AntigravityMcpHint {
+                seq,
+                mcp_function: "tools_call".into(),
+                target_tool: Some("fs.read".into()),
+            });
+            router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+                native_id: "child-loop".into(),
+                alive: true,
+                last_activity_seq: seq,
+                recent_mcp_hints: window.iter().cloned().collect(),
+            }]);
+            let routed = router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await;
+            assert_eq!(
+                routed.as_deref(),
+                Some("child-loop"),
+                "identical MCP call #{seq} must route cleanly past 16-item ring cap"
+            );
+        }
+        // Without a new seq, no extra hint should remain.
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_router_triggers_refresh_when_no_children_discovered_yet() {
+        let router = Arc::new(McpSubagentRouter::default());
+        let refresh = router.refresh_notify();
+        let router_bg = router.clone();
+        let responder = tokio::spawn(async move {
+            refresh.notified().await;
+            router_bg.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+                native_id: "child-newly-discovered".into(),
+                alive: true,
+                last_activity_seq: 1,
+                recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    seq: 1,
+                    mcp_function: "tools_call".into(),
+                    target_tool: Some("fs.read".into()),
+                }],
+            }]);
+        });
+
+        let start = tokio::time::Instant::now();
+        let routed = router
+            .resolve(
+                "tools_call",
+                Some("fs.read"),
+                std::time::Duration::from_millis(500),
+            )
+            .await;
+        responder.await.expect("refresh responder joined");
+        assert_eq!(routed.as_deref(), Some("child-newly-discovered"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "expected immediate discovery via refresh signal, took {:?}",
+            start.elapsed()
+        );
+
+        // When root has an in-flight matching call and no children are alive,
+        // resolve returns None immediately without waiting for the grace window.
+        let router_root = McpSubagentRouter::default();
+        let _keep_refresh = router_root.refresh_notify();
+        router_root.note_root_mcp_tool_start(
+            "root-1",
+            Some("mcp_agena_tools_call"),
+            Some("fs.read"),
+        );
+        let start_root = tokio::time::Instant::now();
+        assert_eq!(
+            router_root
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(500),
+                )
+                .await,
+            None
+        );
+        assert!(start_root.elapsed() < std::time::Duration::from_millis(100));
     }
 }

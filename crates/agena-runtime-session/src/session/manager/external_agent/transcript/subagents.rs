@@ -5,18 +5,18 @@ use agena_domain::{
     SessionRelationKind,
 };
 use agena_storage::kernel::{
-    AgentExecutionLimits, AttemptGeneration, AttemptHandle, ExecutionPhase,
-    RoundHandle, SessionAgentConfiguration, SessionConfiguration, SessionConfigurationChange,
-    TextOutput, ToolHandle, ToolPhase, ToolStart,
+    AgentExecutionLimits, AttemptGeneration, AttemptHandle, ExecutionPhase, RoundHandle,
+    SessionAgentConfiguration, SessionConfiguration, SessionConfigurationChange, TextOutput,
+    ToolHandle, ToolPhase, ToolStart,
 };
 use serde_json::Value;
 
+use super::super::ExternalTurn;
 use super::{
     NativeMedia, NativeTool, NativeToolBody, TITLE_BYTES, TOOL_OUTPUT_BYTES, bounded,
     build_external_agent_notice_part, extract_acp_tool_name, is_injected_agena_mcp_tool_name,
     native_tool_title, publish_media_reply_to, resource_label,
 };
-use super::super::ExternalTurn;
 use crate::session::manager::{
     AppError, ExecutionId, RequestId, SessionId,
     external_agent::{ExternalAgentState, kernel_error},
@@ -107,16 +107,15 @@ impl ChildMirrors {
             return Ok((Some(sid), false));
         }
 
-        let parent_session_id = if child.parent_id != root
-            && state.details.subagents.contains_key(&child.parent_id)
-        {
-            Box::pin(self.ensure_session(turn, root, &child.parent_id, state))
-                .await?
-                .0
-                .unwrap_or(turn.control.session)
-        } else {
-            turn.control.session
-        };
+        let parent_session_id =
+            if child.parent_id != root && state.details.subagents.contains_key(&child.parent_id) {
+                Box::pin(self.ensure_session(turn, root, &child.parent_id, state))
+                    .await?
+                    .0
+                    .unwrap_or(turn.control.session)
+            } else {
+                turn.control.session
+            };
 
         let parent_meta = read_with_busy_retry(parent_session_id, "acp_subagent_parent", || {
             turn.manager.kernel().reader.metadata(parent_session_id)
@@ -220,27 +219,12 @@ impl ChildMirrors {
             mirror.title = next_name.clone();
         }
 
-        let mut next_agent = mirror.agent_config.clone();
-        if mirror.agent_config.status.is_terminal() {
-            if !next_status.is_terminal() {
-                next_agent.status = AgentStatus::Running;
-                next_agent.started_at_ms = Some(
-                    unix_now_ms().max(mirror.agent_config.started_at_ms.unwrap_or(0) + 1),
-                );
-                next_agent.finished_at_ms = None;
-                next_agent.failure = None;
-            }
-        } else {
-            next_agent.status = next_status;
-            next_agent.failure = next_failure;
-            if next_status.is_terminal() {
-                if next_agent.finished_at_ms.is_none() {
-                    next_agent.finished_at_ms = Some(unix_now_ms());
-                }
-            } else {
-                next_agent.finished_at_ms = None;
-            }
-        }
+        let next_agent = reconcile_agent_config(
+            &mirror.agent_config,
+            next_status,
+            next_failure,
+            unix_now_ms(),
+        );
 
         if next_agent != mirror.agent_config {
             let command = RequestId::new();
@@ -262,7 +246,12 @@ impl ChildMirrors {
         if next_status.is_terminal() {
             let phase = execution_phase_for_status(next_status);
             mirror
-                .finish_active_run(turn, &state.details, phase, tool_phase_for_status(next_status))
+                .finish_active_run(
+                    turn,
+                    &state.details,
+                    phase,
+                    tool_phase_for_status(next_status),
+                )
                 .await?;
         }
         Ok(state_changed)
@@ -367,8 +356,9 @@ impl ChildMirrors {
             let name = extract_acp_tool_name(update);
             if name.is_some_and(|name| {
                 name.starts_with("mcp__agena__") || is_injected_agena_mcp_tool_name(name)
-            }) || crate::session::manager::external_agent::is_injected_agena_mcp_tool_call(update)
-            {
+            }) || crate::session::manager::external_agent::is_injected_agena_mcp_tool_call(
+                update,
+            ) {
                 run.tools.insert(key, None);
                 return Ok(state_changed);
             }
@@ -578,9 +568,8 @@ impl ChildMirrors {
             mirror
                 .finish_active_run(turn, &state.details, exec_phase, tool_phase)
                 .await?;
-            let is_still_background = child.is_some_and(|c| {
-                matches!(c.state.as_deref(), Some("running" | "requires_action"))
-            });
+            let is_still_background = child
+                .is_some_and(|c| matches!(c.state.as_deref(), Some("running" | "requires_action")));
             if !is_still_background && !mirror.agent_config.status.is_terminal() {
                 let mut next_agent = mirror.agent_config.clone();
                 next_agent.status = if succeeded {
@@ -595,10 +584,11 @@ impl ChildMirrors {
                     ..Default::default()
                 };
                 let _ = persist(|| {
-                    turn.manager
-                        .kernel()
-                        .sessions
-                        .configure(command, mirror.session_id, change.clone())
+                    turn.manager.kernel().sessions.configure(
+                        command,
+                        mirror.session_id,
+                        change.clone(),
+                    )
                 })
                 .await;
                 mirror.agent_config = next_agent;
@@ -830,6 +820,40 @@ fn build_agent_config(
     }
 }
 
+fn reconcile_agent_config(
+    current: &SessionAgentConfiguration,
+    next_status: AgentStatus,
+    next_failure: Option<agena_failure::Failure>,
+    now_ms: i64,
+) -> SessionAgentConfiguration {
+    let mut next_agent = current.clone();
+    if current.status.is_terminal() {
+        if !next_status.is_terminal() {
+            next_agent.status = AgentStatus::Running;
+            next_agent.started_at_ms = Some(now_ms.max(current.started_at_ms.unwrap_or(0) + 1));
+            next_agent.finished_at_ms = None;
+            next_agent.failure = None;
+        } else if next_status != current.status || next_failure != current.failure {
+            next_agent.status = next_status;
+            next_agent.failure = next_failure;
+            if next_agent.finished_at_ms.is_none() {
+                next_agent.finished_at_ms = Some(now_ms);
+            }
+        }
+    } else {
+        next_agent.status = next_status;
+        next_agent.failure = next_failure;
+        if next_status.is_terminal() {
+            if next_agent.finished_at_ms.is_none() {
+                next_agent.finished_at_ms = Some(now_ms);
+            }
+        } else {
+            next_agent.finished_at_ms = None;
+        }
+    }
+    next_agent
+}
+
 fn map_subagent_status(state: Option<&str>) -> AgentStatus {
     match state.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("running" | "in_progress" | "requires_action") | None => AgentStatus::Running,
@@ -913,5 +937,60 @@ fn extract_content_text(content: &Value) -> String {
             )
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_config(
+        status: AgentStatus,
+        failure: Option<agena_failure::Failure>,
+    ) -> SessionAgentConfiguration {
+        SessionAgentConfiguration {
+            origin_message_id: None,
+            name: "worker".to_owned(),
+            status,
+            started_at_ms: Some(1_000),
+            finished_at_ms: status.is_terminal().then_some(2_000),
+            failure,
+            limits: AgentExecutionLimits::default(),
+            assignment: Default::default(),
+        }
+    }
+
+    #[test]
+    fn reconcile_agent_config_allows_terminal_to_terminal_status_and_failure_updates() {
+        let completed = base_config(AgentStatus::Completed, None);
+        let err = subagent_failure("late error");
+        let failed =
+            reconcile_agent_config(&completed, AgentStatus::Failed, Some(err.clone()), 3_000);
+        assert_eq!(failed.status, AgentStatus::Failed);
+        assert_eq!(failed.failure, Some(err));
+        assert_eq!(failed.finished_at_ms, Some(2_000));
+
+        let cancelled = reconcile_agent_config(&completed, AgentStatus::Cancelled, None, 3_500);
+        assert_eq!(cancelled.status, AgentStatus::Cancelled);
+        assert_eq!(cancelled.failure, None);
+
+        let updated_err = subagent_failure("more specific error");
+        let failed_again = reconcile_agent_config(
+            &failed,
+            AgentStatus::Failed,
+            Some(updated_err.clone()),
+            4_000,
+        );
+        assert_eq!(failed_again.status, AgentStatus::Failed);
+        assert_eq!(failed_again.failure, Some(updated_err));
+
+        let unchanged = reconcile_agent_config(&completed, AgentStatus::Completed, None, 5_000);
+        assert_eq!(unchanged, completed);
+
+        let rewoken = reconcile_agent_config(&failed, AgentStatus::Running, None, 6_000);
+        assert_eq!(rewoken.status, AgentStatus::Running);
+        assert_eq!(rewoken.finished_at_ms, None);
+        assert_eq!(rewoken.failure, None);
+        assert_eq!(rewoken.started_at_ms, Some(6_000));
     }
 }

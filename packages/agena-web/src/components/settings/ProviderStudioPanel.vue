@@ -2119,10 +2119,25 @@ watch(
   () => resetStartForm(),
 )
 
-useSettingsDraftGuard(
-  () => providerDirty.value,
-  st('Discard unsaved provider changes?'),
-)
+useSettingsDraftGuard({
+  dirty: () => providerDirty.value,
+  busy: () => mutationBusy.value,
+  unload: () => providerDirty.value || saving.value,
+  dialog: () => ({ title: st('Discard unsaved provider changes?') }),
+  sameTarget: (to, from) => {
+    const viewOf = (value: unknown) => {
+      const raw = String((Array.isArray(value) ? value[0] : value) || '')
+        .trim()
+        .toLowerCase()
+      return !raw || ['default-models', 'provider-studio', 'model-settings', 'defaults', 'approval-model'].includes(raw)
+        ? 'default-models'
+        : raw
+    }
+    return to.path === from.path && viewOf(to.query.view) === viewOf(from.query.view)
+  },
+})
+
+defineExpose({ refresh: refreshActiveProvider })
 
 onMounted(async () => {
   try {

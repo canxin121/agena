@@ -21,6 +21,7 @@ import { mutateModelConfiguration, mutateModelConfigurationNoContent } from '../
 import { effectiveProviderToolMode } from '../src/lib/providerToolMode'
 import { sortedThinkingModeNames } from '../src/lib/thinkingModeOrdering'
 import type { PluginSettingsContract, PluginSettingsNode } from '../src/lib/pluginOperations'
+import { setupSettingsDraftGuard } from './helpers/setupSettingsDraftGuard'
 
 const source = readFileSync(new URL('../src/components/settings/ProviderStudioPanel.vue', import.meta.url), 'utf8')
 const script = compileScript(parse(source).descriptor, { id: 'provider-studio', inlineTemplate: true }).content
@@ -29,16 +30,20 @@ const st = (key: string, params?: SettingsTextParams) => settingsTextForLocale('
 const originalFetch = globalThis.fetch
 const scopes: vue.EffectScope[] = []
 let originalLocale = i18n.global.locale.value
+let savedWindowDescriptor: PropertyDescriptor | undefined
 
 beforeEach(() => {
   originalLocale = i18n.global.locale.value
   i18n.global.locale.value = 'en-US'
+  savedWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
 })
 
 afterEach(() => {
   globalThis.fetch = originalFetch
   i18n.global.locale.value = originalLocale
   for (const scope of scopes.splice(0)) scope.stop()
+  if (savedWindowDescriptor) Object.defineProperty(globalThis, 'window', savedWindowDescriptor)
+  else delete (globalThis as { window?: unknown }).window
 })
 
 const coreNoneMethod: authStudio.AuthMethodDescriptor = {
@@ -271,20 +276,42 @@ async function openStudio(
     throw new Error(`Unexpected Provider Studio request ${url.pathname}`)
   }) as typeof fetch
 
-  const mounted: (() => Promise<void>)[] = []
+  const mounted: (() => unknown)[] = []
+  const leaveGuards: ((to: { path: string; query: Record<string, unknown> }) => unknown)[] = []
+  const updateGuards: ((
+    to: { path: string; query: Record<string, unknown> },
+    from: { path: string; query: Record<string, unknown> },
+  ) => unknown)[] = []
+  const confirmCalls: unknown[] = []
+  let confirmResult = true
+  let exposed: Record<string, unknown> = {}
   const scope = vue.effectScope()
   scopes.push(scope)
   const imports: Record<string, unknown> = {
     vue: {
       ...vue,
       useId: () => 'studio',
-      onMounted: (fn: () => Promise<void>) => mounted.push(fn),
+      onMounted: (fn: () => unknown) => mounted.push(fn),
       onBeforeUnmount() {},
+    },
+    'vue-router': {
+      onBeforeRouteLeave: (fn: (to: { path: string; query: Record<string, unknown> }) => unknown) => leaveGuards.push(fn),
+      onBeforeRouteUpdate: (
+        fn: (
+          to: { path: string; query: Record<string, unknown> },
+          from: { path: string; query: Record<string, unknown> },
+        ) => unknown,
+      ) => updateGuards.push(fn),
     },
     '@remixicon/vue': new Proxy({}, { get: (_, name) => ({ name }) }),
     '@/i18n/settingsText': { settingsText: st },
     '@/lib/api': api,
-    '@/lib/appConfirm': { confirmAction: async () => true },
+    '@/lib/appConfirm': {
+      confirmAction: async (options: unknown) => {
+        confirmCalls.push(options)
+        return confirmResult
+      },
+    },
     '@/lib/modelConfigurationApi': { mutateModelConfiguration, mutateModelConfigurationNoContent },
     '@/lib/providerToolMode': { effectiveProviderToolMode },
     '@/lib/thinkingModeOrdering': { sortedThinkingModeNames },
@@ -296,10 +323,20 @@ async function openStudio(
     './providerStudioPresets': presets,
     './useProviderAuthFlow': { useProviderAuthFlow },
     './providerStudioUserAgent': userAgents,
-    './useSettingsDraftGuard': { useSettingsDraftGuard() {} },
+  }
+  setupSettingsDraftGuard(imports)
+  const currentWindow = (globalThis as { window?: { addEventListener?: unknown; removeEventListener?: unknown } }).window
+  if (!currentWindow || typeof currentWindow.addEventListener !== 'function') {
+    ;(globalThis as { window?: unknown }).window = {
+      ...(currentWindow ?? {}),
+      addEventListener() {},
+      removeEventListener() {},
+    }
   }
   type Render = (context: { $st: typeof st }, cache: unknown[]) => vue.VNode
-  const module = { exports: {} as { default: { setup: (props: object, context: { expose: () => void }) => Render } } }
+  const module = {
+    exports: {} as { default: { setup: (props: object, context: { expose: (v: Record<string, unknown>) => void }) => Render } },
+  }
   new Function('require', 'module', 'exports', compiled)(
     (id: string) => {
       if (id.endsWith('.vue')) return { __esModule: true, default: { name: id.split('/').at(-1)!.slice(0, -4) } }
@@ -309,7 +346,13 @@ async function openStudio(
     module,
     module.exports,
   )
-  const render = scope.run(() => module.exports.default.setup({}, { expose() {} }))!
+  const render = scope.run(() =>
+    module.exports.default.setup({}, {
+      expose(value) {
+        exposed = value
+      },
+    }),
+  )!
   await Promise.all(mounted.map((onMounted) => onMounted()))
 
   function panelNodes() {
@@ -389,6 +432,26 @@ async function openStudio(
       panelNodes().find((node) => node.props?.['data-adapter-toggle'] === adapterId)!.props!.onClick(),
     action: buttonByText,
     saveBar: () => panelNodes().find((node) => componentName(node) === 'SettingsSaveBar'),
+    exposed,
+    confirmCalls,
+    setConfirmResult: (next: boolean) => {
+      confirmResult = next
+    },
+    runRouteUpdate: async (
+      to: { path: string; query: Record<string, unknown> },
+      from: { path: string; query: Record<string, unknown> },
+    ) => {
+      for (const guard of updateGuards) {
+        if ((await guard(to, from)) === false) return false
+      }
+      return true
+    },
+    runRouteLeave: async (to: { path: string; query: Record<string, unknown> }) => {
+      for (const guard of leaveGuards) {
+        if ((await guard(to)) === false) return false
+      }
+      return true
+    },
   }
 }
 
@@ -1256,4 +1319,30 @@ test('built-in non-API-key auth uses verb button labels and collapses login form
 
   ui.action('Re-authenticate').props!.onClick()
   expect(ui.action('Save AWS credentials')).toBeDefined()
+})
+
+test('settings draft guard allows sidebar route navigation when clean and prompts when dirty', async () => {
+  const ui = await openStudio([provider('example', gatewayMethod, { openai_responses: responsesUserAgent })])
+  expect(typeof ui.exposed.refresh).toBe('function')
+
+  const fromDefault = { path: '/settings/models-providers', query: { view: 'default-models' } }
+  const toPermissions = { path: '/settings/permissions', query: { view: 'access' } }
+  const toSameAlias = { path: '/settings/models-providers', query: { view: 'provider-studio' } }
+
+  expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(true)
+  expect(await ui.runRouteLeave({ path: '/chat', query: {} })).toBe(true)
+  expect(ui.confirmCalls).toHaveLength(0)
+
+  ui.type('openai_responses', 'Dirty/2.0')
+  expect(await ui.runRouteUpdate(toSameAlias, fromDefault)).toBe(true)
+  expect(ui.confirmCalls).toHaveLength(0)
+
+  ui.setConfirmResult(false)
+  expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(false)
+  expect(ui.confirmCalls).toEqual([
+    expect.objectContaining({ title: 'Discard unsaved provider changes?' }),
+  ])
+
+  ui.setConfirmResult(true)
+  expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(true)
 })

@@ -70,6 +70,7 @@ import {
   ACP_PROJECT_SESSIONS_PAGE_SIZE,
   acpDirectoryActivityState,
   clampAcpPage,
+  collectAcpSubtreeSessionIds,
   deriveLocalAcpSessionState,
   filterAcpDirectories,
   findAcpTreeRowPage,
@@ -78,6 +79,7 @@ import {
   paginateAcpTreeRows,
   parseTimestampMs,
   shouldShowAcpLoadMore,
+  syncLiveAcpSubagentsToChildSessions,
   type AcpChildSessionInput,
   type AcpConversationRow as AcpConversationRowModel,
   type AcpDraftSession,
@@ -133,6 +135,8 @@ const expandedDirectoryIds = ref<Set<string>>(
 const projectStates = reactive<Record<string, ProjectState>>({})
 const readControllers = new Map<string, AbortController>()
 const watchControllers = new Map<string, AbortController>()
+const childRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const childRefreshControllers = new Map<string, AbortController>()
 const refreshPendingIds = new Set<string>()
 
 // Unified draft & native<->ephemeral session linkage
@@ -257,6 +261,13 @@ function abortProjectRequests(workspaceId: string) {
   readControllers.delete(workspaceId)
   watchControllers.get(workspaceId)?.abort()
   watchControllers.delete(workspaceId)
+  const childTimer = childRefreshTimers.get(workspaceId)
+  if (childTimer !== undefined) {
+    clearTimeout(childTimer)
+    childRefreshTimers.delete(workspaceId)
+  }
+  childRefreshControllers.get(workspaceId)?.abort()
+  childRefreshControllers.delete(workspaceId)
   refreshPendingIds.delete(workspaceId)
 }
 
@@ -265,6 +276,10 @@ function abortAllProjectRequests() {
   readControllers.clear()
   for (const controller of watchControllers.values()) controller.abort()
   watchControllers.clear()
+  for (const timer of childRefreshTimers.values()) clearTimeout(timer)
+  childRefreshTimers.clear()
+  for (const controller of childRefreshControllers.values()) controller.abort()
+  childRefreshControllers.clear()
   refreshPendingIds.clear()
 }
 
@@ -346,6 +361,7 @@ function toAcpChildSessionInput(session: Session): AcpChildSessionInput | null {
     updatedAtMs,
     state: session.state ? sessionStateKind(session.state) : null,
     executionStatus: execution?.status ?? null,
+    agentStatus: typeof session.agent_status === 'string' ? session.agent_status : null,
     isSubagent: session.relation_kind === 'subagent' || session.is_subagent === true,
   }
 }
@@ -359,10 +375,24 @@ function childInputsForProject(workspaceId: string): AcpChildSessionInput[] {
     if (session.workspace_id !== numericWorkspaceId || session.external_agent !== agent.value) return
     const input = toAcpChildSessionInput(session)
     if (!input) return
-    byId.set(input.id, input)
-  }
-  for (const session of projectStates[workspaceId]?.childSessions ?? []) {
-    addSession(session)
+    const existing = byId.get(input.id)
+    if (!existing) {
+      byId.set(input.id, input)
+      return
+    }
+    if (input.updatedAtMs >= existing.updatedAtMs) {
+      byId.set(input.id, {
+        ...input,
+        agentStatus: input.agentStatus ?? existing.agentStatus,
+        executionStatus: input.executionStatus ?? existing.executionStatus,
+      })
+    } else {
+      byId.set(input.id, {
+        ...existing,
+        agentStatus: existing.agentStatus ?? input.agentStatus,
+        executionStatus: existing.executionStatus ?? input.executionStatus,
+      })
+    }
   }
   for (const session of chat.sessions ?? []) {
     addSession(session)
@@ -370,7 +400,14 @@ function childInputsForProject(workspaceId: string): AcpChildSessionInput[] {
   if (current.value) {
     addSession(current.value)
   }
+  for (const session of projectStates[workspaceId]?.childSessions ?? []) {
+    addSession(session)
+  }
   return [...byId.values()]
+}
+
+function projectHasMoreSessions(st: ProjectState | undefined): boolean {
+  return Boolean(st?.cursor || (st?.loading && !st?.loaded))
 }
 
 const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() => {
@@ -390,6 +427,7 @@ const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowMode
       expandedParentKeys: expandedParentKeys.value,
       collapsedParentKeys: collapsedParentKeys.value,
       activeSessionId: currentId.value,
+      hasMore: projectHasMoreSessions(st),
       query: '',
     })
   }
@@ -415,6 +453,7 @@ const rowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() =
       expandedParentKeys: expandedParentKeys.value,
       collapsedParentKeys: collapsedParentKeys.value,
       activeSessionId: currentId.value,
+      hasMore: projectHasMoreSessions(st),
       query: trimmed,
     })
   }
@@ -440,6 +479,7 @@ function rowsForProject(workspaceId: string, filterQuery?: string): AcpConversat
     expandedParentKeys: expandedParentKeys.value,
     collapsedParentKeys: collapsedParentKeys.value,
     activeSessionId: currentId.value,
+    hasMore: projectHasMoreSessions(st),
     query: filterQuery,
   })
 }
@@ -1048,42 +1088,65 @@ function cancelRename() {
   renameTarget.value = null
 }
 
+function removeDeletedSubtreeState(workspaceId: string, sessionIds: readonly string[]) {
+  if (!sessionIds.length) return
+  const idSet = new Set(sessionIds)
+  const st = projectStates[workspaceId]
+  if (st && st.childSessions.length > 0) {
+    st.childSessions = st.childSessions.filter((item) => !idSet.has(String(item.id)))
+  }
+  for (const sid of sessionIds) {
+    forgetAcpViewBinding(sid)
+    unlinkSession(sid)
+  }
+}
+
+async function closeDeletedSubtreeTabs(sessionIds: readonly string[]) {
+  if (!sessionIds.length) return
+  const idSet = new Set(sessionIds)
+  const activeWasDeleted = Boolean(currentId.value && idSet.has(currentId.value))
+  let closedActiveTab = false
+  for (const sid of sessionIds) {
+    const openTab = findOpenTabForSession(sid)
+    if (openTab) {
+      if (sid === currentId.value) closedActiveTab = true
+      ui.closeWorkspaceWindow(openTab.id)
+    }
+  }
+  if (activeWasDeleted && !closedActiveTab) {
+    await navigateToSession()
+  }
+}
+
 async function deleteRow(row: AcpConversationRowModel) {
   if (busyRowKey.value || !canDeleteRow(row)) return
   const effectiveSessionId = row.sessionId || (isRowSelected(row) ? currentId.value : '')
+  const workspaceKey = String(row.workspaceId)
+  const subtreeSessionIds = collectAcpSubtreeSessionIds(effectiveSessionId, [
+    ...(projectStates[workspaceKey]?.childSessions ?? []),
+    ...(chat.sessions ?? []),
+  ])
   busyRowKey.value = row.key
   try {
     if (row.kind === 'draft' && effectiveSessionId) {
-      forgetAcpViewBinding(effectiveSessionId)
       await chat.deleteSession(effectiveSessionId)
-      unlinkSession(effectiveSessionId)
-      const openTab = findOpenTabForSession(effectiveSessionId)
-      if (openTab) {
-        ui.closeWorkspaceWindow(openTab.id)
-      } else if (currentId.value === effectiveSessionId) {
-        await navigateToSession()
-      }
+      removeDeletedSubtreeState(workspaceKey, subtreeSessionIds)
+      await closeDeletedSubtreeTabs(subtreeSessionIds)
       return
     }
     if (row.nativeId) {
-      if (effectiveSessionId) forgetAcpViewBinding(effectiveSessionId)
       forgetAcpViewBindingsByNative(row.workspaceId, row.agent, row.nativeId)
       await deleteNativeAgentSession(row.workspaceId, row.agent, row.nativeId)
       toasts.push('success', String(t('chat.nativeAgent.deletedToast')))
-      if (effectiveSessionId) unlinkSession(effectiveSessionId)
-      await loadProject(String(row.workspaceId), false)
-      const openTab = effectiveSessionId ? findOpenTabForSession(effectiveSessionId) : null
-      if (openTab) {
-        ui.closeWorkspaceWindow(openTab.id)
-      } else if (effectiveSessionId && currentId.value === effectiveSessionId) {
-        await navigateToSession()
-      }
+      removeDeletedSubtreeState(workspaceKey, subtreeSessionIds)
+      await loadProject(workspaceKey, false)
+      await closeDeletedSubtreeTabs(subtreeSessionIds)
     }
   } catch (failure) {
     toasts.push('error', failure instanceof Error ? failure.message : String(failure))
   } finally {
     if (busyRowKey.value === row.key) busyRowKey.value = ''
-    refreshProjectWhenIdle(String(row.workspaceId))
+    refreshProjectWhenIdle(workspaceKey)
   }
 }
 
@@ -1430,7 +1493,96 @@ watch(
   { immediate: true },
 )
 
-// When a draft session starts running or finishes its first turn, promote it to its native entry.
+function scheduleChildSessionsRefresh(workspaceId: string) {
+  if (!workspaceId || isAgentUnavailable.value || lifetime.signal.aborted) return
+  const existingTimer = childRefreshTimers.get(workspaceId)
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer)
+  }
+  const targetAgent = agent.value
+  const timer = setTimeout(() => {
+    childRefreshTimers.delete(workspaceId)
+    if (lifetime.signal.aborted || agent.value !== targetAgent || isAgentUnavailable.value) return
+    childRefreshControllers.get(workspaceId)?.abort()
+    const controller = new AbortController()
+    childRefreshControllers.set(workspaceId, controller)
+    void chatApi
+      .listAcpSessions({
+        workspaceId: Number(workspaceId),
+        excludeSubagents: false,
+        limit: 200,
+        signal: controller.signal,
+      })
+      .then((sessions) => {
+        if (controller.signal.aborted || lifetime.signal.aborted || agent.value !== targetAgent) return
+        const st = ensureProjectState(workspaceId)
+        let nextChildren = sessions.filter(
+          (session) => session.external_agent === targetAgent && acpSessionParentId(session) !== null,
+        )
+        const activeSid = currentId.value
+        const activeSession = current.value
+        const liveSubagents = chat.selectedSessionExecution?.external_agent_details?.subagents
+        if (
+          activeSid &&
+          isAcpSessionId(activeSid) &&
+          activeSession?.workspace_id != null &&
+          String(activeSession.workspace_id) === workspaceId &&
+          activeSession.external_agent === targetAgent &&
+          liveSubagents
+        ) {
+          nextChildren = syncLiveAcpSubagentsToChildSessions({
+            existing: nextChildren,
+            parentSessionId: activeSid,
+            workspaceId: Number(workspaceId),
+            agent: targetAgent,
+            subagents: liveSubagents,
+          }).childSessions
+        }
+        st.childSessions = nextChildren
+      })
+      .catch(() => {
+        // Lightweight metadata refresh is best-effort; live state already rendered.
+      })
+      .finally(() => {
+        if (childRefreshControllers.get(workspaceId) === controller) {
+          childRefreshControllers.delete(workspaceId)
+        }
+      })
+  }, 250)
+  childRefreshTimers.set(workspaceId, timer)
+}
+
+// Real-time sync of active parent session's running/completed/failed/cancelled ACP subagents into sidebar tree.
+watch(
+  () => chat.selectedSessionExecution?.external_agent_details?.subagents,
+  (subagents) => {
+    const sid = currentId.value
+    const activeSession = current.value
+    if (!sid || !isAcpSessionId(sid) || !activeSession || !subagents) return
+    const wid = activeSession.workspace_id
+    const extAgent = activeSession.external_agent
+    if (wid == null || !extAgent || extAgent !== agent.value || isAgentUnavailable.value) return
+    const workspaceKey = String(wid)
+    const st = ensureProjectState(workspaceKey)
+    const synced = syncLiveAcpSubagentsToChildSessions({
+      existing: st.childSessions,
+      parentSessionId: sid,
+      workspaceId: wid,
+      agent: extAgent,
+      subagents,
+    })
+    if (synced.changed) {
+      st.childSessions = synced.childSessions
+    }
+    if (synced.addedIds.length > 0) {
+      scheduleChildSessionsRefresh(workspaceKey)
+    }
+  },
+  { deep: true, immediate: true },
+)
+
+// When a draft session starts running or finishes its first turn, promote it to its native entry,
+// and refresh child session metadata when execution transitions state.
 watch(
   () => chat.selectedSessionExecution?.status,
   (nextStatus, prevStatus) => {
@@ -1438,12 +1590,20 @@ watch(
     if (!sid || !isAcpSessionId(sid) || !prevStatus || nextStatus === prevStatus) return
     const wid = current.value?.workspace_id
     if (wid == null || isAgentUnavailable.value) return
+    const workspaceKey = String(wid)
     if (draftSessions.value.some((item) => item.sessionId === sid)) {
       void inspectSessionStatus(sid, true).then((status) => {
-        if (status?.session && isDirectoryExpanded(String(wid))) {
-          void loadProject(String(wid), false)
+        if (status?.session && isDirectoryExpanded(workspaceKey)) {
+          void loadProject(workspaceKey, false)
         }
       })
+    }
+    const liveSubagents = chat.selectedSessionExecution?.external_agent_details?.subagents
+    const hasSubagents =
+      Boolean(liveSubagents && Object.keys(liveSubagents).length > 0) ||
+      Boolean(projectStates[workspaceKey]?.childSessions.length)
+    if (hasSubagents) {
+      scheduleChildSessionsRefresh(workspaceKey)
     }
   },
 )

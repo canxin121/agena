@@ -765,6 +765,7 @@ const {
 } = promptHistory
 
 function openCommandPalette(query = '', options: { focusSearch?: boolean } = {}) {
+  if (acpSessionStatus.isReadOnly.value) return
   closePromptHistory()
   openCommandPaletteBase(query, options)
 }
@@ -1149,6 +1150,7 @@ async function setAttachmentsPanelOpen(next: boolean) {
 }
 
 function toggleAttachmentsPanel() {
+  if (acpSessionStatus.isReadOnly.value) return
   void setAttachmentsPanelOpen(!attachmentsPanelOpen.value)
 }
 
@@ -1940,6 +1942,7 @@ async function guardAcpOptionChange(change: {
   toLabel: string
   apply: () => Promise<void>
 }) {
+  if (acpSessionStatus.isReadOnly.value) return false
   // Only switching the ACP serving model invalidates the prompt cache.
   // Permission/approval modes, thought level, and other runtime options do not
   // alter the cached conversation prefix.
@@ -2045,6 +2048,7 @@ watch(
 const canSteerExternalAgent = computed(
   () =>
     Boolean(externalAgentLabel.value) &&
+    !acpSessionStatus.isReadOnly.value &&
     showComposerStopAction.value &&
     Boolean(draft.value.trim()) &&
     attachedFiles.value.length === 0 &&

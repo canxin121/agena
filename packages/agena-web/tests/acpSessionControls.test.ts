@@ -13,12 +13,14 @@ import {
   acpSessionParentId,
   acpSupportsAdditionalDirectories,
   acpSupportsSystemPrompt,
+  canPerformAcpComposerAction,
   externalAgentSuggestionLabel,
   groupAcpOptionChoices,
   MAX_ACP_ADDITIONAL_DIRECTORIES,
   mergeLiveAcpOptions,
   normalizeAdditionalDirectories,
   orderExtraAcpOptions,
+  shouldAutoFetchAcpOptions,
   shouldAutoRefreshMissingModel,
   shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
@@ -413,5 +415,82 @@ describe('acpSessionControls', () => {
       fallbackSessionId: '',
       label: '',
     })
+  })
+
+  it('blocks composer actions and automatic option fetches on read-only ACP sessions', () => {
+    const actions = [
+      'option_change',
+      'command_palette',
+      'attachments',
+      'footer_picker',
+      'steer',
+      'working_directories',
+    ] as const
+    for (const action of actions) {
+      expect(canPerformAcpComposerAction(true, action)).toBe(false)
+      expect(canPerformAcpComposerAction(false, action)).toBe(true)
+      expect(canPerformAcpComposerAction(null, action)).toBe(true)
+    }
+
+    const modeOnlyOptions: ExternalAgentOptions = {
+      selection: {},
+      options: [
+        {
+          id: 'mode',
+          kind: 'mode',
+          name: 'Mode',
+          type: 'select',
+          current_value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        },
+      ],
+    }
+
+    // Disabled (read-only) chips never auto-fetch POST /agent-options.
+    expect(
+      shouldAutoFetchAcpOptions({
+        sessionId: '4503599627370602',
+        executionReady: true,
+        disabled: true,
+        options: undefined,
+        liveOptions: undefined,
+        agent: 'claude-code',
+      }),
+    ).toEqual({ load: false, refresh: false })
+
+    expect(
+      shouldAutoFetchAcpOptions({
+        sessionId: '4503599627370602',
+        executionReady: true,
+        disabled: true,
+        options: modeOnlyOptions,
+        liveOptions: modeOnlyOptions,
+        agent: 'antigravity',
+      }),
+    ).toEqual({ load: false, refresh: false })
+
+    // Writable sessions still auto-fetch initial options and refresh missing Antigravity models.
+    expect(
+      shouldAutoFetchAcpOptions({
+        sessionId: '4503599627370601',
+        executionReady: true,
+        disabled: false,
+        options: undefined,
+        liveOptions: undefined,
+        agent: 'claude-code',
+      }),
+    ).toEqual({ load: true, refresh: false })
+
+    expect(
+      shouldAutoFetchAcpOptions({
+        sessionId: '4503599627370601',
+        executionReady: true,
+        disabled: false,
+        options: modeOnlyOptions,
+        liveOptions: modeOnlyOptions,
+        agent: 'antigravity',
+        autoRefreshedSession: '',
+      }),
+    ).toEqual({ load: true, refresh: true })
   })
 })

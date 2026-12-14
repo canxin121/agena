@@ -207,3 +207,51 @@ export function shouldAutoRefreshMissingModel(
 ): boolean {
   return agent === 'antigravity' && Boolean(options?.options.length) && !hasAcpModelOption(options?.options)
 }
+
+export type AcpComposerAction =
+  | 'option_change'
+  | 'command_palette'
+  | 'attachments'
+  | 'footer_picker'
+  | 'steer'
+  | 'working_directories'
+
+/**
+ * Guards interactive composer controls (option chips, command palette,
+ * attachments, footer pickers, steering, and working directory mutations) so
+ * read-only ACP sessions (such as mirrored subagents) cannot trigger mutations.
+ */
+export function canPerformAcpComposerAction(
+  isReadOnly: boolean | null | undefined,
+  _action?: AcpComposerAction,
+): boolean {
+  return !isReadOnly
+}
+
+/**
+ * Decides whether `ExternalAgentComposerChips` should issue an automatic
+ * `POST /agent-options` fetch. Disabled (read-only) chips never auto-fetch.
+ */
+export function shouldAutoFetchAcpOptions(params: {
+  sessionId?: string | null
+  executionReady?: boolean
+  disabled?: boolean
+  options?: ExternalAgentOptions
+  liveOptions?: ExternalAgentOptions
+  agent?: ExternalAgent
+  autoRefreshedSession?: string
+}): { load: boolean; refresh: boolean } {
+  if (params.disabled || !params.sessionId || !params.executionReady) {
+    return { load: false, refresh: false }
+  }
+  if (!params.options?.options?.length && !params.liveOptions?.options?.length) {
+    return { load: true, refresh: false }
+  }
+  if (
+    shouldAutoRefreshMissingModel(params.agent, params.options) &&
+    params.autoRefreshedSession !== params.sessionId
+  ) {
+    return { load: true, refresh: true }
+  }
+  return { load: false, refresh: false }
+}

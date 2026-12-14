@@ -17,10 +17,11 @@ import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { optionOpenEdge } from '@/lib/keyboardNavigation'
 import {
+  canPerformAcpComposerAction,
   groupAcpOptionChoices,
   mergeLiveAcpOptions,
   orderExtraAcpOptions,
-  shouldAutoRefreshMissingModel,
+  shouldAutoFetchAcpOptions,
   shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
 import { useToastsStore } from '@/stores/toasts'
@@ -36,6 +37,7 @@ const props = withDefaults(
     agent?: ExternalAgent
     liveOptions?: ExternalAgentOptions
     executionReady?: boolean
+    disabled?: boolean
     modelChipTextClass?: string
     modeChipTextClass?: string
     guardOptionChange?: (change: {
@@ -44,10 +46,11 @@ const props = withDefaults(
       fromLabel: string
       toLabel: string
       apply: () => Promise<void>
-    }) => Promise<void>
+    }) => Promise<boolean | void>
   }>(),
   {
     executionReady: true,
+    disabled: false,
   },
 )
 
@@ -262,7 +265,7 @@ const menuGroups = computed<OptionMenuGroup[]>(() => {
 
 async function load(change?: { kind: string; value: string | null }, opts?: { refresh?: boolean }) {
   const sid = props.sessionId
-  if (!sid) return
+  if (!sid || props.disabled) return
   if (!change) {
     loadController?.abort()
   }
@@ -317,6 +320,7 @@ function anchorForKind(kind: string, event?: Event): HTMLElement | null {
 }
 
 function toggleOptionMenu(kind: string, event?: Event) {
+  if (!canPerformAcpComposerAction(props.disabled, 'option_change')) return
   if (openKind.value === kind) {
     closeMenu()
     return
@@ -332,6 +336,7 @@ function toggleOptionMenu(kind: string, event?: Event) {
 }
 
 function handleChipKeydown(kind: string, event: KeyboardEvent) {
+  if (!canPerformAcpComposerAction(props.disabled, 'option_change')) return
   const edge = optionOpenEdge(event)
   if (!edge) return
   event.preventDefault()
@@ -347,6 +352,7 @@ function handleChipKeydown(kind: string, event: KeyboardEvent) {
 }
 
 function applyGuardedOptionChange(row: OptionRow | null, kind: string, nextValue: string | null) {
+  if (!canPerformAcpComposerAction(props.disabled, 'option_change')) return
   const fromValue = row ? effectiveValue(row) : ''
   const targetValue = nextValue ?? ''
   if (nextValue !== null && targetValue === fromValue) return
@@ -371,6 +377,7 @@ function applyGuardedOptionChange(row: OptionRow | null, kind: string, nextValue
 }
 
 function handleMenuSelect(item: OptionMenuItem) {
+  if (!canPerformAcpComposerAction(props.disabled, 'option_change')) return
   const kind = openKind.value
   if (!kind) return
   const row = activeRow.value
@@ -386,22 +393,37 @@ function handleMenuSelect(item: OptionMenuItem) {
 }
 
 function toggleBooleanOption(row: OptionRow) {
-  if (loading.value) return
+  if (!canPerformAcpComposerAction(props.disabled, 'option_change') || loading.value) return
   const next = !booleanEffectiveValue(row)
   applyGuardedOptionChange(row, row.kind, next ? 'true' : 'false')
 }
+
+watch(
+  () => props.disabled,
+  (isDisabled) => {
+    if (isDisabled) {
+      closeMenu()
+      loadController?.abort()
+      loadController = null
+    }
+  },
+)
 
 watch(
   () => props.liveOptions,
   (live) => {
     if (live) {
       options.value = mergeLiveAcpOptions(options.value, live)
-      if (
-        props.sessionId &&
-        props.executionReady &&
-        shouldAutoRefreshMissingModel(props.agent, options.value) &&
-        autoRefreshedMissingModelSession !== props.sessionId
-      ) {
+      const autoFetch = shouldAutoFetchAcpOptions({
+        sessionId: props.sessionId,
+        executionReady: props.executionReady,
+        disabled: props.disabled,
+        options: options.value,
+        liveOptions: live,
+        agent: props.agent,
+        autoRefreshedSession: autoRefreshedMissingModelSession,
+      })
+      if (autoFetch.load && autoFetch.refresh && props.sessionId) {
         autoRefreshedMissingModelSession = props.sessionId
         void load(undefined, { refresh: true })
       }
@@ -411,21 +433,28 @@ watch(
 )
 
 watch(
-  () => [props.sessionId, props.executionReady] as const,
-  ([sid, ready], [prevSid]) => {
+  () => [props.sessionId, props.executionReady, props.disabled] as const,
+  ([sid, ready, isDisabled], [prevSid]) => {
     if (sid !== prevSid) {
       closeMenu()
       error.value = ''
       autoRefreshedMissingModelSession = ''
       options.value = props.liveOptions
     }
-    if (sid && ready) {
-      if (!options.value?.options?.length && !props.liveOptions?.options?.length) {
-        void load()
-      } else if (shouldAutoRefreshMissingModel(props.agent, options.value) && autoRefreshedMissingModelSession !== sid) {
+    const autoFetch = shouldAutoFetchAcpOptions({
+      sessionId: sid,
+      executionReady: ready,
+      disabled: isDisabled,
+      options: options.value,
+      liveOptions: props.liveOptions,
+      agent: props.agent,
+      autoRefreshedSession: autoRefreshedMissingModelSession,
+    })
+    if (autoFetch.load) {
+      if (autoFetch.refresh && sid) {
         autoRefreshedMissingModelSession = sid
-        void load(undefined, { refresh: true })
       }
+      void load(undefined, autoFetch.refresh ? { refresh: true } : undefined)
     }
   },
   { immediate: true },
@@ -444,12 +473,18 @@ onBeforeUnmount(() => {
       ref="modelTriggerRef"
       type="button"
       data-oc-keyboard-tap="blur"
-      class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
-      :class="openKind === 'model' ? 'bg-secondary/60 text-foreground' : ''"
+      class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
+      :class="[
+        disabled
+          ? 'cursor-not-allowed opacity-50'
+          : 'hover:bg-secondary/50 hover:text-foreground',
+        !disabled && openKind === 'model' ? 'bg-secondary/60 text-foreground' : '',
+      ]"
+      :disabled="disabled"
       :title="modelRow ? `${modelRow.name}: ${modelDisplayLabel}` : t('chat.composer.picker.modelTitle')"
       :aria-label="t('chat.composer.picker.modelTitle')"
       aria-haspopup="dialog"
-      :aria-expanded="openKind === 'model'"
+      :aria-expanded="!disabled && openKind === 'model'"
       @mousedown.prevent
       @click.stop="toggleOptionMenu('model', $event)"
       @keydown="handleChipKeydown('model', $event)"
@@ -468,12 +503,18 @@ onBeforeUnmount(() => {
         ref="thinkingTriggerRef"
         type="button"
         data-oc-keyboard-tap="blur"
-        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
-        :class="openKind === 'thought_level' ? 'bg-secondary/60 text-foreground' : ''"
+        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
+        :class="[
+          disabled
+            ? 'cursor-not-allowed opacity-50'
+            : 'hover:bg-secondary/50 hover:text-foreground',
+          !disabled && openKind === 'thought_level' ? 'bg-secondary/60 text-foreground' : '',
+        ]"
+        :disabled="disabled"
         :title="`${thoughtRow.name}: ${displayLabelForRow(thoughtRow)}`"
         :aria-label="thoughtRow.name || t('chat.composer.picker.thinkingTitle')"
         aria-haspopup="dialog"
-        :aria-expanded="openKind === 'thought_level'"
+        :aria-expanded="!disabled && openKind === 'thought_level'"
         @mousedown.prevent
         @click.stop="toggleOptionMenu('thought_level', $event)"
         @keydown="handleChipKeydown('thought_level', $event)"
@@ -493,12 +534,18 @@ onBeforeUnmount(() => {
         ref="modeTriggerRef"
         type="button"
         data-oc-keyboard-tap="blur"
-        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
-        :class="openKind === 'mode' ? 'bg-secondary/60 text-foreground' : ''"
+        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
+        :class="[
+          disabled
+            ? 'cursor-not-allowed opacity-50'
+            : 'hover:bg-secondary/50 hover:text-foreground',
+          !disabled && openKind === 'mode' ? 'bg-secondary/60 text-foreground' : '',
+        ]"
+        :disabled="disabled"
         :title="`${modeRow.name}: ${displayLabelForRow(modeRow)}`"
         :aria-label="modeRow.name"
         aria-haspopup="dialog"
-        :aria-expanded="openKind === 'mode'"
+        :aria-expanded="!disabled && openKind === 'mode'"
         @mousedown.prevent
         @click.stop="toggleOptionMenu('mode', $event)"
         @keydown="handleChipKeydown('mode', $event)"
@@ -518,12 +565,18 @@ onBeforeUnmount(() => {
         v-if="isBooleanOption(row)"
         type="button"
         data-oc-keyboard-tap="blur"
-        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 hover:bg-secondary/50"
-        :class="booleanEffectiveValue(row) ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'"
+        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5"
+        :class="[
+          disabled
+            ? 'cursor-not-allowed text-muted-foreground opacity-50'
+            : booleanEffectiveValue(row)
+              ? 'text-foreground hover:bg-secondary/50'
+              : 'text-muted-foreground hover:bg-secondary/50 hover:text-foreground',
+        ]"
         :title="row.description || row.name"
         :aria-label="row.name"
         :aria-pressed="booleanEffectiveValue(row)"
-        :disabled="loading"
+        :disabled="disabled || loading"
         @mousedown.prevent
         @click.stop="toggleBooleanOption(row)"
       >
@@ -540,12 +593,18 @@ onBeforeUnmount(() => {
         v-else
         type="button"
         data-oc-keyboard-tap="blur"
-        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
-        :class="openKind === row.kind ? 'bg-secondary/60 text-foreground' : ''"
+        class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
+        :class="[
+          disabled
+            ? 'cursor-not-allowed opacity-50'
+            : 'hover:bg-secondary/50 hover:text-foreground',
+          !disabled && openKind === row.kind ? 'bg-secondary/60 text-foreground' : '',
+        ]"
+        :disabled="disabled"
         :title="`${row.name}: ${displayLabelForRow(row)}`"
         :aria-label="row.name"
         aria-haspopup="dialog"
-        :aria-expanded="openKind === row.kind"
+        :aria-expanded="!disabled && openKind === row.kind"
         @mousedown.prevent
         @click.stop="toggleOptionMenu(row.kind, $event)"
         @keydown="handleChipKeydown(row.kind, $event)"
@@ -561,7 +620,7 @@ onBeforeUnmount(() => {
 
     <!-- Single-level direct OptionMenu matching Agena Chat composer picker -->
     <OptionMenu
-      :open="Boolean(openKind)"
+      :open="!disabled && Boolean(openKind)"
       :open-at="openAt"
       :close-on-select="true"
       :query="searchQuery"

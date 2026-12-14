@@ -19,12 +19,16 @@ const props = defineProps<{
   directory: string
   open: boolean
   revision?: number
+  disabled?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{ (event: 'update:open', value: boolean): void }>()
 
 const { t } = useI18n()
 const toasts = useToastsStore()
+
+const isReadOnly = computed(() => Boolean(props.disabled || props.readOnly))
 
 const view = ref<SessionWorkingDirectoriesView | null>(null)
 const loading = ref(false)
@@ -105,6 +109,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleAdd() {
+  if (isReadOnly.value) return
   const sid = String(props.sessionId || '').trim()
   const targetPath = draftPath.value.trim()
   if (!sid || !targetPath || mutating.value) return
@@ -135,6 +140,7 @@ async function handleAdd() {
 }
 
 async function handleAccessChange(path: string, nextAccess: SessionWorkingDirectoryAccess) {
+  if (isReadOnly.value) return
   const sid = String(props.sessionId || '').trim()
   if (!sid || mutating.value) return
   mutating.value = true
@@ -160,6 +166,7 @@ async function handleAccessChange(path: string, nextAccess: SessionWorkingDirect
 }
 
 async function handleRemove(path: string) {
+  if (isReadOnly.value) return
   const sid = String(props.sessionId || '').trim()
   if (!sid || mutating.value) return
   mutating.value = true
@@ -234,9 +241,9 @@ async function handleRemove(path: string) {
           <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="entry.path">{{ entry.path }}</span>
           <select
             :value="entry.access"
-            :disabled="mutating"
+            :disabled="mutating || isReadOnly"
             :aria-label="String(t('chat.workingDirectories.accessLabel'))"
-            class="h-7 shrink-0 rounded border border-border/70 bg-background px-1.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            class="h-7 shrink-0 rounded border border-border/70 bg-background px-1.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             @change="
               handleAccessChange(
                 entry.path,
@@ -252,7 +259,7 @@ async function handleRemove(path: string) {
             class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
             :tooltip="String(t('chat.workingDirectories.remove'))"
             :aria-label="String(t('chat.workingDirectories.remove'))"
-            :disabled="mutating"
+            :disabled="mutating || isReadOnly"
             @click="handleRemove(entry.path)"
           >
             <RiCloseLine class="h-3.5 w-3.5" />
@@ -264,6 +271,7 @@ async function handleRemove(path: string) {
       </p>
 
       <form
+        v-if="!isReadOnly"
         class="mt-0.5 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
         @submit.prevent="handleAdd"
       >
@@ -272,14 +280,14 @@ async function handleRemove(path: string) {
           type="text"
           autocomplete="off"
           spellcheck="false"
-          :disabled="mutating"
+          :disabled="mutating || isReadOnly"
           :placeholder="String(t('chat.workingDirectories.pathPlaceholder'))"
           :aria-label="String(t('chat.workingDirectories.pathPlaceholder'))"
           class="h-8 min-w-[10rem] flex-1 rounded-md border border-border/70 bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         />
         <select
           v-model="draftAccess"
-          :disabled="mutating"
+          :disabled="mutating || isReadOnly"
           :aria-label="String(t('chat.workingDirectories.accessLabel'))"
           class="h-8 shrink-0 rounded-md border border-border/70 bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
@@ -287,7 +295,7 @@ async function handleRemove(path: string) {
           <option value="readwrite">{{ t('chat.workingDirectories.accessReadwrite') }}</option>
           <option value="inherit">{{ t('chat.workingDirectories.accessInherit') }}</option>
         </select>
-        <Button type="submit" size="sm" :disabled="mutating || !draftPath.trim()">
+        <Button type="submit" size="sm" :disabled="mutating || isReadOnly || !draftPath.trim()">
           {{ t('chat.workingDirectories.add') }}
         </Button>
       </form>

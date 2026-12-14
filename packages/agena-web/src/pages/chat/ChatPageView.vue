@@ -410,6 +410,7 @@ function setSkillPickerOpen(open: boolean) {
 }
 
 function toggleFooterPicker(kind: ComposerPickerKind | 'skills', event?: KeyboardEvent) {
+  if (ctx.acpIsReadOnly.value) return
   const open = kind === 'skills' ? skillPickerOpen.value : unref(composerPickerOpen) === kind
   const edge = event && optionOpenEdge(event)
   if (event) {
@@ -955,6 +956,7 @@ const mobileHeaderSubtitle = computed(() => {
                       :agent="chat.selectedSession?.external_agent"
                       :live-options="chat.selectedSessionExecution?.external_agent_options"
                       :execution-ready="Boolean(chat.selectedSessionExecution)"
+                      :disabled="ctx.acpIsReadOnly.value"
                       :model-chip-text-class="modelChipTextClass"
                       :mode-chip-text-class="modeChipTextClass"
                       :guard-option-change="ctx.guardAcpOptionChange"
@@ -1095,6 +1097,8 @@ const mobileHeaderSubtitle = computed(() => {
                     :session-id="chat.selectedSessionId"
                     :directory="sessionDirectory"
                     :revision="ctx.workingDirectoriesRevision.value"
+                    :disabled="ctx.acpIsReadOnly.value"
+                    :read-only="ctx.acpIsReadOnly.value"
                   />
                   <BtwSection
                     v-if="chat.selectedSessionId && btw.sessions.has(chat.selectedSessionId)"
@@ -1198,6 +1202,7 @@ const mobileHeaderSubtitle = computed(() => {
                         <IconButton
                           class="text-muted-foreground hover:text-foreground hover:bg-secondary/40"
                           :class="[commandOpen ? 'bg-secondary/60 text-foreground' : '']"
+                          :disabled="ctx.acpIsReadOnly.value"
                           :tooltip="t('chat.commandPalette.title')"
                           :is-touch-pointer="ui.isTouchPointer"
                           :title="t('chat.commandPalette.title')"
@@ -1212,6 +1217,7 @@ const mobileHeaderSubtitle = computed(() => {
                           ref="skillTriggerRef"
                           class="text-muted-foreground hover:text-foreground hover:bg-secondary/40"
                           :class="skillPickerOpen ? 'bg-secondary/60 text-foreground' : ''"
+                          :disabled="ctx.acpIsReadOnly.value"
                           :tooltip="t('chat.skills.attach')"
                           :is-touch-pointer="ui.isTouchPointer"
                           :title="t('chat.skills.attach')"
@@ -1228,6 +1234,7 @@ const mobileHeaderSubtitle = computed(() => {
                         <ToolbarChipButton
                           ref="attachmentsTriggerRef"
                           :active="attachmentsPanelOpen"
+                          :disabled="ctx.acpIsReadOnly.value"
                           :tooltip="
                             attachmentsCount > 0
                               ? t('chat.page.attachmentsWithCount', { count: attachmentsCount })

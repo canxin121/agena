@@ -298,6 +298,10 @@ export type Session = {
   state?: SessionState
   relation_kind?: SessionRelationKind
   external_agent?: ExternalAgent
+  parent_id?: number | null
+  is_subagent?: boolean
+  agent_name?: string | null
+  agent_status?: string | null
   favorite?: boolean
   pinned?: boolean
   version?: number

@@ -7,6 +7,7 @@ import {
   acpPageCount,
   acpSessionStatusDot,
   clampAcpPage,
+  collectAcpSubtreeSessionIds,
   deriveAcpChildBadgeKind,
   deriveLocalAcpSessionState,
   filterAcpDirectories,
@@ -18,6 +19,7 @@ import {
   paginateAcpTreeRows,
   resolveAcpRowState,
   shouldShowAcpLoadMore,
+  syncLiveAcpSubagentsToChildSessions,
   type AcpChildSessionInput,
   type AcpDraftSession,
 } from '../src/layout/acpSidebar/acpSidebarModel'
@@ -529,5 +531,262 @@ describe('acpSidebarModel', () => {
 
     expect(findAcpTreeRowPage(rows, (r) => r.sessionId === '7001', 10)).toBe(0)
     expect(findAcpTreeRowPage(rows, (r) => r.sessionId === '7002', 10)).toBe(1)
+  })
+
+  it('prioritizes agent_status cancelled/failed/running over idle/completed session states', () => {
+    // Cancelled subagent with idle/completed SQLite state must render cancelled badge, not green completed.
+    expect(
+      deriveAcpChildBadgeKind({
+        state: 'idle',
+        executionStatus: 'completed',
+        agentStatus: 'cancelled',
+      }),
+    ).toBe('cancelled')
+    expect(
+      deriveAcpChildBadgeKind({
+        state: 'open',
+        executionStatus: null,
+        agentStatus: 'canceled',
+        local: { known: true, state: null },
+      }),
+    ).toBe('cancelled')
+    expect(
+      deriveAcpChildBadgeKind({
+        state: 'idle',
+        executionStatus: 'completed',
+        agentStatus: 'failed',
+      }),
+    ).toBe('failed')
+    expect(
+      deriveAcpChildBadgeKind({
+        state: 'idle',
+        executionStatus: null,
+        agentStatus: 'running',
+      }),
+    ).toBe('running')
+    // Running subagent awaiting permission still surfaces attention badge.
+    expect(
+      deriveAcpChildBadgeKind({
+        state: 'idle',
+        agentStatus: 'running',
+        local: { known: true, state: 'needs_permission' },
+      }),
+    ).toBe('attention')
+
+    const rows = mergeProjectConversations({
+      workspaceId: 1,
+      agent: 'claude-code',
+      nativeSessions,
+      capabilities: null,
+      drafts: [],
+      childSessions: [
+        {
+          id: '4503599627370801',
+          parentId: '4503599627370501',
+          workspaceId: 1,
+          agent: 'claude-code',
+          title: 'Cancelled task',
+          updatedAtMs: Date.parse('2026-11-28T10:15:00Z'),
+          state: 'idle',
+          executionStatus: 'completed',
+          agentStatus: 'cancelled',
+          isSubagent: true,
+        },
+      ],
+      sessionIdByNativeId: new Map([['nat-1', '4503599627370501']]),
+      nativeIdBySessionId: new Map([['4503599627370501', 'nat-1']]),
+      expandedParentKeys: new Set(['native:nat-1']),
+    })
+    const cancelledChild = rows.find((row) => row.sessionId === '4503599627370801')
+    expect(cancelledChild?.badgeKind).toBe('cancelled')
+  })
+
+  it('suppresses orphan drift while pagination hasMore is true and falls back once loaded', () => {
+    const childSessions: AcpChildSessionInput[] = [
+      {
+        id: '4503599627370901',
+        parentId: '4503599627370501',
+        workspaceId: 1,
+        agent: 'claude-code',
+        title: 'Attached child',
+        updatedAtMs: Date.parse('2026-11-28T10:10:00Z'),
+        state: 'running',
+        agentStatus: 'running',
+        isSubagent: true,
+      },
+      {
+        id: '4503599627370902',
+        parentId: '4503599627370999',
+        workspaceId: 1,
+        agent: 'claude-code',
+        title: 'Child of unloaded page-2 parent',
+        updatedAtMs: Date.parse('2026-11-28T08:00:00Z'),
+        state: 'idle',
+        agentStatus: 'completed',
+        isSubagent: true,
+      },
+      {
+        id: '4503599627370903',
+        parentId: '4503599627370902',
+        workspaceId: 1,
+        agent: 'claude-code',
+        title: 'Grandchild of unloaded page-2 parent',
+        updatedAtMs: Date.parse('2026-11-28T08:05:00Z'),
+        state: 'idle',
+        agentStatus: 'completed',
+        isSubagent: true,
+      },
+      {
+        id: '4503599627370904',
+        parentId: '',
+        workspaceId: 1,
+        agent: 'claude-code',
+        title: 'Truly parentless child',
+        updatedAtMs: Date.parse('2026-11-28T07:00:00Z'),
+        state: 'idle',
+        agentStatus: 'completed',
+        isSubagent: true,
+      },
+    ]
+
+    // While hasMore is true, children whose parent is not yet loaded do not drift to top-level.
+    const partialPage = mergeProjectConversations({
+      workspaceId: 1,
+      agent: 'claude-code',
+      nativeSessions,
+      capabilities: null,
+      drafts: [],
+      childSessions,
+      sessionIdByNativeId: new Map([['nat-1', '4503599627370501']]),
+      nativeIdBySessionId: new Map([['4503599627370501', 'nat-1']]),
+      hasMore: true,
+    })
+    expect(partialPage.map((row) => [row.key, row.depth])).toEqual([
+      ['native:nat-1', 0],
+      ['child:4503599627370901', 1],
+      ['native:nat-2', 0],
+      ['child:4503599627370904', 0],
+    ])
+
+    // Once all pages are loaded (hasMore: false), missing-parent subtrees fall back as orphans.
+    const fullPage = mergeProjectConversations({
+      workspaceId: 1,
+      agent: 'claude-code',
+      nativeSessions,
+      capabilities: null,
+      drafts: [],
+      childSessions,
+      sessionIdByNativeId: new Map([['nat-1', '4503599627370501']]),
+      nativeIdBySessionId: new Map([['4503599627370501', 'nat-1']]),
+      hasMore: false,
+    })
+    expect(fullPage.map((row) => [row.key, row.depth])).toEqual([
+      ['native:nat-1', 0],
+      ['child:4503599627370901', 1],
+      ['native:nat-2', 0],
+      ['child:4503599627370902', 0],
+      ['child:4503599627370904', 0],
+    ])
+  })
+
+  it('merges live execution subagents into childSessions and tracks status transitions and nesting', () => {
+    const first = syncLiveAcpSubagentsToChildSessions({
+      existing: [],
+      parentSessionId: '4503599627370501',
+      workspaceId: 1,
+      agent: 'claude-code',
+      nowIso: '2026-11-28T10:15:00Z',
+      subagents: {
+        'ext-sub-1': {
+          parent_id: 'nat-1',
+          agena_session_id: 4503599627370811,
+          title: 'Inspect tests',
+          state: 'running',
+        },
+        'ext-sub-2': {
+          parent_id: 'ext-sub-1',
+          agena_session_id: 4503599627370812,
+          title: 'Nested subagent',
+          state: 'running',
+        },
+        'ext-unmirrored': {
+          parent_id: 'nat-1',
+          title: 'No agena id yet',
+          state: 'running',
+        },
+      },
+    })
+    expect(first.changed).toBe(true)
+    expect(first.addedIds).toEqual(['4503599627370811', '4503599627370812'])
+    expect(first.childSessions.map((s) => [s.id, s.parent_id, s.agent_status, s.state?.kind])).toEqual([
+      ['4503599627370811', 4503599627370501, 'running', 'running'],
+      ['4503599627370812', 4503599627370811, 'running', 'running'],
+    ])
+
+    // Transition first subagent to cancelled and second to failed without re-adding.
+    const second = syncLiveAcpSubagentsToChildSessions({
+      existing: first.childSessions,
+      parentSessionId: '4503599627370501',
+      workspaceId: 1,
+      agent: 'claude-code',
+      nowIso: '2026-11-28T10:16:00Z',
+      subagents: {
+        'ext-sub-1': {
+          parent_id: 'nat-1',
+          agena_session_id: 4503599627370811,
+          title: 'Inspect tests',
+          state: 'cancelled',
+        },
+        'ext-sub-2': {
+          parent_id: 'ext-sub-1',
+          agena_session_id: 4503599627370812,
+          title: 'Nested subagent',
+          error: 'tool crashed',
+        },
+      },
+    })
+    expect(second.changed).toBe(true)
+    expect(second.addedIds).toEqual([])
+    expect(second.childSessions.map((s) => [s.id, s.agent_status, s.state?.kind])).toEqual([
+      ['4503599627370811', 'cancelled', 'ready'],
+      ['4503599627370812', 'failed', 'failed'],
+    ])
+
+    // Identical update is a no-op.
+    const third = syncLiveAcpSubagentsToChildSessions({
+      existing: second.childSessions,
+      parentSessionId: '4503599627370501',
+      workspaceId: 1,
+      agent: 'claude-code',
+      nowIso: '2026-11-28T10:17:00Z',
+      subagents: {
+        'ext-sub-1': {
+          parent_id: 'nat-1',
+          agena_session_id: 4503599627370811,
+          title: 'Inspect tests',
+          state: 'cancelled',
+        },
+        'ext-sub-2': {
+          parent_id: 'ext-sub-1',
+          agena_session_id: 4503599627370812,
+          title: 'Nested subagent',
+          error: 'tool crashed',
+        },
+      },
+    })
+    expect(third.changed).toBe(false)
+    expect(third.addedIds).toEqual([])
+  })
+
+  it('recursively collects parent and nested descendant session IDs for deletion cleanup', () => {
+    const ids = collectAcpSubtreeSessionIds('100', [
+      { id: '101', parent_id: 100 },
+      { id: '102', parent_id: 100 },
+      { id: '201', parent_id: 101 },
+      { id: '301', parent_id: 201 },
+      { id: '999', parent_id: 888 },
+    ])
+    expect(ids).toEqual(['100', '101', '102', '201', '301'])
+    expect(collectAcpSubtreeSessionIds('', [{ id: '101', parent_id: 100 }])).toEqual([])
   })
 })

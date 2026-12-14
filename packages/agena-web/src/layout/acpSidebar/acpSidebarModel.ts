@@ -6,6 +6,8 @@ import {
   sessionStateRequests,
   type AttentionEvent,
   type ExternalAgent,
+  type ExternalAgentDetails,
+  type Session,
   type SessionState,
 } from '@/types/chat'
 
@@ -28,6 +30,7 @@ export type AcpChildSessionInput = {
   updatedAtMs: number
   state?: string | null
   executionStatus?: string | null
+  agentStatus?: string | null
   isSubagent?: boolean
 }
 
@@ -198,6 +201,7 @@ export function resolveAcpRowState(params: {
 export function deriveAcpChildBadgeKind(params: {
   state?: string | null
   executionStatus?: string | null
+  agentStatus?: string | null
   local?: AcpLocalSessionState | null
 }): AcpChildBadgeKind {
   const effective = resolveAcpRowState({
@@ -205,13 +209,42 @@ export function deriveAcpChildBadgeKind(params: {
     stateSource: 'local',
     local: params.local,
   })
+  const agentStatusNorm = String(params.agentStatus || '')
+    .trim()
+    .toLowerCase()
+  if (
+    agentStatusNorm === 'cancelled' ||
+    agentStatusNorm === 'canceled' ||
+    agentStatusNorm === 'aborted' ||
+    agentStatusNorm === 'stopped'
+  ) {
+    return 'cancelled'
+  }
+  if (agentStatusNorm === 'failed' || agentStatusNorm === 'error' || agentStatusNorm === 'errored') {
+    return 'failed'
+  }
+  if (
+    agentStatusNorm === 'running' ||
+    agentStatusNorm === 'creating' ||
+    agentStatusNorm === 'queued' ||
+    agentStatusNorm === 'in_progress' ||
+    agentStatusNorm === 'in-progress' ||
+    agentStatusNorm === 'busy' ||
+    agentStatusNorm === 'active'
+  ) {
+    if (effective === 'needs_permission' || effective === 'needs_reply' || effective === 'requires_action') {
+      return 'attention'
+    }
+    return 'running'
+  }
+
   if (effective === 'running') return 'running'
   if (effective === 'needs_permission' || effective === 'needs_reply' || effective === 'requires_action') {
     return 'attention'
   }
   if (effective === 'failed') return 'failed'
 
-  const rawCandidates = [params.executionStatus, params.state]
+  const rawCandidates = [params.agentStatus, params.executionStatus, params.state]
   for (const raw of rawCandidates) {
     const normalized = String(raw || '')
       .trim()
@@ -294,6 +327,7 @@ export function mergeProjectConversations(params: {
   expandedParentKeys?: ReadonlySet<string>
   collapsedParentKeys?: ReadonlySet<string>
   activeSessionId?: string | null
+  hasMore?: boolean
   query?: string
 }): AcpConversationRow[] {
   const {
@@ -309,6 +343,7 @@ export function mergeProjectConversations(params: {
     expandedParentKeys,
     collapsedParentKeys,
     activeSessionId = null,
+    hasMore = false,
     query = '',
   } = params
 
@@ -435,6 +470,7 @@ export function mergeProjectConversations(params: {
     const badgeKind = deriveAcpChildBadgeKind({
       state: child.state,
       executionStatus: child.executionStatus,
+      agentStatus: child.agentStatus,
       local,
     })
     const row: AcpConversationRow = {
@@ -469,14 +505,16 @@ export function mergeProjectConversations(params: {
     nodeBySessionId.set(child.id, node)
   }
 
-  // Attach children to their parent node; gracefully fall back to top-level when parent is missing.
+  // Attach children to their parent node. Only fall back to top-level orphans when
+  // all pages have been loaded (hasMore === false) or the child has no parentId,
+  // preventing children of not-yet-loaded older parents from drifting to the top.
   const orphanChildNodes: InternalTreeNode[] = []
   for (const node of childNodes) {
     const parentId = node.row.parentId
     const parentNode = parentId && parentId !== node.row.sessionId ? nodeBySessionId.get(parentId) : undefined
     if (parentNode) {
       parentNode.children.push(node)
-    } else {
+    } else if (!hasMore || !parentId) {
       orphanChildNodes.push(node)
     }
   }
@@ -732,4 +770,212 @@ export function acpDirectoryActivityState(rows: readonly AcpConversationRow[]): 
   if (hasAttention) return 'attention'
   if (hasRunning) return 'running'
   return null
+}
+
+function normalizeLiveSubagentStatus(entry: {
+  state?: string
+  stop_reason?: string
+  error?: string
+}): 'running' | 'completed' | 'failed' | 'cancelled' {
+  const rawState = String(entry.state || '')
+    .trim()
+    .toLowerCase()
+  if (
+    rawState === 'cancelled' ||
+    rawState === 'canceled' ||
+    rawState === 'aborted' ||
+    rawState === 'stopped'
+  ) {
+    return 'cancelled'
+  }
+  if (rawState === 'failed' || rawState === 'error' || rawState === 'errored') {
+    return 'failed'
+  }
+  if (
+    rawState === 'running' ||
+    rawState === 'creating' ||
+    rawState === 'queued' ||
+    rawState === 'in_progress' ||
+    rawState === 'in-progress' ||
+    rawState === 'busy' ||
+    rawState === 'active'
+  ) {
+    return 'running'
+  }
+  if (
+    rawState === 'completed' ||
+    rawState === 'end_turn' ||
+    rawState === 'finished' ||
+    rawState === 'done' ||
+    rawState === 'ready' ||
+    rawState === 'idle' ||
+    rawState === 'open'
+  ) {
+    return 'completed'
+  }
+  if (entry.error?.trim()) return 'failed'
+  const rawStop = String(entry.stop_reason || '')
+    .trim()
+    .toLowerCase()
+  if (rawStop === 'cancelled' || rawStop === 'canceled' || rawStop === 'aborted' || rawStop === 'stopped') {
+    return 'cancelled'
+  }
+  if (rawStop) return 'completed'
+  return 'running'
+}
+
+export function syncLiveAcpSubagentsToChildSessions(params: {
+  existing: readonly Session[]
+  parentSessionId: string
+  workspaceId: number
+  agent: ExternalAgent
+  subagents: ExternalAgentDetails['subagents'] | null | undefined
+  nowIso?: string
+}): {
+  childSessions: Session[]
+  changed: boolean
+  addedIds: string[]
+} {
+  const { existing, parentSessionId, workspaceId, agent, subagents } = params
+  if (!subagents || typeof subagents !== 'object') {
+    return { childSessions: [...existing], changed: false, addedIds: [] }
+  }
+  const fallbackParentNum = Number(parentSessionId)
+  if (!Number.isSafeInteger(fallbackParentNum) || fallbackParentNum <= 0) {
+    return { childSessions: [...existing], changed: false, addedIds: [] }
+  }
+  const nowIso = params.nowIso || new Date().toISOString()
+
+  const agenaIdBySubagentKey = new Map<string, number>()
+  for (const [key, info] of Object.entries(subagents)) {
+    const num = Number(info?.agena_session_id)
+    if (Number.isSafeInteger(num) && num > 0) {
+      agenaIdBySubagentKey.set(key, num)
+    }
+  }
+
+  const nextList = existing.slice()
+  const indexById = new Map<string, number>()
+  for (let i = 0; i < nextList.length; i++) {
+    const id = String(nextList[i]?.id || '').trim()
+    if (id) indexById.set(id, i)
+  }
+
+  const added: Session[] = []
+  const addedIds: string[] = []
+  let changed = false
+
+  for (const [subagentKey, info] of Object.entries(subagents)) {
+    const childNum = Number(info?.agena_session_id)
+    if (!Number.isSafeInteger(childNum) || childNum <= 0) continue
+    const childId = String(childNum)
+    const nestedParentNum = info.parent_id ? agenaIdBySubagentKey.get(info.parent_id) : undefined
+    const nextAgentStatus = normalizeLiveSubagentStatus(info)
+    const nextSessionStateKind =
+      nextAgentStatus === 'running' ? 'running' : nextAgentStatus === 'failed' ? 'failed' : 'ready'
+    const nextSessionState: SessionState =
+      nextSessionStateKind === 'running'
+        ? { kind: 'running', data: { workflow: 'quiescent' } }
+        : nextSessionStateKind === 'failed'
+          ? { kind: 'failed', data: {} }
+          : { kind: 'ready', data: {} }
+
+    const existingIdx = indexById.get(childId)
+    if (existingIdx !== undefined) {
+      const prev = nextList[existingIdx]!
+      const nextTitle = info.title?.trim() || String(prev.title || '').trim() || info.description?.trim() || subagentKey
+      const nextParentId =
+        nestedParentNum ??
+        (typeof prev.parent_id === 'number' && Number.isSafeInteger(prev.parent_id) && prev.parent_id > 0
+          ? prev.parent_id
+          : fallbackParentNum)
+      const prevStateKind = prev.state ? sessionStateKind(prev.state) : null
+      if (
+        prev.agent_status !== nextAgentStatus ||
+        prev.title !== nextTitle ||
+        prev.parent_id !== nextParentId ||
+        prev.relation_kind !== 'subagent' ||
+        prev.is_subagent !== true ||
+        prevStateKind !== nextSessionStateKind
+      ) {
+        nextList[existingIdx] = {
+          ...prev,
+          parent_id: nextParentId,
+          workspace_id: prev.workspace_id ?? workspaceId,
+          external_agent: prev.external_agent ?? agent,
+          relation_kind: 'subagent',
+          is_subagent: true,
+          title: nextTitle,
+          agent_status: nextAgentStatus,
+          state: nextSessionState,
+          updated_at: nowIso,
+        }
+        changed = true
+      }
+    } else {
+      const title = info.title?.trim() || info.description?.trim() || subagentKey
+      const created: Session = {
+        id: childId,
+        parent_id: nestedParentNum ?? fallbackParentNum,
+        workspace_id: workspaceId,
+        external_agent: agent,
+        relation_kind: 'subagent',
+        is_subagent: true,
+        title,
+        agent_status: nextAgentStatus,
+        state: nextSessionState,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
+      added.push(created)
+      addedIds.push(childId)
+      changed = true
+    }
+  }
+
+  if (!changed) {
+    return { childSessions: [...existing], changed: false, addedIds: [] }
+  }
+  return {
+    childSessions: [...added, ...nextList],
+    changed: true,
+    addedIds,
+  }
+}
+
+export function collectAcpSubtreeSessionIds(
+  rootSessionId: string | null | undefined,
+  childSessions: readonly {
+    id?: string | number | null
+    parent_id?: string | number | null
+    parent_session_id?: string | number | null
+    parentId?: string | number | null
+  }[],
+): string[] {
+  const rootId = String(rootSessionId || '').trim()
+  if (!rootId) return []
+  const childrenByParent = new Map<string, string[]>()
+  for (const item of childSessions) {
+    const id = String(item.id || '').trim()
+    const parentRaw = item.parent_id ?? item.parent_session_id ?? item.parentId
+    const parentNum = Number(parentRaw)
+    const parentId = Number.isSafeInteger(parentNum) && parentNum > 0 ? String(parentNum) : ''
+    if (!id || !parentId) continue
+    const list = childrenByParent.get(parentId)
+    if (list) list.push(id)
+    else childrenByParent.set(parentId, [id])
+  }
+  const collected: string[] = []
+  const visited = new Set<string>()
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    if (visited.has(current)) continue
+    visited.add(current)
+    collected.push(current)
+    for (const childId of childrenByParent.get(current) ?? []) {
+      if (!visited.has(childId)) queue.push(childId)
+    }
+  }
+  return collected
 }

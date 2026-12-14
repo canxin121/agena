@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} نماذج في الفهرس",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} من {total} مقدّم خدمة"
+  "{visible} of {total} providers": "{visible} من {total} مقدّم خدمة",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "يتطلب تعطيل وضع الحماية على Linux (يتطلب Bubblewrap الرفض).",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "يتطلب تعيين الافتراضي الوارد إلى السماح على macOS أو تعطيل وضع الحماية."
 }

@@ -637,3 +637,112 @@ fn ordinary_nested_read_and_write_modes_can_be_saved() {
         );
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn custom_profile_network_policy_respects_sandbox_flag() {
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("global.json");
+    let workspace = root.path().join("workspace/.agena/agena.json");
+    fs::write(&global, "{}\n").unwrap();
+
+    let profile_network = if cfg!(target_os = "linux") {
+        json!({
+            "version": 2,
+            "default": "allow",
+            "inbound": "allow",
+            "hostLoopback": "allow"
+        })
+    } else {
+        json!({
+            "version": 2,
+            "default": "deny",
+            "allow": [{"to": "192.0.2.1"}]
+        })
+    };
+    let profiles_value = json!({
+        "profiles": {
+            "danger": {
+                "name": "Danger",
+                "complete": true,
+                "permission": {
+                    "network": profile_network
+                }
+            }
+        }
+    });
+    let set_profiles = ConfigSettingsSetInput {
+        path: "access_control".to_string(),
+        value: profiles_value.clone(),
+        options: ConfigSettingsEditOptions {
+            validate: true,
+            ..Default::default()
+        },
+    };
+
+    // With default sandbox=true, native MXC sandbox capability limits reject the profile.
+    let err = agena_runtime_config::set_layered_file_setting(
+        &global,
+        &workspace,
+        ConfigSettingsLayer::Global,
+        set_profiles.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("access_control.profiles.danger.permission"),
+        "{err}"
+    );
+
+    // Disabling sandbox allows saving the profile in global settings.
+    agena_runtime_config::set_layered_file_setting(
+        &global,
+        &workspace,
+        ConfigSettingsLayer::Global,
+        ConfigSettingsSetInput {
+            path: "sandbox".to_string(),
+            value: json!(false),
+            options: ConfigSettingsEditOptions {
+                validate: true,
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    agena_runtime_config::set_layered_file_setting(
+        &global,
+        &workspace,
+        ConfigSettingsLayer::Global,
+        set_profiles,
+    )
+    .unwrap();
+
+    // Workspace settings inherit global sandbox=false and can also save the policy.
+    agena_runtime_config::set_layered_file_setting(
+        &global,
+        &workspace,
+        ConfigSettingsLayer::Workspace,
+        input(json!({"network": profile_network})),
+    )
+    .unwrap();
+
+    // Re-enabling sandbox is rejected while the incompatible profile exists.
+    let reenable_err = agena_runtime_config::set_layered_file_setting(
+        &global,
+        &workspace,
+        ConfigSettingsLayer::Global,
+        ConfigSettingsSetInput {
+            path: "sandbox".to_string(),
+            value: json!(true),
+            options: ConfigSettingsEditOptions {
+                validate: true,
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(
+        reenable_err.to_string().contains("permission.network"),
+        "{reenable_err}"
+    );
+}

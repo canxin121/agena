@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use agena_domain::{PathPermissionMode, PermissionConfig, canonical_permission_path};
 
-use super::validate_permission_config;
+use super::validate_permission_config_with_sandbox;
 use crate::permission::PermissionConfigError;
 
 /// Validate one effective policy in its owning workspace. Defaults are not
@@ -15,7 +15,17 @@ pub fn validate_permission_config_for_workspace(
     config: &PermissionConfig,
     workspace: &Path,
 ) -> Result<(), PermissionConfigError> {
-    validate_permission_config(config)?;
+    validate_permission_config_for_workspace_with_sandbox(config, workspace, true)
+}
+
+/// Validate one effective policy in its owning workspace, enforcing native MXC
+/// sandbox platform capability limits only when `sandbox_enabled` is true.
+pub fn validate_permission_config_for_workspace_with_sandbox(
+    config: &PermissionConfig,
+    workspace: &Path,
+    sandbox_enabled: bool,
+) -> Result<(), PermissionConfigError> {
+    validate_permission_config_with_sandbox(config, sandbox_enabled)?;
     let Some(path_config) = &config.path else {
         return Ok(());
     };

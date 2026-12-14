@@ -1529,6 +1529,9 @@ pub struct HealthResponse {
     pub database_connected: bool,
     /// Identity of the long-lived server serving this API.
     pub server: ServerIdentityResource,
+    /// Host operating system identifier (`std::env::consts::OS`, e.g. `linux`, `macos`, `windows`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

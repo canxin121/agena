@@ -22,6 +22,7 @@ export type Health = {
   loaded_at?: string
   database_connected?: boolean
   server?: { instance_id?: string; id?: string; pid?: number; started_at?: string; protocol_version?: number }
+  os?: string
 }
 
 export const useHealthStore = defineStore('health', () => {

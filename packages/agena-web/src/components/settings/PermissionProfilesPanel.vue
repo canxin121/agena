@@ -69,6 +69,7 @@ const saved = ref(false)
 const PermissionStudioPanel = defineAsyncComponent(() => import('./PermissionStudioPanel.vue'))
 const permissionEditor = ref<{ pendingRule: boolean; applyPendingRule: () => boolean } | null>(null)
 const editorKey = ref(0)
+const sandboxEnabled = ref<boolean | undefined>(undefined)
 let generation = 0
 
 const dirty = computed(() =>
@@ -173,8 +174,13 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const response = await getRuntimeSettingLayer('global', 'access_control')
+    const [response, sandboxResponse] = await Promise.all([
+      getRuntimeSettingLayer('global', 'access_control'),
+      getRuntimeSettingLayer('global', 'sandbox').catch(() => null),
+    ])
     if (token !== generation) return
+    const rawSandbox = sandboxResponse?.layer_value ?? sandboxResponse?.value ?? sandboxResponse?.default_value
+    sandboxEnabled.value = typeof rawSandbox === 'boolean' ? rawSandbox : undefined
     catalog.value = readPermissionCatalog(response.value)
     factoryProfiles.value = readPermissionCatalog(response.default_value).profiles
     revision.value = response.revision
@@ -543,6 +549,7 @@ defineExpose({ refresh })
                 v-model:draft-permission="draft.permission"
                 :standalone-draft="draft.complete"
                 :draft-disabled="saving"
+                :sandbox-enabled="sandboxEnabled"
               />
 
               <details class="grid min-w-0 gap-2 rounded-md border border-border/60 p-2.5">

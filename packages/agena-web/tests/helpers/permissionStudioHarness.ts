@@ -52,6 +52,8 @@ export async function createPermissionEditor(
     profiles?: permissionProfiles.PermissionCatalog['profiles']
     factoryProfiles?: permissionProfiles.PermissionCatalog['profiles']
     plugins?: pluginHub.PluginRuntimeStatus[]
+    serverOs?: string
+    sandboxEnabled?: boolean
   } = {},
 ) {
   const writes: Array<{ path: string; value: unknown; scope: string }> = []
@@ -98,6 +100,7 @@ export async function createPermissionEditor(
     sessionId: options.sessionId as string | undefined,
     draftPermission: options.profileDraft ? structuredClone(initial) : undefined,
     inheritedDraftPermission: options.profileDraft ? structuredClone(inherited) : undefined,
+    sandboxEnabled: options.sandboxEnabled,
   })
   const messages: Array<[string, string]> = []
   const translate = (key: string, values: Record<string, unknown> = {}) =>
@@ -248,6 +251,9 @@ export async function createPermissionEditor(
     '@/lib/lastSession': { lastSessionId },
     '@/app/workspace/workspacePaneContext': { useWorkspacePaneContext: () => workspacePane },
     '@/stores/directory': { useDirectoryStore: () => directory },
+    '@/stores/health': {
+      useHealthStore: () => ({ data: options.serverOs ? { status: 'ok', os: options.serverOs } : null }),
+    },
     '@/stores/toasts': {
       useToastsStore: () => ({ push: (kind: string, message: string) => messages.push([kind, message]) }),
     },

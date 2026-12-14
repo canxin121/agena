@@ -568,7 +568,18 @@ fn finish_runtime_settings_edit(
 ) -> Result<ConfigSettingsEditResponse, RuntimeConfigSettingsError> {
     // Security-sensitive configuration is never persisted without validation.
     // This also canonicalizes safe legacy path rules before writing them.
-    normalize_settings_document(&mut document)?;
+    // When a composed-layer validator is supplied, defer native sandbox
+    // capability checks to it so inherited `sandbox: false` from global
+    // settings is respected when editing workspace settings.
+    let enforce_sandbox_capabilities = if validator.is_some() {
+        false
+    } else {
+        document
+            .get("sandbox")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true)
+    };
+    normalize_settings_document(&mut document, enforce_sandbox_capabilities)?;
     let text = serde_json::to_string_pretty(&document)
         .map_err(|error| RuntimeConfigSettingsError::internal_error(&error))?;
     let validated = if let Some(validator) = validator {
@@ -622,6 +633,7 @@ fn finish_runtime_settings_edit(
 /// The complete layer validator subsequently checks inherited rules as well.
 pub(crate) fn normalize_settings_document(
     document: &mut JsonValue,
+    enforce_sandbox_capabilities: bool,
 ) -> Result<(), RuntimeConfigSettingsError> {
     crate::normalize_settings_document(document)
         .map_err(RuntimeConfigSettingsError::invalid_input)?;
@@ -634,7 +646,7 @@ pub(crate) fn normalize_settings_document(
                     error.inner()
                 ))
             })?;
-        normalize_permission_config(&mut permission, "permission")?;
+        normalize_permission_config(&mut permission, "permission", enforce_sandbox_capabilities)?;
         document["permission"] = serde_json::to_value(permission)
             .map_err(|error| RuntimeConfigSettingsError::invalid_input_error(&error))?;
     }
@@ -657,6 +669,7 @@ pub(crate) fn normalize_settings_document(
             normalize_permission_config(
                 &mut profile.permission,
                 &format!("access_control.profiles.{id}.permission"),
+                enforce_sandbox_capabilities,
             )?;
         }
         access_control
@@ -685,14 +698,18 @@ pub(crate) fn normalize_settings_document(
 fn normalize_permission_config(
     permission: &mut agena_domain::PermissionConfig,
     field: &str,
+    enforce_sandbox_capabilities: bool,
 ) -> Result<(), RuntimeConfigSettingsError> {
     if let Some(paths) = &mut permission.path {
         paths.normalize_rules().map_err(|error| {
             RuntimeConfigSettingsError::invalid_input(format!("{field}: {error}"))
         })?;
     }
-    agena_runtime_contracts::authorization::validate_permission_config(permission)
-        .map_err(|error| RuntimeConfigSettingsError::invalid_input(format!("{field}: {error}")))?;
+    agena_runtime_contracts::authorization::validate_permission_config_with_sandbox(
+        permission,
+        enforce_sandbox_capabilities,
+    )
+    .map_err(|error| RuntimeConfigSettingsError::invalid_input(format!("{field}: {error}")))?;
     Ok(())
 }
 

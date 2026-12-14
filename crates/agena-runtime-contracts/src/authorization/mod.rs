@@ -5,7 +5,10 @@ mod path_validation;
 mod platform_validation;
 #[cfg(test)]
 mod policy_validation_tests;
-pub use path_validation::validate_permission_config_for_workspace;
+pub use path_validation::{
+    validate_permission_config_for_workspace,
+    validate_permission_config_for_workspace_with_sandbox,
+};
 pub(crate) use path_validation::{canonical_resource_path, same_existing_file};
 
 use std::path::Path;
@@ -81,7 +84,18 @@ pub fn apply_to_network_permission_policy(
 /// session/runtime execution principal. Configuration loading uses this narrow adapter so
 /// policy validation can move independently of the concrete execution principal.
 pub fn validate_permission_config(config: &PermissionConfig) -> Result<(), PermissionConfigError> {
-    platform_validation::validate(config)?;
+    validate_permission_config_with_sandbox(config, true)
+}
+
+/// Validate a serialized permission configuration, enforcing native MXC sandbox
+/// platform capability limits only when `sandbox_enabled` is true.
+pub fn validate_permission_config_with_sandbox(
+    config: &PermissionConfig,
+    sandbox_enabled: bool,
+) -> Result<(), PermissionConfigError> {
+    if sandbox_enabled {
+        platform_validation::validate(config)?;
+    }
     let _ = apply_to_permission_policy(config, PermissionPolicy::allow_all())?;
     let _ = apply_to_network_permission_policy(config, NetworkPermissionPolicy::allow_all())?;
     let _ = apply_to_tool_permission_policy(config, ToolPermissionPolicy::allow_all())?;

@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "共 {total} 个目录模型",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} / {total} 个服务商"
+  "{visible} of {total} providers": "{visible} / {total} 个服务商",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "在 Linux 上需要关闭沙箱，因为 Bubblewrap 要求保持拒绝。",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "在 macOS 上需要将入站默认设为允许，或关闭沙箱。"
 }

@@ -294,7 +294,10 @@ pub(crate) fn validate_agent_profiles(config: &ResolvedConfig) -> Result<(), Con
                 )));
             }
         }
-        agena_runtime_contracts::authorization::validate_permission_config(&profile.permission)
+        agena_runtime_contracts::authorization::validate_permission_config_with_sandbox(
+            &profile.permission,
+            config.sandbox,
+        )
             .map_err(|error| {
                 ConfigError::Validation(format!("profiles.{name}.permission: {error}"))
             })?;

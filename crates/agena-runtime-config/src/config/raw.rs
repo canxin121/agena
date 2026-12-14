@@ -254,7 +254,7 @@ pub(crate) fn validate_permission_config_in_workspace(
     // Global settings carry templates for future project sessions. Validate
     // their syntax, then resolve only aliases that are active in this scope.
     let active_permission = if workspace_root.as_os_str().is_empty() {
-        validate_permission_config("permission", permission)?;
+        validate_permission_config("permission", permission, sandbox_enabled)?;
         let mut active = permission.clone();
         if let Some(paths) = &mut active.path {
             paths.rules.retain(|pattern, _| {
@@ -273,9 +273,10 @@ pub(crate) fn validate_permission_config_in_workspace(
     } else {
         None
     };
-    agena_runtime_contracts::authorization::validate_permission_config_for_workspace(
+    agena_runtime_contracts::authorization::validate_permission_config_for_workspace_with_sandbox(
         active_permission.as_ref().unwrap_or(permission),
         workspace_root,
+        sandbox_enabled,
     )
     .map_err(|error| ConfigError::Validation(error.to_string()))?;
     if sandbox_enabled {
@@ -793,11 +794,12 @@ impl RawConfig {
             runtime.auxiliary_model.as_ref(),
             &providers,
         )?;
-        validate_permission_config("permission", &permission)?;
+        validate_permission_config("permission", &permission, sandbox)?;
         for (id, profile) in &access_control.profiles {
             validate_permission_config(
                 &format!("access_control.profiles.{id}.permission"),
                 &profile.permission,
+                sandbox,
             )?;
         }
         // Native filesystem compilation needs the actual execution scope.
@@ -1337,10 +1339,14 @@ where
 fn validate_permission_config(
     label: &str,
     permission: &agena_domain::PermissionConfig,
+    sandbox_enabled: bool,
 ) -> Result<(), ConfigError> {
-    agena_runtime_contracts::authorization::validate_permission_config(permission)
-        .map(|_| ())
-        .map_err(|err| ConfigError::Validation(format!("{label} is invalid: {err}")))
+    agena_runtime_contracts::authorization::validate_permission_config_with_sandbox(
+        permission,
+        sandbox_enabled,
+    )
+    .map(|_| ())
+    .map_err(|err| ConfigError::Validation(format!("{label} is invalid: {err}")))
 }
 
 fn validate_configured_models(

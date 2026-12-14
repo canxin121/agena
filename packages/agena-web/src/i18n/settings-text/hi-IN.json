@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} कैटलॉग मॉडल",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{total} प्रदाताओं में से {visible}"
+  "{visible} of {total} providers": "{total} प्रदाताओं में से {visible}",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "Linux पर सैंडबॉक्स बंद होना आवश्यक है (Bubblewrap के लिए अस्वीकार आवश्यक है)।",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "macOS पर इनबाउंड डिफ़ॉल्ट को अनुमति दें पर सेट करना या सैंडबॉक्स बंद करना आवश्यक है।"
 }

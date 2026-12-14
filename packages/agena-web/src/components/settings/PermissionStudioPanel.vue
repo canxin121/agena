@@ -58,6 +58,7 @@ import {
   type PermissionProfile,
 } from '@/lib/permissionProfiles'
 import { useChatStoreUnscoped } from '@/stores/chat'
+import { useHealthStore } from '@/stores/health'
 import { lastSessionId } from '@/lib/lastSession'
 import { resolveSettingsSessionId } from './settingsSessionScope'
 import { readWindowIdFromQuery } from '@/app/windowScope'
@@ -109,10 +110,15 @@ const props = defineProps<{
   standaloneDraft?: boolean
   allowAsk?: boolean
   hidePlugins?: boolean
+  sandboxEnabled?: boolean
 }>()
 const emit = defineEmits<{ 'update:draftPermission': [value: PermissionConfig] }>()
 const profileEditor = computed(() => props.draftPermission !== undefined)
 const allowAskMode = computed(() => props.allowAsk !== false)
+const healthStore = useHealthStore()
+const serverOs = computed(() => healthStore.data?.os)
+const sandboxPanelEnabled = ref<boolean | undefined>(undefined)
+const sandboxEnforced = computed(() => (props.sandboxEnabled ?? sandboxPanelEnabled.value) !== false)
 const route = useRoute()
 const router = useRouter()
 const workspacePane = useWorkspacePaneContext()
@@ -402,6 +408,23 @@ const networkActionOptions = computed(() => [
   { value: 'allow', label: st('Allow'), description: st('Allow matching network traffic.') },
   { value: 'deny', label: st('Deny'), description: st('Block matching network traffic.') },
 ])
+function networkAllowBlockedReason(field: NetworkDefault): string {
+  if (!sandboxEnforced.value) return ''
+  if (serverOs.value === 'linux' && (field === 'inbound' || field === 'hostLoopback')) {
+    return st('Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).')
+  }
+  if (serverOs.value === 'macos' && field === 'hostLoopback' && networkMode('inbound') !== 'allow') {
+    return st('Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.')
+  }
+  return ''
+}
+function networkDefaultOptions(field: NetworkDefault) {
+  const blockedReason = networkAllowBlockedReason(field)
+  if (!blockedReason) return networkActionOptions.value
+  return networkActionOptions.value.map((option) =>
+    option.value === 'allow' ? { ...option, disabled: true, description: blockedReason } : option,
+  )
+}
 const networkRuleActionOptions = computed(() =>
   networkActionOptions.value.map((option) => ({
     ...option,
@@ -1333,6 +1356,7 @@ function setNetworkSource(field: NetworkField, value: 'inherit' | 'local') {
 function setNetworkMode(field: NetworkDefault, value: string) {
   if (sourceValueDisabled(networkSource(field)) || networkRuleDraft.value || (value !== 'allow' && value !== 'deny'))
     return
+  if (value === 'allow' && networkAllowBlockedReason(field)) return
   setLocalSourceIntent('network.' + field, false)
   mutate((next) => {
     const network = (next.network ||= { version: 2 })
@@ -2498,7 +2522,7 @@ onBeforeUnmount(() => {
                   @source="setNetworkSource(field.id, $event)"
                   ><OptionPicker
                     :model-value="networkMode(field.id) || ''"
-                    :options="networkActionOptions"
+                    :options="networkDefaultOptions(field.id)"
                     :include-empty="false"
                     :display-label="networkMode(field.id) ? undefined : $st('Unavailable')"
                     :title="field.label"
@@ -2983,6 +3007,7 @@ onBeforeUnmount(() => {
               ref="sandboxPanel"
               :scope="selectedSource"
               :workspace-id="selectedSource === 'workspace' ? activeWorkspaceTarget || undefined : undefined"
+              @sandbox-enabled="sandboxPanelEnabled = $event"
               :active-workspace="workspaceConfigIsActive"
               :disabled="saving"
             />

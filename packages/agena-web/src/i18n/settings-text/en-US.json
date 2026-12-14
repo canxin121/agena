@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} catalog models",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} of {total} providers"
+  "{visible} of {total} providers": "{visible} of {total} providers",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled."
 }

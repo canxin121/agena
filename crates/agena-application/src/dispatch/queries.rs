@@ -118,6 +118,7 @@ pub async fn dispatch_query(
                 loaded_at: snapshot.loaded_at,
                 database_connected: true,
                 server: state.server_identity().clone(),
+                os: Some(std::env::consts::OS.to_owned()),
             }))
         }
         Query::Runtime => Ok(QueryResult::Runtime(state.runtime_status_response().await?)),

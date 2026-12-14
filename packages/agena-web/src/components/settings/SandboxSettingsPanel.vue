@@ -28,7 +28,7 @@ import {
 } from '@/lib/sandboxSettings'
 
 const props = defineProps<{ scope: string; workspaceId?: string; activeWorkspace?: boolean; disabled?: boolean }>()
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{ saved: []; sandboxEnabled: [value: boolean | undefined] }>()
 const layer = computed<RuntimeSettingsLayer>(() => (props.scope === 'workspace' ? 'workspace' : 'global'))
 const workspaceId = computed(() => layer.value === 'workspace' && props.activeWorkspace !== true ? props.workspaceId : undefined)
 const editable = computed(() => props.scope === 'global' || props.scope === 'workspace')
@@ -59,6 +59,11 @@ const configured = computed(() => {
   return value
 })
 const execution = computed(() => sandboxExecutionState(activeSources.value))
+watch(
+  () => execution.value.sandbox,
+  (value) => emit('sandboxEnabled', value),
+  { immediate: true },
+)
 const executionLabel = computed(() =>
   execution.value.sandbox === undefined
     ? st('Unavailable')

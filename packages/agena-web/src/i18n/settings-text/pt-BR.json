@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} modelos no catálogo",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} de {total} provedores"
+  "{visible} of {total} providers": "{visible} de {total} provedores",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "Exige desativar o sandbox no Linux (o Bubblewrap exige Negar).",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "Exige que o padrão de entrada seja Permitir no macOS ou que o sandbox esteja desativado."
 }

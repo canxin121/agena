@@ -380,4 +380,46 @@ describe('flat network permission editor', () => {
     await panel.save()
     expect(writes).toEqual([{ path: 'permission', value: undefined, scope: 'global' }])
   })
+
+  test('Linux sandbox disables allow for inbound and host loopback until sandbox is disabled', async () => {
+    const { panel } = await editor({ network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny' } }, null, {
+      serverOs: 'linux',
+      sandboxEnabled: true,
+    })
+    expect(panel.networkDefaultOptions('default').find((o: any) => o.value === 'allow')?.disabled).toBeFalsy()
+    expect(panel.networkDefaultOptions('inbound').find((o: any) => o.value === 'allow')?.disabled).toBe(true)
+    expect(panel.networkDefaultOptions('hostLoopback').find((o: any) => o.value === 'allow')?.disabled).toBe(true)
+    panel.setNetworkMode('inbound', 'allow')
+    panel.setNetworkMode('hostLoopback', 'allow')
+    expect(panel.networkMode('inbound')).toBe('deny')
+    expect(panel.networkMode('hostLoopback')).toBe('deny')
+
+    const { panel: directPanel } = await editor(
+      { network: { version: 2, default: 'deny', inbound: 'deny', hostLoopback: 'deny' } },
+      null,
+      { serverOs: 'linux', sandboxEnabled: false },
+    )
+    expect(directPanel.networkDefaultOptions('inbound').find((o: any) => o.value === 'allow')?.disabled).toBeFalsy()
+    expect(directPanel.networkDefaultOptions('hostLoopback').find((o: any) => o.value === 'allow')?.disabled).toBeFalsy()
+    directPanel.setNetworkMode('inbound', 'allow')
+    directPanel.setNetworkMode('hostLoopback', 'allow')
+    expect(directPanel.networkMode('inbound')).toBe('allow')
+    expect(directPanel.networkMode('hostLoopback')).toBe('allow')
+  })
+
+  test('macOS sandbox requires inbound allow before enabling host loopback allow', async () => {
+    const { panel } = await editor(
+      { network: { version: 2, default: 'allow', inbound: 'deny', hostLoopback: 'deny' } },
+      null,
+      { serverOs: 'macos', sandboxEnabled: true },
+    )
+    expect(panel.networkDefaultOptions('inbound').find((o: any) => o.value === 'allow')?.disabled).toBeFalsy()
+    expect(panel.networkDefaultOptions('hostLoopback').find((o: any) => o.value === 'allow')?.disabled).toBe(true)
+    panel.setNetworkMode('hostLoopback', 'allow')
+    expect(panel.networkMode('hostLoopback')).toBe('deny')
+    panel.setNetworkMode('inbound', 'allow')
+    expect(panel.networkDefaultOptions('hostLoopback').find((o: any) => o.value === 'allow')?.disabled).toBeFalsy()
+    panel.setNetworkMode('hostLoopback', 'allow')
+    expect(panel.networkMode('hostLoopback')).toBe('allow')
+  })
 })

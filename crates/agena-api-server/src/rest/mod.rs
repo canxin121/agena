@@ -188,6 +188,7 @@ pub async fn health(State(state): State<AppState>) -> Result<impl IntoResponse, 
         loaded_at: status.loaded_at,
         database_connected: true,
         server: state.server().clone(),
+        os: Some(std::env::consts::OS.to_owned()),
     }))
 }
 

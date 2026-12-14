@@ -1800,5 +1800,7 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} modèles du catalogue",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} sur {total} fournisseurs"
+  "{visible} of {total} providers": "{visible} sur {total} fournisseurs",
+  "Requires Sandbox to be disabled on Linux (Bubblewrap requires Deny).": "Nécessite de désactiver le bac à sable sous Linux (Bubblewrap exige Refuser).",
+  "Requires Inbound default to be Allow on macOS, or Sandbox to be disabled.": "Nécessite que la règle entrante par défaut soit Autoriser sous macOS, ou de désactiver le bac à sable."
 }

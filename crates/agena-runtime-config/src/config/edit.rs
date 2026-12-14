@@ -396,7 +396,7 @@ fn finish_edit(
     env: &dyn ConfigEnvironment,
     layered: Option<&LayeredValidation>,
 ) -> Result<ConfigSettingsEditResponse, ConfigError> {
-    crate::runtime_config_settings_service::normalize_settings_document(&mut doc)
+    crate::runtime_config_settings_service::normalize_settings_document(&mut doc, false)
         .map_err(|error| ConfigError::Validation(error.diagnostic().to_owned()))?;
     let text = serde_json::to_string_pretty(&doc)?;
     // CLI edits and application settings share the same mandatory checks.

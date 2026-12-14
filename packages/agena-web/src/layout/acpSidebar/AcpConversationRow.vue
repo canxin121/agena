@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RiArchiveLine, RiDeleteBinLine, RiInboxArchiveLine, RiInboxUnarchiveLine, RiLoader4Line } from '@remixicon/vue'
+import {
+  RiArchiveLine,
+  RiArrowDownSLine,
+  RiArrowRightSLine,
+  RiCheckLine,
+  RiCloseCircleLine,
+  RiDeleteBinLine,
+  RiInboxArchiveLine,
+  RiInboxUnarchiveLine,
+  RiLoader4Line,
+} from '@remixicon/vue'
 
 import ConfirmPopover from '@/components/ui/ConfirmPopover.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -9,7 +19,12 @@ import InlineNameEditor from '@/components/ui/InlineNameEditor.vue'
 import ListItemOverflowActionButton from '@/components/ui/ListItemOverflowActionButton.vue'
 import SidebarListItem from '@/components/ui/SidebarListItem.vue'
 import { formatTime } from '@/features/sessions/model/labels'
-import { acpSessionStatusDot, isAcpRowBusyState, type AcpConversationRow } from './acpSidebarModel'
+import {
+  acpChildStatusBadge,
+  acpSessionStatusDot,
+  isAcpRowBusyState,
+  type AcpConversationRow,
+} from './acpSidebarModel'
 
 const { t } = useI18n()
 
@@ -39,6 +54,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'open'): void
+  (e: 'toggle-expand'): void
   (e: 'open-menu', event: MouseEvent | PointerEvent): void
   (e: 'toggle-archive'): void
   (e: 'delete'): void
@@ -49,19 +65,23 @@ const emit = defineEmits<{
 }>()
 
 const statusMeta = computed(() => acpSessionStatusDot(props.row.state))
-const isInlineRename = computed(() => props.renaming && !props.uiIsCompactLayout)
+const childBadgeMeta = computed(() => acpChildStatusBadge(props.row.badgeKind))
+const isChildRow = computed(() => props.row.kind === 'child')
+const isInlineRename = computed(() => !isChildRow.value && props.renaming && !props.uiIsCompactLayout)
 const isBusyState = computed(() => isAcpRowBusyState(props.row.state))
+const indentPx = computed(() => 12 + Math.min(Math.max(0, props.row.depth), 4) * 14)
 
 const canQuickArchive = computed(() => {
+  if (isChildRow.value) return false
   if (!props.row.nativeId || !props.row.capabilities?.archive) return false
   if (props.row.capabilities.index && isBusyState.value) return false
   return true
 })
 
-const canQuickDelete = computed(() => props.canDelete && !isBusyState.value)
+const canQuickDelete = computed(() => !isChildRow.value && props.canDelete && !isBusyState.value)
 
 function handleContextMenu(event: MouseEvent) {
-  if (isInlineRename.value) return
+  if (isInlineRename.value || isChildRow.value) return
   event.preventDefault()
   event.stopPropagation()
   emit('open-menu', event)
@@ -73,7 +93,7 @@ function handleRowClick() {
 }
 
 function handleKeyboardRename(event: Event) {
-  if (!props.canRename || props.renaming || props.busy) return
+  if (isChildRow.value || !props.canRename || props.renaming || props.busy) return
   event.preventDefault()
   emit('request-rename')
 }
@@ -83,10 +103,11 @@ function handleKeyboardRename(event: Event) {
   <SidebarListItem
     :data-keyboard-item="`acp-session:${row.key}`"
     :data-keyboard-label="row.title"
-    data-keyboard-level="2"
+    :data-keyboard-level="2 + row.depth"
+    :data-keyboard-expanded="row.hasChildren ? String(row.isExpanded) : undefined"
     :data-keyboard-selected="String(selected)"
     :active="selected"
-    :indent="12"
+    :indent="indentPx"
     :as="isInlineRename ? 'div' : 'button'"
     :actions-always-visible="isInlineRename || uiIsCompactLayout"
     :disabled="busy"
@@ -96,14 +117,69 @@ function handleKeyboardRename(event: Event) {
     @contextmenu="handleContextMenu"
   >
     <template #icon>
-      <RiLoader4Line v-if="opening" class="h-3.5 w-3.5 flex-shrink-0 animate-spin text-primary" aria-hidden="true" />
-      <span
-        v-else-if="statusMeta.dotClass"
-        class="inline-flex h-1.5 w-1.5 rounded-full flex-shrink-0"
-        :class="statusMeta.dotClass"
-        :title="String(t(statusMeta.labelKey))"
-        :aria-label="String(t(statusMeta.labelKey))"
-      />
+      <div class="flex items-center gap-1 min-w-0">
+        <button
+          v-if="row.hasChildren"
+          type="button"
+          data-keyboard-toggle
+          class="h-4 w-4 flex-shrink-0 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:dark:bg-accent/40 hover:bg-primary/6 cursor-pointer active:scale-95 transition"
+          :aria-label="
+            String(
+              t(
+                row.isExpanded
+                  ? 'chat.sidebar.sessionRow.threadToggle.collapse'
+                  : 'chat.sidebar.sessionRow.threadToggle.expand',
+              ),
+            )
+          "
+          :aria-expanded="row.isExpanded"
+          @click.stop="emit('toggle-expand')"
+        >
+          <RiArrowDownSLine v-if="row.isExpanded" class="h-3.5 w-3.5" />
+          <RiArrowRightSLine v-else class="h-3.5 w-3.5" />
+        </button>
+        <RiLoader4Line v-if="opening" class="h-3.5 w-3.5 flex-shrink-0 animate-spin text-primary" aria-hidden="true" />
+        <template v-else-if="isChildRow">
+          <RiLoader4Line
+            v-if="row.badgeKind === 'running'"
+            class="h-3.5 w-3.5 flex-shrink-0 animate-spin text-primary"
+            :title="String(t(childBadgeMeta.labelKey))"
+            :aria-label="String(t(childBadgeMeta.labelKey))"
+          />
+          <RiCloseCircleLine
+            v-else-if="row.badgeKind === 'failed'"
+            class="h-3.5 w-3.5 flex-shrink-0 text-destructive"
+            :title="String(t(childBadgeMeta.labelKey))"
+            :aria-label="String(t(childBadgeMeta.labelKey))"
+          />
+          <RiCloseCircleLine
+            v-else-if="row.badgeKind === 'cancelled'"
+            class="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground/75"
+            :title="String(t(childBadgeMeta.labelKey))"
+            :aria-label="String(t(childBadgeMeta.labelKey))"
+          />
+          <span
+            v-else-if="row.badgeKind === 'attention' && statusMeta.dotClass"
+            class="inline-flex h-1.5 w-1.5 rounded-full flex-shrink-0"
+            :class="statusMeta.dotClass"
+            :title="String(t(statusMeta.labelKey))"
+            :aria-label="String(t(statusMeta.labelKey))"
+          />
+          <RiCheckLine
+            v-else
+            class="h-3.5 w-3.5 flex-shrink-0 text-emerald-500"
+            :title="String(t(childBadgeMeta.labelKey))"
+            :aria-label="String(t(childBadgeMeta.labelKey))"
+          />
+        </template>
+        <span
+          v-else-if="statusMeta.dotClass"
+          class="inline-flex h-1.5 w-1.5 rounded-full flex-shrink-0"
+          :class="statusMeta.dotClass"
+          :title="String(t(statusMeta.labelKey))"
+          :aria-label="String(t(statusMeta.labelKey))"
+        />
+      </div>
     </template>
 
     <div class="flex w-full items-center min-w-0 gap-2">
@@ -114,10 +190,22 @@ function handleKeyboardRename(event: Event) {
             class="h-3 w-3 flex-shrink-0 text-muted-foreground/70"
             :title="String(t('chat.nativeAgent.archived'))"
           />
-          <span class="min-w-0 flex-1 truncate typography-ui-label text-left" :title="row.title">
+          <span
+            class="min-w-0 flex-1 truncate text-left"
+            :class="isChildRow ? 'text-xs text-foreground/85' : 'typography-ui-label'"
+            :title="row.title"
+          >
             {{ row.title }}
           </span>
         </div>
+
+        <span
+          v-if="row.hasChildren && row.childCount > 0"
+          class="rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground flex-shrink-0"
+          :title="String(t('chat.nativeAgent.childSessionsCount', { count: row.childCount }))"
+        >
+          {{ row.childCount }}
+        </span>
 
         <span v-if="row.updatedAtMs > 0" class="ml-auto font-mono text-[10px] text-muted-foreground/60 flex-shrink-0">
           {{ formatTime(row.updatedAtMs) }}
@@ -140,7 +228,7 @@ function handleKeyboardRename(event: Event) {
     </div>
 
     <template #actions>
-      <template v-if="!isInlineRename">
+      <template v-if="!isInlineRename && !isChildRow">
         <ListItemOverflowActionButton
           data-keyboard-menu
           :mobile="uiIsCompactLayout"

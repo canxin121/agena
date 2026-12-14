@@ -785,27 +785,46 @@ const mobileHeaderSubtitle = computed(() => {
           <div class="shrink-0" :style="{ paddingInlineEnd: `${scrollbarGutter}px` }">
             <div class="chat-column">
               <div
-                v-if="externalAgentLabel && ctx.acpIsReadOnly.value"
+                v-if="ctx.acpIsReadOnly.value && (externalAgentLabel || ctx.acpReadOnlyReason.value !== 'history')"
                 role="status"
                 class="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
               >
                 <span class="flex min-w-0 items-center gap-1.5">
                   <RiErrorWarningLine class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span class="break-words">{{ t('chat.nativeAgent.readOnlyHistory') }}</span>
+                  <span class="break-words">
+                    {{
+                      ctx.acpReadOnlyReason.value === 'mirrored_subagent'
+                        ? t('chat.nativeAgent.readOnlySubagent')
+                        : t('chat.nativeAgent.readOnlyHistory')
+                    }}
+                  </span>
                 </span>
-                <Button
-                  v-if="ctx.acpCanForkSession.value"
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  class="h-7 shrink-0 border-amber-500/40 bg-background/80 px-2.5 text-xs text-foreground hover:bg-background"
-                  :disabled="ctx.acpForkBusy.value"
-                  @click="ctx.forkAcpSession()"
-                >
-                  <RiLoader4Line v-if="ctx.acpForkBusy.value" class="mr-1 h-3.5 w-3.5 animate-spin" />
-                  <RiGitBranchLine v-else class="mr-1 h-3.5 w-3.5" />
-                  {{ t('chat.nativeAgent.forkToContinue') }}
-                </Button>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    v-if="ctx.acpParentSessionId.value"
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 shrink-0 border-amber-500/40 bg-background/80 px-2.5 text-xs text-foreground hover:bg-background"
+                    @click="chat.selectSession(ctx.acpParentSessionId.value)"
+                  >
+                    <RiGitBranchLine class="mr-1 h-3.5 w-3.5" />
+                    {{ t('chat.nativeAgent.returnToParent') }}
+                  </Button>
+                  <Button
+                    v-if="ctx.acpCanForkSession.value"
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 shrink-0 border-amber-500/40 bg-background/80 px-2.5 text-xs text-foreground hover:bg-background"
+                    :disabled="ctx.acpForkBusy.value"
+                    @click="ctx.forkAcpSession()"
+                  >
+                    <RiLoader4Line v-if="ctx.acpForkBusy.value" class="mr-1 h-3.5 w-3.5 animate-spin" />
+                    <RiGitBranchLine v-else class="mr-1 h-3.5 w-3.5" />
+                    {{ t('chat.nativeAgent.forkToContinue') }}
+                  </Button>
+                </div>
               </div>
               <div
                 v-if="
@@ -878,6 +897,14 @@ const mobileHeaderSubtitle = computed(() => {
                 ref="composerRef"
                 v-model:draft="draft"
                 :fullscreen="composerFullscreenActive"
+                :disabled="ctx.acpIsReadOnly.value"
+                :placeholder="
+                  ctx.acpIsReadOnly.value
+                    ? ctx.acpReadOnlyReason.value === 'mirrored_subagent'
+                      ? String(t('chat.nativeAgent.readOnlySubagentPlaceholder'))
+                      : String(t('chat.nativeAgent.readOnlyHistory'))
+                    : undefined
+                "
                 :attached-files="attachedFiles"
                 :pending-attachments="pendingAttachments"
                 :command-open="commandOpen"

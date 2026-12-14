@@ -11,16 +11,19 @@ import type { ExternalAgent } from '@/types/chat'
 import {
   acpCanForkSession,
   acpForkPointIds,
-  acpIsReadOnlyHistory,
+  acpReadOnlyReason,
   acpRewindPointIds,
+  acpSessionParentId,
   acpSupportsAdditionalDirectories,
   acpSupportsSystemPrompt,
   normalizeAdditionalDirectories,
+  type AcpSessionReadOnlyMeta,
 } from './acpSessionControls'
 
 export function useAcpSessionStatus(options: {
   sessionId: ComputedRef<string | null>
   externalAgent: ComputedRef<ExternalAgent | undefined>
+  session?: ComputedRef<AcpSessionReadOnlyMeta | null | undefined>
   workspaceId?: ComputedRef<number | null | undefined>
   title?: ComputedRef<string | undefined>
   isBusy: ComputedRef<boolean>
@@ -152,8 +155,10 @@ export function useAcpSessionStatus(options: {
 
   const forkPointIds = computed(() => acpForkPointIds(status.value))
   const rewindPointIds = computed(() => acpRewindPointIds(status.value))
-  const isReadOnly = computed(() => acpIsReadOnlyHistory(status.value))
-  const canFork = computed(() => acpCanForkSession(status.value))
+  const readOnlyReason = computed(() => acpReadOnlyReason(status.value, options.session?.value ?? null))
+  const isReadOnly = computed(() => readOnlyReason.value !== null)
+  const parentSessionId = computed(() => acpSessionParentId(options.session?.value ?? null))
+  const canFork = computed(() => acpCanForkSession(status.value, options.session?.value ?? null))
   const supportsDirectories = computed(() => acpSupportsAdditionalDirectories(status.value))
   const supportsSystemPrompt = computed(() => acpSupportsSystemPrompt(status.value))
   const additionalDirectories = computed(() => status.value?.additional_directories ?? [])
@@ -165,7 +170,9 @@ export function useAcpSessionStatus(options: {
     error,
     forkPointIds,
     rewindPointIds,
+    readOnlyReason,
     isReadOnly,
+    parentSessionId,
     canFork,
     supportsDirectories,
     supportsSystemPrompt,

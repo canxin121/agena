@@ -1,7 +1,45 @@
 import type { NativeSessionStatus } from '@/features/sessions/api/nativeAgentSessions'
+import { isAcpSessionId } from '@/lib/acpSession'
 import type { ExternalAgent, ExternalAgentOptions, ExternalAgentSuggestion } from '@/types/chat'
 
 export const MAX_ACP_ADDITIONAL_DIRECTORIES = 16
+
+export type AcpSessionReadOnlyMeta = {
+  id?: string | number | null
+  parent_id?: string | number | null
+  parent_session_id?: string | number | null
+  relation_kind?: string | null
+  is_subagent?: boolean | null
+  external_agent?: ExternalAgent | null
+  read_only?: boolean | null
+  readonly?: boolean | null
+}
+
+export type AcpReadOnlyReason = 'mirrored_subagent' | 'explicit' | 'history' | null
+
+export function acpSessionParentId(session: AcpSessionReadOnlyMeta | null | undefined): string | null {
+  const raw = session?.parent_id ?? session?.parent_session_id
+  const numeric = Number(raw)
+  return Number.isSafeInteger(numeric) && numeric > 0 ? String(numeric) : null
+}
+
+export function acpIsMirroredSubagentSession(session: AcpSessionReadOnlyMeta | null | undefined): boolean {
+  if (!session) return false
+  const hasExternalOrAcp = Boolean(session.external_agent) || (session.id != null && isAcpSessionId(session.id))
+  if (!hasExternalOrAcp) return false
+  if (!acpSessionParentId(session)) return false
+  return session.relation_kind === 'subagent' || session.is_subagent === true
+}
+
+export function acpReadOnlyReason(
+  status: NativeSessionStatus | null,
+  session?: AcpSessionReadOnlyMeta | null,
+): AcpReadOnlyReason {
+  if (acpIsMirroredSubagentSession(session)) return 'mirrored_subagent'
+  if (session?.read_only === true || session?.readonly === true) return 'explicit'
+  if (status?.capabilities.continue_conversation === false) return 'history'
+  return null
+}
 
 export function acpForkPointIds(status: NativeSessionStatus | null): Set<string> {
   if (!status?.capabilities.fork_before_message) return new Set()
@@ -25,11 +63,18 @@ export function acpCanRewindMessage(status: NativeSessionStatus | null, messageI
   return (status.rewind_points ?? []).some((point) => String(point.message_id) === id)
 }
 
-export function acpIsReadOnlyHistory(status: NativeSessionStatus | null): boolean {
-  return status?.capabilities.continue_conversation === false
+export function acpIsReadOnlyHistory(
+  status: NativeSessionStatus | null,
+  session?: AcpSessionReadOnlyMeta | null,
+): boolean {
+  return acpReadOnlyReason(status, session) !== null
 }
 
-export function acpCanForkSession(status: NativeSessionStatus | null): boolean {
+export function acpCanForkSession(
+  status: NativeSessionStatus | null,
+  session?: AcpSessionReadOnlyMeta | null,
+): boolean {
+  if (acpIsMirroredSubagentSession(session)) return false
   return Boolean(status?.session && status.capabilities.fork)
 }
 

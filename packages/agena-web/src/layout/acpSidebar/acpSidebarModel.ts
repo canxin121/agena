@@ -17,13 +17,34 @@ export type AcpDraftSession = {
   updatedAtMs: number
 }
 
+export type AcpChildBadgeKind = 'running' | 'completed' | 'failed' | 'cancelled' | 'attention' | null
+
+export type AcpChildSessionInput = {
+  id: string
+  parentId: string
+  workspaceId: number
+  agent: ExternalAgent
+  title: string
+  updatedAtMs: number
+  state?: string | null
+  executionStatus?: string | null
+  isSubagent?: boolean
+}
+
 export type AcpConversationRow = {
   key: string
-  kind: 'native' | 'draft'
+  kind: 'native' | 'draft' | 'child'
   workspaceId: number
   agent: ExternalAgent
   nativeId: string | null
   sessionId: string | null
+  parentId: string | null
+  depth: number
+  hasChildren: boolean
+  childCount: number
+  isExpanded: boolean
+  isSubagent: boolean
+  badgeKind: AcpChildBadgeKind
   title: string
   updatedAtMs: number
   state: string | null
@@ -174,15 +195,105 @@ export function resolveAcpRowState(params: {
   return normalizedRemote
 }
 
+export function deriveAcpChildBadgeKind(params: {
+  state?: string | null
+  executionStatus?: string | null
+  local?: AcpLocalSessionState | null
+}): AcpChildBadgeKind {
+  const effective = resolveAcpRowState({
+    remoteState: params.state,
+    stateSource: 'local',
+    local: params.local,
+  })
+  if (effective === 'running') return 'running'
+  if (effective === 'needs_permission' || effective === 'needs_reply' || effective === 'requires_action') {
+    return 'attention'
+  }
+  if (effective === 'failed') return 'failed'
+
+  const rawCandidates = [params.executionStatus, params.state]
+  for (const raw of rawCandidates) {
+    const normalized = String(raw || '')
+      .trim()
+      .toLowerCase()
+    if (!normalized) continue
+    if (
+      normalized === 'cancelled' ||
+      normalized === 'canceled' ||
+      normalized === 'aborted' ||
+      normalized === 'stopped'
+    ) {
+      return 'cancelled'
+    }
+    if (normalized === 'failed' || normalized === 'error' || normalized === 'errored') {
+      return 'failed'
+    }
+    if (
+      normalized === 'running' ||
+      normalized === 'creating' ||
+      normalized === 'queued' ||
+      normalized === 'in_progress' ||
+      normalized === 'in-progress' ||
+      normalized === 'busy' ||
+      normalized === 'active'
+    ) {
+      return 'running'
+    }
+    if (
+      normalized === 'completed' ||
+      normalized === 'end_turn' ||
+      normalized === 'finished' ||
+      normalized === 'done' ||
+      normalized === 'ready' ||
+      normalized === 'idle' ||
+      normalized === 'open'
+    ) {
+      return 'completed'
+    }
+  }
+  return 'completed'
+}
+
+export function acpChildStatusBadge(badgeKind: AcpChildBadgeKind): {
+  labelKey: string
+} {
+  if (badgeKind === 'running') {
+    return { labelKey: 'chat.externalAgentDetails.states.running' }
+  }
+  if (badgeKind === 'attention') {
+    return { labelKey: 'chat.externalAgentDetails.states.requires_action' }
+  }
+  if (badgeKind === 'failed') {
+    return { labelKey: 'chat.externalAgentDetails.states.failed' }
+  }
+  if (badgeKind === 'cancelled') {
+    return { labelKey: 'chat.nativeAgent.childStatus.cancelled' }
+  }
+  return { labelKey: 'chat.nativeAgent.childStatus.completed' }
+}
+
+type InternalTreeNode = {
+  row: AcpConversationRow
+  children: InternalTreeNode[]
+  matchesSelf: boolean
+  hasMatchingDescendant: boolean
+  hasActiveDescendant: boolean
+  hasRunningDescendant: boolean
+}
+
 export function mergeProjectConversations(params: {
   workspaceId: number
   agent: ExternalAgent
   nativeSessions: readonly NativeIndexedSession[]
   capabilities: NativeIndexCapabilities | null
   drafts: readonly AcpDraftSession[]
+  childSessions?: readonly AcpChildSessionInput[]
   sessionIdByNativeId: ReadonlyMap<string, string>
   nativeIdBySessionId: ReadonlyMap<string, string>
   resolveLocalState?: (sessionId: string) => AcpLocalSessionState
+  expandedParentKeys?: ReadonlySet<string>
+  collapsedParentKeys?: ReadonlySet<string>
+  activeSessionId?: string | null
   query?: string
 }): AcpConversationRow[] {
   const {
@@ -191,11 +302,26 @@ export function mergeProjectConversations(params: {
     nativeSessions,
     capabilities,
     drafts,
+    childSessions = [],
     sessionIdByNativeId,
     nativeIdBySessionId,
     resolveLocalState,
+    expandedParentKeys,
+    collapsedParentKeys,
+    activeSessionId = null,
     query = '',
   } = params
+
+  const childById = new Map<string, AcpChildSessionInput>()
+  for (const child of childSessions) {
+    if (child.workspaceId !== workspaceId || child.agent !== agent) continue
+    const id = String(child.id || '').trim()
+    if (!id) continue
+    const existing = childById.get(id)
+    if (!existing || child.updatedAtMs >= existing.updatedAtMs) {
+      childById.set(id, child)
+    }
+  }
 
   const nativeIds = new Set<string>()
   const linkedSessionIds = new Set<string>()
@@ -213,6 +339,13 @@ export function mergeProjectConversations(params: {
       agent,
       nativeId: session.native_id,
       sessionId: mappedSessionId,
+      parentId: null,
+      depth: 0,
+      hasChildren: false,
+      childCount: 0,
+      isExpanded: false,
+      isSubagent: false,
+      badgeKind: null,
       title: session.title?.trim() || session.native_id,
       updatedAtMs: parseTimestampMs(session.updated_at || session.last_prompt_at),
       state: resolveAcpRowState({
@@ -228,6 +361,7 @@ export function mergeProjectConversations(params: {
   const draftRows: AcpConversationRow[] = []
   for (const draft of drafts) {
     if (draft.workspaceId !== workspaceId || draft.agent !== agent) continue
+    if (childById.has(draft.sessionId)) continue
     const linkedNative = nativeIdBySessionId.get(draft.sessionId)
     if (linkedNative && nativeIds.has(linkedNative)) continue
     if (linkedSessionIds.has(draft.sessionId)) continue
@@ -239,6 +373,13 @@ export function mergeProjectConversations(params: {
       agent,
       nativeId: linkedNative ?? null,
       sessionId: draft.sessionId,
+      parentId: null,
+      depth: 0,
+      hasChildren: false,
+      childCount: 0,
+      isExpanded: false,
+      isSubagent: false,
+      badgeKind: null,
       title: draft.title.trim() || `#${draft.sessionId}`,
       updatedAtMs: draft.updatedAtMs,
       state: resolveAcpRowState({
@@ -252,13 +393,182 @@ export function mergeProjectConversations(params: {
   }
 
   draftRows.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-  const merged = [...draftRows, ...nativeRows]
+  const topLevelRows: AcpConversationRow[] = [...draftRows, ...nativeRows]
 
   const norm = query.trim().toLowerCase()
-  if (!norm) return merged
-  return merged.filter((row) =>
-    [row.title, row.nativeId || '', row.sessionId || ''].some((value) => value.toLowerCase().includes(norm)),
-  )
+  const matchesQuery = (row: AcpConversationRow): boolean => {
+    if (!norm) return true
+    return [row.title, row.nativeId || '', row.sessionId || ''].some((value) => value.toLowerCase().includes(norm))
+  }
+
+  if (childById.size === 0) {
+    if (!norm) return topLevelRows
+    return topLevelRows.filter(matchesQuery)
+  }
+
+  const nodeBySessionId = new Map<string, InternalTreeNode>()
+  const rootNodes: InternalTreeNode[] = topLevelRows.map((row) => {
+    const node: InternalTreeNode = {
+      row,
+      children: [],
+      matchesSelf: matchesQuery(row),
+      hasMatchingDescendant: false,
+      hasActiveDescendant: false,
+      hasRunningDescendant: false,
+    }
+    if (row.sessionId) {
+      nodeBySessionId.set(row.sessionId, node)
+    }
+    return node
+  })
+
+  const sortedChildren = [...childById.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+  const childNodes: InternalTreeNode[] = []
+  for (const child of sortedChildren) {
+    if (nodeBySessionId.has(child.id)) continue
+    const local = resolveLocalState ? resolveLocalState(child.id) : null
+    const rowState = resolveAcpRowState({
+      remoteState: child.state,
+      stateSource: 'local',
+      local,
+    })
+    const badgeKind = deriveAcpChildBadgeKind({
+      state: child.state,
+      executionStatus: child.executionStatus,
+      local,
+    })
+    const row: AcpConversationRow = {
+      key: `child:${child.id}`,
+      kind: 'child',
+      workspaceId,
+      agent,
+      nativeId: null,
+      sessionId: child.id,
+      parentId: child.parentId || null,
+      depth: 0,
+      hasChildren: false,
+      childCount: 0,
+      isExpanded: false,
+      isSubagent: child.isSubagent !== false,
+      badgeKind,
+      title: child.title.trim() || `#${child.id}`,
+      updatedAtMs: child.updatedAtMs,
+      state: rowState,
+      archived: false,
+      capabilities: null,
+    }
+    const node: InternalTreeNode = {
+      row,
+      children: [],
+      matchesSelf: matchesQuery(row),
+      hasMatchingDescendant: false,
+      hasActiveDescendant: false,
+      hasRunningDescendant: false,
+    }
+    childNodes.push(node)
+    nodeBySessionId.set(child.id, node)
+  }
+
+  // Attach children to their parent node; gracefully fall back to top-level when parent is missing.
+  const orphanChildNodes: InternalTreeNode[] = []
+  for (const node of childNodes) {
+    const parentId = node.row.parentId
+    const parentNode = parentId && parentId !== node.row.sessionId ? nodeBySessionId.get(parentId) : undefined
+    if (parentNode) {
+      parentNode.children.push(node)
+    } else {
+      orphanChildNodes.push(node)
+    }
+  }
+
+  const allRoots = [...rootNodes, ...orphanChildNodes]
+
+  const activeSid = activeSessionId ? String(activeSessionId) : ''
+  const annotate = (node: InternalTreeNode, stack: Set<string>): {
+    anyMatch: boolean
+    anyActive: boolean
+    anyRunning: boolean
+  } => {
+    if (stack.has(node.row.key)) {
+      return { anyMatch: false, anyActive: false, anyRunning: false }
+    }
+    stack.add(node.row.key)
+    let hasMatchingDescendant = false
+    let hasActiveDescendant = false
+    let hasRunningDescendant = false
+    for (const child of node.children) {
+      const sub = annotate(child, stack)
+      if (sub.anyMatch) hasMatchingDescendant = true
+      if (sub.anyActive) hasActiveDescendant = true
+      if (sub.anyRunning) hasRunningDescendant = true
+    }
+    stack.delete(node.row.key)
+
+    node.hasMatchingDescendant = hasMatchingDescendant
+    node.hasActiveDescendant = hasActiveDescendant
+    node.hasRunningDescendant = hasRunningDescendant
+
+    const selfActive = Boolean(activeSid && node.row.sessionId === activeSid)
+    const selfRunning = isAcpRowBusyState(node.row.state) || node.row.badgeKind === 'running'
+
+    return {
+      anyMatch: node.matchesSelf || hasMatchingDescendant,
+      anyActive: selfActive || hasActiveDescendant,
+      anyRunning: selfRunning || hasRunningDescendant,
+    }
+  }
+
+  for (const root of allRoots) {
+    annotate(root, new Set())
+  }
+
+  const flattened: AcpConversationRow[] = []
+  const visited = new Set<string>()
+  const emitNode = (node: InternalTreeNode, depth: number) => {
+    if (visited.has(node.row.key)) return
+    if (norm && !node.matchesSelf && !node.hasMatchingDescendant) return
+    visited.add(node.row.key)
+
+    const visibleChildren = norm
+      ? node.children.filter((child) => child.matchesSelf || child.hasMatchingDescendant || node.matchesSelf)
+      : node.children
+    const hasChildren = visibleChildren.length > 0
+
+    let isExpanded = false
+    if (hasChildren) {
+      if (norm && node.hasMatchingDescendant) {
+        isExpanded = true
+      } else if (node.hasActiveDescendant) {
+        isExpanded = true
+      } else if (expandedParentKeys?.has(node.row.key)) {
+        isExpanded = true
+      } else if (collapsedParentKeys?.has(node.row.key)) {
+        isExpanded = false
+      } else if (node.hasRunningDescendant) {
+        isExpanded = true
+      }
+    }
+
+    flattened.push({
+      ...node.row,
+      depth,
+      hasChildren,
+      childCount: node.children.length,
+      isExpanded,
+    })
+
+    if (hasChildren && isExpanded) {
+      for (const child of visibleChildren) {
+        emitNode(child, depth + 1)
+      }
+    }
+  }
+
+  for (const root of allRoots) {
+    emitNode(root, 0)
+  }
+
+  return flattened
 }
 
 export function filterAcpDirectories(
@@ -346,6 +656,48 @@ export function findAcpRowPage(
   const index = rows.findIndex(matcher)
   if (index < 0) return null
   return Math.floor(index / normalizePageSize(pageSize))
+}
+
+function groupAcpTreeRows(rows: readonly AcpConversationRow[]): AcpConversationRow[][] {
+  const groups: AcpConversationRow[][] = []
+  for (const row of rows) {
+    if (row.depth === 0 || groups.length === 0) {
+      groups.push([row])
+    } else {
+      groups[groups.length - 1]!.push(row)
+    }
+  }
+  return groups
+}
+
+export function paginateAcpTreeRows(
+  rows: readonly AcpConversationRow[],
+  page: number,
+  pageSize = ACP_PROJECT_SESSIONS_PAGE_SIZE,
+): AcpPagedRows<AcpConversationRow> {
+  const size = normalizePageSize(pageSize)
+  const groups = groupAcpTreeRows(rows)
+  const total = groups.length
+  const pageCount = acpPageCount(total, size)
+  const clampedPage = clampAcpPage(page, total, size)
+  const start = clampedPage * size
+  return {
+    items: groups.slice(start, start + size).flat(),
+    page: clampedPage,
+    pageCount,
+    total,
+  }
+}
+
+export function findAcpTreeRowPage(
+  rows: readonly AcpConversationRow[],
+  matcher: (row: AcpConversationRow) => boolean,
+  pageSize = ACP_PROJECT_SESSIONS_PAGE_SIZE,
+): number | null {
+  const groups = groupAcpTreeRows(rows)
+  const groupIndex = groups.findIndex((group) => group.some(matcher))
+  if (groupIndex < 0) return null
+  return Math.floor(groupIndex / normalizePageSize(pageSize))
 }
 
 export function shouldShowAcpLoadMore(params: {

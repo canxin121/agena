@@ -6,8 +6,11 @@ import {
   acpCanForkSession,
   acpCanRewindMessage,
   acpForkPointIds,
+  acpIsMirroredSubagentSession,
   acpIsReadOnlyHistory,
+  acpReadOnlyReason,
   acpRewindPointIds,
+  acpSessionParentId,
   acpSupportsAdditionalDirectories,
   acpSupportsSystemPrompt,
   externalAgentSuggestionLabel,
@@ -19,6 +22,7 @@ import {
   shouldAutoRefreshMissingModel,
   shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
+import { resolveAgentSessionBlock } from '@/pages/chat/transcriptPartPresentation'
 import type { ExternalAgentOptions } from '@/types/chat'
 
 function makeStatus(overrides: Partial<NativeSessionStatus> = {}): NativeSessionStatus {
@@ -288,5 +292,126 @@ describe('acpSessionControls', () => {
     expect(shouldAutoRefreshMissingModel('antigravity', degradedModeOnly)).toBe(true)
     expect(shouldAutoRefreshMissingModel('antigravity', full)).toBe(false)
     expect(shouldAutoRefreshMissingModel('claude-code', degradedModeOnly)).toBe(false)
+  })
+
+  it('detects read-only mirrored ACP child sessions and explicit read-only flags', () => {
+    const openStatus = makeStatus()
+
+    const mirroredSubagent = {
+      parent_id: 42,
+      external_agent: 'claude-code',
+      relation_kind: 'subagent',
+    }
+    expect(acpSessionParentId(mirroredSubagent)).toBe('42')
+    expect(acpIsMirroredSubagentSession(mirroredSubagent)).toBe(true)
+    expect(acpReadOnlyReason(openStatus, mirroredSubagent)).toBe('mirrored_subagent')
+    expect(acpIsReadOnlyHistory(openStatus, mirroredSubagent)).toBe(true)
+    expect(acpCanForkSession(openStatus, mirroredSubagent)).toBe(false)
+
+    const mirroredViaBoolAndAcpId = {
+      id: '4503599627370602',
+      parent_id: '4503599627370601',
+      is_subagent: true,
+    }
+    expect(acpSessionParentId(mirroredViaBoolAndAcpId)).toBe('4503599627370601')
+    expect(acpIsMirroredSubagentSession(mirroredViaBoolAndAcpId)).toBe(true)
+    expect(acpReadOnlyReason(null, mirroredViaBoolAndAcpId)).toBe('mirrored_subagent')
+    expect(acpIsReadOnlyHistory(null, mirroredViaBoolAndAcpId)).toBe(true)
+
+    const forkedChild = {
+      parent_id: 42,
+      external_agent: 'claude-code',
+      relation_kind: 'fork',
+    }
+    expect(acpIsMirroredSubagentSession(forkedChild)).toBe(false)
+    expect(acpReadOnlyReason(openStatus, forkedChild)).toBeNull()
+    expect(acpIsReadOnlyHistory(openStatus, forkedChild)).toBe(false)
+    expect(acpCanForkSession(openStatus, forkedChild)).toBe(true)
+
+    const explicitReadOnly = {
+      parent_id: 42,
+      external_agent: 'claude-code',
+      read_only: true,
+    }
+    expect(acpReadOnlyReason(openStatus, explicitReadOnly)).toBe('explicit')
+    expect(acpIsReadOnlyHistory(openStatus, explicitReadOnly)).toBe(true)
+
+    const explicitReadOnlyAlt = {
+      readonly: true,
+    }
+    expect(acpReadOnlyReason(openStatus, explicitReadOnlyAlt)).toBe('explicit')
+    expect(acpIsReadOnlyHistory(openStatus, explicitReadOnlyAlt)).toBe(true)
+
+    const historyStatus = makeStatus({
+      capabilities: {
+        ...makeStatus().capabilities,
+        continue_conversation: false,
+      },
+    })
+    expect(acpReadOnlyReason(historyStatus, forkedChild)).toBe('history')
+    expect(acpIsReadOnlyHistory(historyStatus, forkedChild)).toBe(true)
+    expect(acpIsReadOnlyHistory(historyStatus)).toBe(true)
+  })
+
+  it('resolves clickable and degraded agent_session transcript blocks', () => {
+    expect(
+      resolveAgentSessionBlock({
+        type: 'agent_session',
+        agena_session_id: 108,
+        title: 'Explore codebase',
+      }),
+    ).toEqual({
+      navigableSessionId: '108',
+      fallbackSessionId: '',
+      label: 'Explore codebase',
+    })
+
+    expect(
+      resolveAgentSessionBlock({
+        type: 'agent_session',
+        agena_session_id: '4503599627370609',
+        session_id: 'ext-sub-9',
+        label: 'Run verification',
+      }),
+    ).toEqual({
+      navigableSessionId: '4503599627370609',
+      fallbackSessionId: '',
+      label: 'Run verification',
+    })
+
+    expect(
+      resolveAgentSessionBlock({
+        type: 'agent_session',
+        session_id: 204,
+        name: 'Numeric fallback',
+      }),
+    ).toEqual({
+      navigableSessionId: '204',
+      fallbackSessionId: '',
+      label: 'Numeric fallback',
+    })
+
+    expect(
+      resolveAgentSessionBlock({
+        type: 'agent_session',
+        session_id: 'claude-subagent-uuid-1234',
+        title: 'External mirrored task',
+      }),
+    ).toEqual({
+      navigableSessionId: '',
+      fallbackSessionId: 'claude-subagent-uuid-1234',
+      label: 'External mirrored task',
+    })
+
+    expect(
+      resolveAgentSessionBlock({
+        type: 'agent_session',
+        session_id: '  ',
+      }),
+    ).toEqual({
+      navigableSessionId: '',
+      fallbackSessionId: '',
+      label: '',
+    })
   })
 })

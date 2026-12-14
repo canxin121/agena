@@ -603,7 +603,8 @@ watch(
 const agentParentId = computed(() => {
   const session = asRecord(chat.selectedSession)
   const parent = Number(session.parent_id)
-  return session.is_subagent === true && Number.isSafeInteger(parent) && parent > 0 ? String(parent) : null
+  const isSubagent = session.is_subagent === true || session.relation_kind === 'subagent'
+  return isSubagent && Number.isSafeInteger(parent) && parent > 0 ? String(parent) : null
 })
 const sideParentId = computed(() => {
   const context = asRecord(chat.getSessionExecution(chat.selectedSessionId)?.conversation)
@@ -1536,6 +1537,7 @@ async function copyToClipboard(text: string | Promise<string>) {
 const acpSessionStatus = useAcpSessionStatus({
   sessionId: computed(() => chat.selectedSessionId),
   externalAgent: computed(() => chat.selectedSession?.external_agent),
+  session: computed(() => chat.selectedSession),
   workspaceId: computed(() => chat.selectedSession?.workspace_id),
   title: computed(() => chat.selectedSession?.title),
   isBusy: computed(
@@ -2650,7 +2652,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
         return
       }
       const parentId = Number(sid)
-      const page = await chatApi.listSessions({ parentId, limit: 100, excludeSubagents: true })
+      const page = await chatApi.listSessions({ parentId, limit: 100, excludeSubagents: false })
       if (page.sessions.length === 1) await chat.selectSession(page.sessions[0]!.id)
       else if (page.sessions.length > 1) {
         ui.setSessionSwitcherOpen(true)
@@ -2848,7 +2850,16 @@ async function handleCommandSelected(command: Exclude<Command, { kind: 'external
 async function send() {
   if (!bot.canSendConversation()) return
   if (acpSessionStatus.isReadOnly.value) {
-    toasts.push('info', String(t('chat.nativeAgent.readOnlyHistory')))
+    toasts.push(
+      'info',
+      String(
+        t(
+          acpSessionStatus.readOnlyReason.value === 'mirrored_subagent'
+            ? 'chat.nativeAgent.readOnlySubagent'
+            : 'chat.nativeAgent.readOnlyHistory',
+        ),
+      ),
+    )
     return
   }
   if (failedDraftSlot.peek()) {
@@ -3378,6 +3389,8 @@ const viewCtx = {
   fillExternalAgentSuggestion,
   externalAgentSuggestions,
   acpIsReadOnly: acpSessionStatus.isReadOnly,
+  acpReadOnlyReason: acpSessionStatus.readOnlyReason,
+  acpParentSessionId: acpSessionStatus.parentSessionId,
   acpCanForkSession: acpSessionStatus.canFork,
   acpForkBusy,
   forkAcpSession,

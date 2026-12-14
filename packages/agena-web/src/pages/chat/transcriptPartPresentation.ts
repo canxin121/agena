@@ -59,6 +59,41 @@ export type OperationViewBlock = {
   attachment?: AttachmentPresentation
 }
 
+export type AgentSessionBlockPresentation = {
+  navigableSessionId: string
+  fallbackSessionId: string
+  label: string
+}
+
+function parsePositiveSessionId(value: unknown): string {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : ''
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!/^\d+$/.test(trimmed)) return ''
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : ''
+  }
+  return ''
+}
+
+export function resolveAgentSessionBlock(block: JsonRecord): AgentSessionBlockPresentation {
+  const agenaId = parsePositiveSessionId(block.agena_session_id)
+  const numericSessionId = parsePositiveSessionId(block.session_id)
+  const navigableSessionId = agenaId || numericSessionId
+  const rawSessionId = typeof block.session_id === 'string' ? block.session_id.trim() : ''
+  const fallbackSessionId = navigableSessionId ? '' : rawSessionId
+  const title = typeof block.title === 'string' ? block.title.trim() : ''
+  const blockLabel = typeof block.label === 'string' ? block.label.trim() : ''
+  const name = typeof block.name === 'string' ? block.name.trim() : ''
+  return {
+    navigableSessionId,
+    fallbackSessionId,
+    label: title || blockLabel || name,
+  }
+}
+
 export type AttachmentPresentation = {
   key: string
   reference: string

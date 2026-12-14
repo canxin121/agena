@@ -59,6 +59,8 @@ export type ChatPageViewContext = {
   fillExternalAgentSuggestion: (suggestion: ExternalAgentSuggestion) => void
   externalAgentSuggestions: ComputedRef<ExternalAgentSuggestion[]>
   acpIsReadOnly: ComputedRef<boolean>
+  acpReadOnlyReason: ComputedRef<'mirrored_subagent' | 'explicit' | 'history' | null>
+  acpParentSessionId: ComputedRef<string | null>
   acpCanForkSession: ComputedRef<boolean>
   acpForkBusy: Ref<boolean>
   forkAcpSession: () => Promise<void>

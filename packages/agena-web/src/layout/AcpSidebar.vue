@@ -54,13 +54,17 @@ import { useDirectoryStore } from '@/stores/directory'
 import { fetchAgenaWorkspaces } from '@/stores/directorySessionStore'
 import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
-import { formatExternalAgentLabel, type ExternalAgent } from '@/types/chat'
+import { formatExternalAgentLabel, sessionStateKind, type ExternalAgent, type Session } from '@/types/chat'
 
 import AcpConversationRow from './acpSidebar/AcpConversationRow.vue'
 import AcpProjectRow from './acpSidebar/AcpProjectRow.vue'
 import AcpSessionDirectoriesDialog from './acpSidebar/AcpSessionDirectoriesDialog.vue'
 import AcpSidebarHeader from './acpSidebar/AcpSidebarHeader.vue'
-import { acpSupportsAdditionalDirectories, normalizeAdditionalDirectories } from '@/pages/chat/acpSessionControls'
+import {
+  acpSessionParentId,
+  acpSupportsAdditionalDirectories,
+  normalizeAdditionalDirectories,
+} from '@/pages/chat/acpSessionControls'
 import { invalidateCachedAcpProject, readCachedAcpProject, writeCachedAcpProject } from './acpSidebar/acpSidebarCache'
 import {
   ACP_PROJECT_SESSIONS_PAGE_SIZE,
@@ -68,11 +72,13 @@ import {
   clampAcpPage,
   deriveLocalAcpSessionState,
   filterAcpDirectories,
-  findAcpRowPage,
+  findAcpTreeRowPage,
   isAcpRowBusyState,
   mergeProjectConversations,
-  paginateAcpRows,
+  paginateAcpTreeRows,
+  parseTimestampMs,
   shouldShowAcpLoadMore,
+  type AcpChildSessionInput,
   type AcpConversationRow as AcpConversationRowModel,
   type AcpDraftSession,
   type AcpLocalSessionState,
@@ -81,6 +87,7 @@ import {
 
 type ProjectState = {
   sessions: NativeIndexedSession[]
+  childSessions: Session[]
   cursor: string | null
   capabilities: NativeIndexCapabilities | null
   loading: boolean
@@ -173,6 +180,7 @@ function ensureProjectState(workspaceId: string): ProjectState {
   if (!projectStates[workspaceId]) {
     projectStates[workspaceId] = {
       sessions: [],
+      childSessions: [],
       cursor: null,
       capabilities: null,
       loading: false,
@@ -183,6 +191,23 @@ function ensureProjectState(workspaceId: string): ProjectState {
     }
   }
   return projectStates[workspaceId]
+}
+
+const expandedParentKeys = ref<Set<string>>(new Set())
+const collapsedParentKeys = ref<Set<string>>(new Set())
+
+function toggleParentRowExpand(row: AcpConversationRowModel) {
+  const nextExpanded = new Set(expandedParentKeys.value)
+  const nextCollapsed = new Set(collapsedParentKeys.value)
+  if (row.isExpanded) {
+    nextExpanded.delete(row.key)
+    nextCollapsed.add(row.key)
+  } else {
+    nextCollapsed.delete(row.key)
+    nextExpanded.add(row.key)
+  }
+  expandedParentKeys.value = nextExpanded
+  collapsedParentKeys.value = nextCollapsed
 }
 
 function hydrateProjectFromCache(workspaceId: string): boolean {
@@ -299,6 +324,55 @@ function localStateForSessionId(sessionId: string): AcpLocalSessionState {
   })
 }
 
+function toAcpChildSessionInput(session: Session): AcpChildSessionInput | null {
+  const parentId = acpSessionParentId(session)
+  if (!parentId) return null
+  const workspaceId = Number(session.workspace_id)
+  if (!Number.isSafeInteger(workspaceId) || workspaceId <= 0) return null
+  const extAgent = session.external_agent
+  if (!extAgent) return null
+  const execution = chat.getSessionExecution(session.id)
+  const updatedAtMs = Math.max(
+    parseTimestampMs(session.last_message_at),
+    parseTimestampMs(session.updated_at),
+    parseTimestampMs(session.created_at),
+  )
+  return {
+    id: String(session.id),
+    parentId,
+    workspaceId,
+    agent: extAgent,
+    title: String(session.title || '').trim() || `#${session.id}`,
+    updatedAtMs,
+    state: session.state ? sessionStateKind(session.state) : null,
+    executionStatus: execution?.status ?? null,
+    isSubagent: session.relation_kind === 'subagent' || session.is_subagent === true,
+  }
+}
+
+function childInputsForProject(workspaceId: string): AcpChildSessionInput[] {
+  const numericWorkspaceId = Number(workspaceId)
+  if (!Number.isSafeInteger(numericWorkspaceId) || numericWorkspaceId <= 0) return []
+  const byId = new Map<string, AcpChildSessionInput>()
+  const addSession = (session: Session | null | undefined) => {
+    if (!session) return
+    if (session.workspace_id !== numericWorkspaceId || session.external_agent !== agent.value) return
+    const input = toAcpChildSessionInput(session)
+    if (!input) return
+    byId.set(input.id, input)
+  }
+  for (const session of projectStates[workspaceId]?.childSessions ?? []) {
+    addSession(session)
+  }
+  for (const session of chat.sessions ?? []) {
+    addSession(session)
+  }
+  if (current.value) {
+    addSession(current.value)
+  }
+  return [...byId.values()]
+}
+
 const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() => {
   const map: Record<string, AcpConversationRowModel[]> = {}
   for (const dir of projects.value) {
@@ -309,9 +383,13 @@ const unfilteredRowsByProjectId = computed<Record<string, AcpConversationRowMode
       nativeSessions: st?.sessions ?? [],
       capabilities: st?.capabilities ?? null,
       drafts: draftSessions.value,
+      childSessions: childInputsForProject(dir.id),
       sessionIdByNativeId: sessionIdByNativeId.value,
       nativeIdBySessionId: nativeIdBySessionId.value,
       resolveLocalState: localStateForSessionId,
+      expandedParentKeys: expandedParentKeys.value,
+      collapsedParentKeys: collapsedParentKeys.value,
+      activeSessionId: currentId.value,
       query: '',
     })
   }
@@ -330,9 +408,13 @@ const rowsByProjectId = computed<Record<string, AcpConversationRowModel[]>>(() =
       nativeSessions: st?.sessions ?? [],
       capabilities: st?.capabilities ?? null,
       drafts: draftSessions.value,
+      childSessions: childInputsForProject(dir.id),
       sessionIdByNativeId: sessionIdByNativeId.value,
       nativeIdBySessionId: nativeIdBySessionId.value,
       resolveLocalState: localStateForSessionId,
+      expandedParentKeys: expandedParentKeys.value,
+      collapsedParentKeys: collapsedParentKeys.value,
+      activeSessionId: currentId.value,
       query: trimmed,
     })
   }
@@ -351,9 +433,13 @@ function rowsForProject(workspaceId: string, filterQuery?: string): AcpConversat
     nativeSessions: st?.sessions ?? [],
     capabilities: st?.capabilities ?? null,
     drafts: draftSessions.value,
+    childSessions: childInputsForProject(workspaceId),
     sessionIdByNativeId: sessionIdByNativeId.value,
     nativeIdBySessionId: nativeIdBySessionId.value,
     resolveLocalState: localStateForSessionId,
+    expandedParentKeys: expandedParentKeys.value,
+    collapsedParentKeys: collapsedParentKeys.value,
+    activeSessionId: currentId.value,
     query: filterQuery,
   })
 }
@@ -367,7 +453,7 @@ const pagedRowsByProjectId = computed<Record<string, AcpPagedRows<AcpConversatio
   for (const dir of projects.value) {
     const rows = rowsByProjectId.value[dir.id] ?? []
     const currentPage = projectStates[dir.id]?.page ?? 0
-    map[dir.id] = paginateAcpRows(rows, currentPage, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+    map[dir.id] = paginateAcpTreeRows(rows, currentPage, ACP_PROJECT_SESSIONS_PAGE_SIZE)
   }
   return map
 })
@@ -375,7 +461,7 @@ const pagedRowsByProjectId = computed<Record<string, AcpPagedRows<AcpConversatio
 function pagedSliceForProject(workspaceId: string): AcpPagedRows<AcpConversationRowModel> {
   return (
     pagedRowsByProjectId.value[workspaceId] ??
-    paginateAcpRows(rowsForProject(workspaceId), projectStates[workspaceId]?.page ?? 0, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+    paginateAcpTreeRows(rowsForProject(workspaceId), projectStates[workspaceId]?.page ?? 0, ACP_PROJECT_SESSIONS_PAGE_SIZE)
   )
 }
 
@@ -403,7 +489,8 @@ function showProjectLoadMore(workspaceId: string): boolean {
 
 function setProjectSessionPage(workspaceId: string, nextPage: number) {
   const st = ensureProjectState(workspaceId)
-  st.page = clampAcpPage(nextPage, rowsForProject(workspaceId).length, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  const slice = paginateAcpTreeRows(rowsForProject(workspaceId), nextPage, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  st.page = slice.page
   closeRowMenu()
   cancelRename()
 }
@@ -420,7 +507,7 @@ function revealActiveSessionPage(workspaceId?: string) {
   const identity = `${agent.value}:${wid}:${sid}`
   if (revealedSessionKey === identity) return
   const rows = rowsForProject(wid, '')
-  const targetPage = findAcpRowPage(rows, isRowSelected, ACP_PROJECT_SESSIONS_PAGE_SIZE)
+  const targetPage = findAcpTreeRowPage(rows, isRowSelected, ACP_PROJECT_SESSIONS_PAGE_SIZE)
   if (targetPage === null) return
   ensureProjectState(wid).page = targetPage
   revealedSessionKey = identity
@@ -485,15 +572,33 @@ async function loadProject(workspaceId: string, append = false) {
   refreshPendingIds.delete(workspaceId)
 
   try {
-    const prevRowCount = append ? rowsForProject(workspaceId).length : 0
-    const page = await listNativeAgentSessions(
-      Number(workspaceId),
-      targetAgent,
-      append ? st.cursor : null,
-      st.showArchived ? 'all' : 'unarchived',
-      controller.signal,
-    )
+    const prevRowCount = append ? rowsForProject(workspaceId).filter((row) => row.depth === 0).length : 0
+    const childPromise = append
+      ? Promise.resolve<Session[] | null>(null)
+      : chatApi
+          .listAcpSessions({
+            workspaceId: Number(workspaceId),
+            excludeSubagents: false,
+            limit: 200,
+            signal: controller.signal,
+          })
+          .catch(() => null)
+    const [page, acpSessions] = await Promise.all([
+      listNativeAgentSessions(
+        Number(workspaceId),
+        targetAgent,
+        append ? st.cursor : null,
+        st.showArchived ? 'all' : 'unarchived',
+        controller.signal,
+      ),
+      childPromise,
+    ])
     if (controller.signal.aborted || lifetime.signal.aborted || agent.value !== targetAgent) return
+    if (Array.isArray(acpSessions)) {
+      st.childSessions = acpSessions.filter(
+        (session) => session.external_agent === targetAgent && acpSessionParentId(session) !== null,
+      )
+    }
     if (append) {
       const known = new Set(st.sessions.map((item) => item.native_id))
       st.sessions = [...st.sessions, ...page.sessions.filter((item) => !known.has(item.native_id))]
@@ -508,7 +613,7 @@ async function loadProject(workspaceId: string, append = false) {
     st.cursor = page.next_cursor
     st.capabilities = page.capabilities
     st.loaded = true
-    const nextRowCount = rowsForProject(workspaceId).length
+    const nextRowCount = rowsForProject(workspaceId).filter((row) => row.depth === 0).length
     if (append && nextRowCount > prevRowCount) {
       st.page = clampAcpPage(
         Math.floor(prevRowCount / ACP_PROJECT_SESSIONS_PAGE_SIZE),
@@ -774,7 +879,7 @@ async function newSessionInProject(directory: DirectoryEntry) {
 
 async function openRow(row: AcpConversationRowModel, options: { forceReload?: boolean } = {}) {
   if (openingRowKey.value || busyRowKey.value) return
-  if (row.kind === 'draft' && row.sessionId) {
+  if ((row.kind === 'draft' || row.kind === 'child') && row.sessionId) {
     await navigateToSession(row.sessionId, row.title)
     return
   }
@@ -891,6 +996,7 @@ function statusForRow(row: AcpConversationRowModel): NativeSessionStatus | undef
 }
 
 function canRenameRow(row: AcpConversationRowModel): boolean {
+  if (row.kind === 'child') return false
   if (row.kind === 'draft') return true
   if (row.capabilities?.title) return true
   const status = statusForRow(row)
@@ -898,6 +1004,7 @@ function canRenameRow(row: AcpConversationRowModel): boolean {
 }
 
 function canDeleteRow(row: AcpConversationRowModel): boolean {
+  if (row.kind === 'child') return false
   if (row.kind === 'draft') return Boolean(row.sessionId)
   if (row.capabilities?.delete) return true
   const status = statusForRow(row)
@@ -912,6 +1019,7 @@ function canForkRow(row: AcpConversationRowModel): boolean {
 }
 
 function canManageDirectoriesRow(row: AcpConversationRowModel): boolean {
+  if (row.kind === 'child') return false
   if (isAgentUnavailable.value) return false
   const status = statusForRow(row)
   if (status) return acpSupportsAdditionalDirectories(status)
@@ -1248,6 +1356,22 @@ watch(
         if (!projectStates[wid]?.loaded && !projectStates[wid]?.loading && !isAgentUnavailable.value) {
           void loadProject(wid, false)
         }
+      }
+      const activeSession = current.value
+      const parentId = acpSessionParentId(activeSession)
+      if (activeSession && parentId && extAgent === agent.value) {
+        const st = ensureProjectState(wid)
+        const existingIndex = st.childSessions.findIndex((item) => item.id === activeSession.id)
+        if (existingIndex >= 0) {
+          const nextChildren = st.childSessions.slice()
+          nextChildren[existingIndex] = activeSession
+          st.childSessions = nextChildren
+        } else {
+          st.childSessions = [activeSession, ...st.childSessions]
+        }
+        draftSessions.value = draftSessions.value.filter((item) => item.sessionId !== sid)
+        revealActiveSessionPage(wid)
+        return
       }
       revealActiveSessionPage(wid)
     }
@@ -1621,6 +1745,7 @@ onBeforeUnmount(() => {
                       :rename-draft="renameDraft"
                       :rename-busy="renameBusy"
                       @open="openRow(row)"
+                      @toggle-expand="toggleParentRowExpand(row)"
                       @open-menu="(event) => openRowMenu(row, event)"
                       @toggle-archive="toggleRowArchive(row)"
                       @delete="deleteRow(row)"

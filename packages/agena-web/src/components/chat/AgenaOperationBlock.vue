@@ -28,6 +28,7 @@ import {
   fencedCodeBlock,
   jsonRecord,
   prettyJson,
+  resolveAgentSessionBlock,
   stringValue,
   operationAttachmentPresentation,
   type AttachmentPresentation,
@@ -83,10 +84,10 @@ const contentFormat = computed(
 const kind = computed(() => stringValue(props.block.type) || 'unknown')
 const nativePart = computed(() => !props.ownerSessionId || String(props.ownerSessionId) === props.sessionId)
 const processId = computed(() => stringValue(props.block.process_id))
-const agentSessionId = computed(() => {
-  const id = props.block.session_id
-  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? String(id) : ''
-})
+const agentSession = computed(() => resolveAgentSessionBlock(props.block))
+const agentSessionId = computed(() => agentSession.value.navigableSessionId)
+const agentSessionFallbackId = computed(() => agentSession.value.fallbackSessionId)
+const agentSessionLabel = computed(() => agentSession.value.label)
 const browserPageId = computed(() => stringValue(props.block.page_id))
 const unavailableResource = computed(() => {
   switch (kind.value) {
@@ -204,11 +205,26 @@ const progressCount = computed(() =>
       v-else-if="kind === 'agent_session' && agentSessionId"
       size="sm"
       variant="outline"
+      class="max-w-full"
+      :title="agentSessionLabel || t('chat.operations.openAgentSession')"
       @click="chat.selectSession(agentSessionId)"
     >
-      <RiGitBranchLine class="h-4 w-4" />
-      {{ t('chat.operations.openAgentSession') }}
+      <RiGitBranchLine class="h-4 w-4 shrink-0" />
+      <span class="truncate">{{ agentSessionLabel || t('chat.operations.openAgentSession') }}</span>
     </Button>
+    <div
+      v-else-if="kind === 'agent_session' && agentSessionFallbackId"
+      class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1 text-xs text-muted-foreground"
+      :title="agentSessionFallbackId"
+    >
+      <RiGitBranchLine class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span class="truncate font-medium text-foreground/85">
+        {{ agentSessionLabel || t('chat.operations.agent') }}
+      </span>
+      <code class="max-w-[14rem] truncate rounded bg-background/70 px-1 py-0.5 font-mono text-[11px] text-muted-foreground">
+        {{ agentSessionFallbackId }}
+      </code>
+    </div>
     <Button
       v-else-if="kind === 'browser_page' && sessionId && nativePart && browserPageId && openBrowser"
       size="sm"

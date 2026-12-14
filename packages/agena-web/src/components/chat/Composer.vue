@@ -22,6 +22,8 @@ import {
 const props = defineProps<{
   draft: string
   fullscreen: boolean
+  disabled?: boolean
+  placeholder?: string
   hideExpand?: boolean
   modeLabel?: string
   attachedFiles: AttachedFile[]
@@ -555,7 +557,10 @@ defineExpose({
   <div
     ref="shellEl"
     class="composer-shell relative flex flex-col overflow-visible rounded-xl border border-input bg-background/85 shadow-sm"
-    :class="fullscreen ? 'composer-fullscreen rounded-none' : ''"
+    :class="[
+      fullscreen ? 'composer-fullscreen rounded-none' : '',
+      disabled ? 'bg-muted/30 opacity-75' : '',
+    ]"
     :style="
       $slots.status || $slots.topRight
         ? {
@@ -566,7 +571,7 @@ defineExpose({
     "
     data-oc-keyboard-tap="keep"
     @dragover.prevent
-    @drop.prevent="$emit('drop', $event)"
+    @drop.prevent="!disabled && $emit('drop', $event)"
   >
     <div
       v-if="$slots.status || $slots.topRight"
@@ -598,7 +603,7 @@ defineExpose({
       </div>
     </div>
     <slot name="overlay" />
-    <div v-if="!hideExpand" class="absolute top-1 right-1 z-10 flex items-center gap-1">
+    <div v-if="!hideExpand && !disabled" class="absolute top-1 right-1 z-10 flex items-center gap-1">
       <button
         tabindex="0"
         type="button"
@@ -614,25 +619,30 @@ defineExpose({
     </div>
     <div
       ref="editorEl"
-      contenteditable="true"
+      :contenteditable="disabled ? 'false' : 'true'"
       role="textbox"
       aria-multiline="true"
+      :aria-disabled="disabled ? 'true' : undefined"
+      :aria-readonly="disabled ? 'true' : undefined"
       :aria-haspopup="commandOpen ? 'listbox' : undefined"
       :aria-controls="commandOpen ? commandListId : undefined"
       :aria-activedescendant="commandOpen ? commandActiveId : undefined"
-      :aria-label="t('chat.composer.input.placeholder')"
-      :data-placeholder="t('chat.composer.input.placeholder')"
+      :aria-label="placeholder || t('chat.composer.input.placeholder')"
+      :data-placeholder="placeholder || t('chat.composer.input.placeholder')"
       data-chat-input="true"
       class="composer-editor w-full min-h-8 flex-1 overflow-y-auto border-0 bg-transparent px-3 pb-1.5 pt-1 pr-9 text-sm shadow-none focus-visible:outline-none"
-      :class="fullscreen ? 'composer-textarea-full' : 'max-h-none'"
+      :class="[
+        fullscreen ? 'composer-textarea-full' : 'max-h-none',
+        disabled ? 'cursor-not-allowed select-none text-muted-foreground' : '',
+      ]"
       spellcheck="false"
-      @beforeinput="handleBeforeInput"
-      @input="handleInput"
-      @compositionend="handleInput"
-      @click="$emit('draftInput')"
-      @keyup="$emit('draftInput')"
-      @paste="$emit('paste', $event)"
-      @keydown="handleEditorKeydown"
+      @beforeinput="!disabled && handleBeforeInput($event)"
+      @input="!disabled && handleInput()"
+      @compositionend="!disabled && handleInput()"
+      @click="!disabled && $emit('draftInput')"
+      @keyup="!disabled && $emit('draftInput')"
+      @paste="!disabled && $emit('paste', $event)"
+      @keydown="!disabled && handleEditorKeydown($event)"
     />
     <AttachmentPicker ref="attachmentPickerRef" @filesSelected="$emit('filesSelected', $event)" />
     <slot name="controls" />

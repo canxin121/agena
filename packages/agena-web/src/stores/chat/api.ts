@@ -770,12 +770,13 @@ export async function listAcpSessions(opts?: {
   limit?: number
   search?: string
   workspaceId?: number | string
+  excludeSubagents?: boolean
   signal?: AbortSignal
 }): Promise<Session[]> {
   const params: string[] = []
   const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? Math.floor(opts.limit) : 50
   params.push(`limit=${encodeURIComponent(String(Math.max(1, Math.min(200, limit))))}`)
-  params.push('exclude_subagents=true')
+  params.push(`exclude_subagents=${opts?.excludeSubagents === false ? 'false' : 'true'}`)
   const search = typeof opts?.search === 'string' ? opts.search.trim() : ''
   if (search) params.push(`search=${encodeURIComponent(search)}`)
   const workspaceId = Number(opts?.workspaceId)

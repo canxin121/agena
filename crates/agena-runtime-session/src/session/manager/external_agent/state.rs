@@ -20,7 +20,7 @@ const MAX_COMMANDS: usize = 256;
 const MAX_NOTICES: usize = 8;
 const MAX_COMPACTIONS: usize = 12;
 const MAX_SUMMARY_BYTES: usize = 6 * 1024;
-const MAX_CHILDREN: usize = 24;
+const MAX_CHILDREN: usize = 128;
 const MAX_MESSAGES: usize = 6;
 const MAX_MESSAGE_BYTES: usize = 2048;
 const MAX_TERMINALS: usize = 8;
@@ -437,11 +437,13 @@ fn update_child(state: &mut ExternalAgentState, root: &str, parent: &str, update
         return false;
     }
     if prior.is_none() && children.len() >= MAX_CHILDREN {
+        let is_active = |child: &ExternalAgentSubagent| {
+            matches!(child.state.as_deref(), Some("running" | "requires_action"))
+        };
         let Some(evict) = children
             .iter()
-            .find(|(_, child)| {
-                !matches!(child.state.as_deref(), Some("running" | "requires_action"))
-            })
+            .find(|(_, child)| !is_active(child) && child.agena_session_id.is_none())
+            .or_else(|| children.iter().find(|(_, child)| !is_active(child)))
             .map(|(id, _)| id.clone())
         else {
             return false;
@@ -737,4 +739,107 @@ fn bounded(text: &str, max: usize) -> String {
         .chars()
         .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn subagent_capacity_supports_over_40_children_and_prefers_evicting_unmirrored_inactive() {
+        let mut state = ExternalAgentState::default();
+        // Register 60 completed children (> old 24 cap) and verify all are retained.
+        for i in 0..60 {
+            let id = format!("child-{i:03}");
+            let changed = apply_native_update(
+                &mut state,
+                "root",
+                "root",
+                &json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": id,
+                    "title": format!("Worker {i}"),
+                    "state": { "state": "completed", "stopReason": "end_turn" }
+                }),
+            );
+            assert!(changed);
+            assert!(accepts_session(&state, "root", &id));
+        }
+        assert_eq!(state.details.subagents.len(), 60);
+
+        // Fill up to MAX_CHILDREN with mirrored inactive children, except one unmirrored inactive
+        // and one running child, then add one more to trigger eviction.
+        for i in 0..MAX_CHILDREN {
+            let id = format!("child-{i:03}");
+            apply_native_update(
+                &mut state,
+                "root",
+                "root",
+                &json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": id,
+                    "title": format!("Worker {i}"),
+                    "state": if i == 0 {
+                        json!({ "state": "running" })
+                    } else {
+                        json!({ "state": "completed", "stopReason": "end_turn" })
+                    }
+                }),
+            );
+            if i != 50 {
+                state
+                    .details
+                    .subagents
+                    .get_mut(&id)
+                    .unwrap()
+                    .agena_session_id = Some(1000 + i as i64);
+            }
+        }
+        assert_eq!(state.details.subagents.len(), MAX_CHILDREN);
+
+        // Adding a new child should evict the unmirrored inactive child-050 first,
+        // preserving both running child-000 and mirrored inactive children.
+        let added = apply_native_update(
+            &mut state,
+            "root",
+            "root",
+            &json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-overflow",
+                "title": "Overflow Worker",
+                "state": { "state": "running" }
+            }),
+        );
+        assert!(added);
+        assert_eq!(state.details.subagents.len(), MAX_CHILDREN);
+        assert!(!state.details.subagents.contains_key("child-050"));
+        assert!(state.details.subagents.contains_key("child-000"));
+        assert!(state.details.subagents.contains_key("child-001"));
+        assert!(state.details.subagents.contains_key("child-overflow"));
+    }
+
+    #[test]
+    fn subagent_update_parses_v2_state_object_with_stop_reason_and_error() {
+        let mut state = ExternalAgentState::default();
+        assert!(apply_native_update(
+            &mut state,
+            "root",
+            "root",
+            &json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-1",
+                "title": "Investigator",
+                "state": {
+                    "state": "failed",
+                    "stopReason": "error",
+                    "error": { "message": "tool crashed" }
+                }
+            }),
+        ));
+        let child = state.details.subagents.get("child-1").unwrap();
+        assert_eq!(child.state.as_deref(), Some("failed"));
+        assert_eq!(child.stop_reason.as_deref(), Some("error"));
+        assert_eq!(child.error.as_deref(), Some("tool crashed"));
+    }
 }

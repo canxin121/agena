@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::{Read as _, Seek as _, SeekFrom},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
 
 use agena_domain::{ExternalAgent, ResolvedExternalAgent};
 use serde_json::{Value, json};
@@ -8,6 +12,7 @@ use super::AppError;
 
 const MAX_ANTIGRAVITY_SETTINGS_BYTES: usize = 1024 * 1024;
 const MAX_MODEL_LABEL_BYTES: usize = 4096;
+const MAX_TRANSCRIPT_TAIL_BYTES: u64 = 64 * 1024;
 
 pub(super) fn native_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -67,7 +72,7 @@ fn flag_value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
     found.map(str::trim).filter(|value| !value.is_empty())
 }
 
-pub(super) fn antigravity_cli_settings_path(spec: &ResolvedExternalAgent) -> Option<PathBuf> {
+pub(super) fn antigravity_app_data_dir(spec: &ResolvedExternalAgent) -> Option<PathBuf> {
     let gemini_dir = flag_value(&spec.args, &["gemini-dir", "gemini_dir"])
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -83,6 +88,11 @@ pub(super) fn antigravity_cli_settings_path(spec: &ResolvedExternalAgent) -> Opt
         }
         None => gemini_dir.join("antigravity-cli"),
     };
+    Some(app_data_dir)
+}
+
+pub(super) fn antigravity_cli_settings_path(spec: &ResolvedExternalAgent) -> Option<PathBuf> {
+    let app_data_dir = antigravity_app_data_dir(spec)?;
     let settings_dir = match flag_value(&spec.args, &["cli_dir_name", "cli-dir-name"]) {
         Some(value) => {
             let candidate = Path::new(value);
@@ -158,6 +168,125 @@ pub(super) fn apply_to_session(agent: &ExternalAgent, params: &mut Value) {
         }
         ExternalAgent::Custom(_) => {}
     }
+}
+
+/// The `agy` CLI rejects `yolo` and `auto_edit`, and sessions without native
+/// `auto` / `autoReview` reject those modes as well. Map unsupported modes back
+/// to `default` so Agena can enforce live permission policy without restart.
+pub(super) fn antigravity_session_mode<'a>(mode_id: &'a str, available_modes: &[&str]) -> &'a str {
+    match mode_id {
+        "yolo" | "auto_edit" => "default",
+        "auto" => {
+            if available_modes.contains(&"auto") {
+                "auto"
+            } else {
+                "default"
+            }
+        }
+        "autoReview" | "auto_review" => {
+            if available_modes.contains(&"autoReview") {
+                "autoReview"
+            } else if available_modes.contains(&"auto_review") {
+                "auto_review"
+            } else if available_modes.contains(&"auto") {
+                "auto"
+            } else {
+                "default"
+            }
+        }
+        other => other,
+    }
+}
+
+/// Maps a saved Antigravity 1.3 model ID (which encoded thought level in the
+/// model ID, e.g. `gemini-3.8-flash-high`) to the longest matching listed 1.4+
+/// family (e.g. `gemini-3.8-flash`).
+pub(super) fn legacy_antigravity_family<'a>(listed: &[&'a str], model: &str) -> Option<&'a str> {
+    if listed.contains(&model) {
+        return None;
+    }
+    listed
+        .iter()
+        .copied()
+        .filter(|family| {
+            !family.is_empty()
+                && model.starts_with(family)
+                && model.as_bytes().get(family.len()) == Some(&b'-')
+        })
+        .max_by_key(|family| family.len())
+}
+
+/// Checks whether an Antigravity native root session transcript on disk already
+/// reached a terminal completed state after `started_at`, so the prompt
+/// inactivity watchdog does not falsely report `prompt_inactive`.
+pub(super) fn antigravity_native_session_settled(
+    app_data_dir: &Path,
+    session_id: &str,
+    started_at: SystemTime,
+) -> bool {
+    if session_id.is_empty()
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id.contains("..")
+    {
+        return false;
+    }
+    let transcript = app_data_dir
+        .join("brain")
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let Ok(meta) = std::fs::metadata(&transcript) else {
+        return false;
+    };
+    if let Ok(modified) = meta.modified()
+        && let Ok(before) = started_at.duration_since(modified)
+        && before > Duration::from_secs(1)
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(&transcript) else {
+        return false;
+    };
+    let len = meta.len();
+    let start = len.saturating_sub(MAX_TRANSCRIPT_TAIL_BYTES);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut raw = String::new();
+    if file.read_to_string(&mut raw).is_err() {
+        return false;
+    }
+    let Some(last_line) = raw.lines().rev().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let Ok(entry) = serde_json::from_str::<Value>(last_line) else {
+        return false;
+    };
+    if matches!(
+        entry["type"].as_str(),
+        Some("TURN_COMPLETED" | "TURN_COMPLETE" | "SESSION_IDLE")
+    ) {
+        return true;
+    }
+    if entry["state"].as_str().is_some_and(|state| {
+        state.eq_ignore_ascii_case("idle")
+            || state.eq_ignore_ascii_case("completed")
+            || state.eq_ignore_ascii_case("done")
+    }) {
+        return true;
+    }
+    if entry["type"].as_str() == Some("PLANNER_RESPONSE") {
+        let has_response = entry["response"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
+        let has_tool_calls = entry["toolCalls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty());
+        return has_response && !has_tool_calls;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -256,5 +385,102 @@ mod tests {
 
         std::fs::write(settings_dir.join("settings.json"), "{invalid json").unwrap();
         assert_eq!(antigravity_cli_default_model(&spec).await, None);
+    }
+
+    #[test]
+    fn antigravity_session_mode_sanitizes_unsupported_modes() {
+        assert_eq!(
+            antigravity_session_mode("yolo", &["default", "auto"]),
+            "default"
+        );
+        assert_eq!(
+            antigravity_session_mode("auto_edit", &["default", "auto"]),
+            "default"
+        );
+        assert_eq!(
+            antigravity_session_mode("auto", &["default", "auto"]),
+            "auto"
+        );
+        assert_eq!(antigravity_session_mode("auto", &["default"]), "default");
+        assert_eq!(
+            antigravity_session_mode("autoReview", &["default", "autoReview"]),
+            "autoReview"
+        );
+        assert_eq!(
+            antigravity_session_mode("autoReview", &["default", "auto"]),
+            "auto"
+        );
+        assert_eq!(
+            antigravity_session_mode("autoReview", &["default"]),
+            "default"
+        );
+        assert_eq!(
+            antigravity_session_mode("plan", &["default", "plan"]),
+            "plan"
+        );
+    }
+
+    #[test]
+    fn legacy_antigravity_family_matches_longest_hyphenated_prefix() {
+        let listed = ["gemini-3.8", "gemini-3.8-flash", "claude-sonnet-4"];
+        assert_eq!(
+            legacy_antigravity_family(&listed, "gemini-3.8-flash-high"),
+            Some("gemini-3.8-flash")
+        );
+        assert_eq!(legacy_antigravity_family(&listed, "gemini-3.8-flash"), None);
+        assert_eq!(legacy_antigravity_family(&listed, "gemini-3.82"), None);
+        assert_eq!(
+            legacy_antigravity_family(&listed, "claude-sonnet-4-thinking"),
+            Some("claude-sonnet-4")
+        );
+    }
+
+    #[test]
+    fn antigravity_native_session_settled_detects_terminal_transcript_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir
+            .path()
+            .join("brain")
+            .join("sess-1")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        let started_at = SystemTime::now() - Duration::from_secs(5);
+
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"PLANNER_RESPONSE\",\"response\":\"working\",\"toolCalls\":[{\"id\":\"1\"}]}\n",
+        )
+        .unwrap();
+        assert!(!antigravity_native_session_settled(
+            dir.path(),
+            "sess-1",
+            started_at
+        ));
+
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"PLANNER_RESPONSE\",\"response\":\"All done!\"}\n",
+        )
+        .unwrap();
+        assert!(antigravity_native_session_settled(
+            dir.path(),
+            "sess-1",
+            started_at
+        ));
+
+        std::fs::write(&transcript, "{\"type\":\"TURN_COMPLETED\"}\n").unwrap();
+        assert!(antigravity_native_session_settled(
+            dir.path(),
+            "sess-1",
+            started_at
+        ));
+
+        assert!(!antigravity_native_session_settled(
+            dir.path(),
+            "../sess-1",
+            started_at
+        ));
     }
 }

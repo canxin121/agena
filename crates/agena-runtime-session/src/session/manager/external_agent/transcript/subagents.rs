@@ -5,8 +5,9 @@ use agena_domain::{
     SessionRelationKind,
 };
 use agena_storage::kernel::{
-    AgentExecutionLimits, AttemptHandle, ExecutionPhase, RoundHandle, SessionAgentConfiguration,
-    SessionConfiguration, SessionConfigurationChange, TextOutput, ToolPhase, ToolStart,
+    AgentExecutionLimits, AttemptGeneration, AttemptHandle, ExecutionPhase,
+    RoundHandle, SessionAgentConfiguration, SessionConfiguration, SessionConfigurationChange,
+    TextOutput, ToolHandle, ToolPhase, ToolStart,
 };
 use serde_json::Value;
 
@@ -17,7 +18,7 @@ use super::{
 };
 use super::super::ExternalTurn;
 use crate::session::manager::{
-    AppError, RequestId, SessionId,
+    AppError, ExecutionId, RequestId, SessionId,
     external_agent::{ExternalAgentState, kernel_error},
     persist, read_with_busy_retry,
     results::append_text_chunks,
@@ -37,7 +38,16 @@ struct ChildMirror {
     emitted_notices: BTreeSet<(String, String, Option<String>)>,
 }
 
+pub(in crate::session::manager::external_agent) struct ChildMcpToolTarget {
+    pub(in crate::session::manager::external_agent) session_id: SessionId,
+    pub(in crate::session::manager::external_agent) execution_id: ExecutionId,
+    pub(in crate::session::manager::external_agent) generation: AttemptGeneration,
+    pub(in crate::session::manager::external_agent) tool: ToolHandle,
+}
+
 struct ChildMirrorRun {
+    execution_id: ExecutionId,
+    generation: AttemptGeneration,
     attempt: AttemptHandle,
     round: RoundHandle,
     output: Option<(bool, TextOutput)>,
@@ -116,6 +126,10 @@ impl ChildMirrors {
         let now_ms = unix_now_ms();
         let name = subagent_display_name(native_id, &child);
         let agent_config = build_agent_config(native_id, &child, now_ms);
+        // Mirrored ACP subagent sessions are persisted with both
+        // `SessionRelationKind::Subagent` and `external_agent: Some(...)` so
+        // prompt submission, execution, and lifecycle status APIs enforce
+        // read-only mirror semantics (`continue_conversation: false`).
         let configuration = SessionConfiguration {
             parent_session_id: Some(parent_session_id),
             relation_kind: SessionRelationKind::Subagent,
@@ -152,6 +166,11 @@ impl ChildMirrors {
         .value;
 
         let child_session_id = created.id;
+        if turn.manager.is_acp_scope() {
+            turn.manager
+                .sync_persisted_acp_session_permissions_preserving_existing(child_session_id)
+                .await;
+        }
         if let Some(entry) = state.details.subagents.get_mut(native_id) {
             entry.agena_session_id = Some(child_session_id.get());
         }
@@ -477,6 +496,53 @@ impl ChildMirrors {
         Ok(state_changed)
     }
 
+    pub(super) async fn begin_mcp_tool(
+        &mut self,
+        turn: &ExternalTurn,
+        root: &str,
+        native_id: &str,
+        name: String,
+        input: Value,
+        state: &mut ExternalAgentState,
+    ) -> Result<(Option<ChildMcpToolTarget>, bool), AppError> {
+        let (Some(_), state_changed) = self.ensure_session(turn, root, native_id, state).await?
+        else {
+            return Ok((None, false));
+        };
+        let Some(child) = state.details.subagents.get(native_id).cloned() else {
+            return Ok((None, state_changed));
+        };
+        let Some(mirror) = self.mirrors.get_mut(native_id) else {
+            return Ok((None, state_changed));
+        };
+        mirror.ensure_active_run(turn, &child).await?;
+        let session_id = mirror.session_id;
+        let run = mirror
+            .active_run
+            .as_mut()
+            .expect("child mirror active run ensured");
+        run.finish_text().await?;
+        let command = RequestId::new();
+        let call = ToolStart {
+            call_id: command.to_string(),
+            name,
+            input,
+        };
+        let tool = persist(|| run.round.begin_tool(command, call.clone()))
+            .await
+            .map_err(kernel_error)?
+            .value;
+        Ok((
+            Some(ChildMcpToolTarget {
+                session_id,
+                execution_id: run.execution_id,
+                generation: run.generation,
+                tool,
+            }),
+            state_changed,
+        ))
+    }
+
     pub(super) async fn finish_turn(
         &mut self,
         turn: &ExternalTurn,
@@ -595,6 +661,8 @@ impl ChildMirror {
             .value;
 
         self.active_run = Some(ChildMirrorRun {
+            execution_id: execution.id,
+            generation: execution.generation,
             attempt,
             round: opened.round,
             output: None,

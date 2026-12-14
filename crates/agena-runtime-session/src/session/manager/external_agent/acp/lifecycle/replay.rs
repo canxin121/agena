@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque, hash_map::RandomState},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::RandomState},
     hash::{BuildHasher, Hash},
     io::{self, Write},
     path::{Component, Path},
@@ -8,9 +8,9 @@ use std::{
 use agena_domain::{
     ActivityId, ActivityPayload, AttachmentItem, AttachmentKind, AttachmentSource, BlobId,
     ComposerActivity, ComposerDocument, ComposerNode, ExternalAgent, ExternalAgentCompaction,
-    ExternalAgentHistoryPreview, ExternalAgentHistoryPreviewTurn, ExternalAgentNotice, RawOutput,
-    ResourceActivity, ResourceDelivery, ResourceKind, ResourceReference, StructuredObject,
-    ToolInvocation,
+    ExternalAgentHistoryPreview, ExternalAgentHistoryPreviewTurn, ExternalAgentNotice,
+    ExternalAgentSubagent, RawOutput, ResourceActivity, ResourceDelivery, ResourceKind,
+    ResourceReference, StructuredObject, ToolInvocation,
     text::{json_escaped_suffix_start, truncate_utf8_prefix},
 };
 use agena_runtime_contracts::part_content::compaction_notice_text;
@@ -752,6 +752,7 @@ impl Replay {
         let mut projection = Projection {
             agent,
             cwd,
+            subagents: &self.state.details.subagents,
             media_bytes: 0,
             omitted_content: self.omitted_content,
             sequence: 0,
@@ -857,8 +858,9 @@ impl Replay {
                 });
             }
         }
+        let omitted_content = projection.omitted_content;
         self.state.cursor_tail = preceding.map(cursors::Entity::saved);
-        retain_recent_turns(&mut turns, self.discarded_turns, projection.omitted_content)?;
+        retain_recent_turns(&mut turns, self.discarded_turns, omitted_content)?;
         Ok((turns, self.state.bounded_snapshot(MAX_STATE_SNAPSHOT_BYTES)))
     }
 }
@@ -1131,7 +1133,21 @@ impl ReplayTool {
                 }
                 Some("session") => {
                     if let Some(id) = bounded_string(&item["sessionId"], 4096) {
-                        items.push(json!({"type":"session", "session_id":id}));
+                        let mut entry = json!({"type":"session", "session_id":id});
+                        let subagent = projection.subagents.get(&id);
+                        if let Some(agena_id) = item["agenaSessionId"]
+                            .as_i64()
+                            .or_else(|| item["agena_session_id"].as_i64())
+                            .or_else(|| subagent.and_then(|child| child.agena_session_id))
+                        {
+                            entry["agena_session_id"] = json!(agena_id);
+                        }
+                        if let Some(title) = bounded_string(&item["title"], 256)
+                            .or_else(|| subagent.and_then(|child| child.title.clone()))
+                        {
+                            entry["title"] = json!(title);
+                        }
+                        items.push(entry);
                     }
                 }
                 _ => {}
@@ -1165,6 +1181,7 @@ impl ReplayTool {
 struct Projection<'a> {
     agent: ExternalAgent,
     cwd: &'a Path,
+    subagents: &'a BTreeMap<String, ExternalAgentSubagent>,
     media_bytes: usize,
     omitted_content: bool,
     sequence: usize,
@@ -1730,5 +1747,82 @@ mod tests {
             .unwrap();
         assert_eq!(turns.len(), 1);
         assert!(turns[0].response.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replayed_tool_session_block_preserves_agena_session_id_and_title() {
+        let mut replay = Replay::default();
+        replay
+            .update(
+                "root-1",
+                "root-1",
+                &json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "child-1",
+                    "title": "Codebase Investigator",
+                    "state": { "state": "completed", "stopReason": "end_turn" }
+                }),
+                true,
+            )
+            .unwrap();
+        // Simulate an already-mirrored subagent mapping in state.
+        replay
+            .state
+            .details
+            .subagents
+            .get_mut("child-1")
+            .unwrap()
+            .agena_session_id = Some(4242);
+
+        replay
+            .update(
+                "root-1",
+                "root-1",
+                &json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": "Inspect the repo" }
+                }),
+                true,
+            )
+            .unwrap();
+        replay
+            .update(
+                "root-1",
+                "root-1",
+                &json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_sub_1",
+                    "title": "invoke_subagent",
+                    "status": "completed",
+                    "content": [
+                        { "type": "session", "sessionId": "child-1" },
+                        { "type": "session", "sessionId": "child-wire", "agenaSessionId": 7777, "title": "Wire Worker" }
+                    ]
+                }),
+                true,
+            )
+            .unwrap();
+        replay.complete = true;
+
+        let (turns, _state) = replay
+            .finish(ExternalAgent::Antigravity, Path::new("/tmp"))
+            .await
+            .unwrap();
+        assert_eq!(turns.len(), 1);
+        let ExternalAgentHistoryPart::Tool { result, .. } = &turns[0].response[0] else {
+            panic!("expected replayed tool part");
+        };
+        let content = result.value["raw_output"]["payload"]["external_agent"]["content"]
+            .as_array()
+            .expect("content items");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "session");
+        assert_eq!(content[0]["session_id"], "child-1");
+        assert_eq!(content[0]["agena_session_id"], 4242);
+        assert_eq!(content[0]["title"], "Codebase Investigator");
+        assert_eq!(content[1]["type"], "session");
+        assert_eq!(content[1]["session_id"], "child-wire");
+        assert_eq!(content[1]["agena_session_id"], 7777);
+        assert_eq!(content[1]["title"], "Wire Worker");
     }
 }

@@ -20,9 +20,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 pub(super) mod message;
-mod subagents;
+pub(super) mod subagents;
 use message::{MessageTarget, MessageUpdate, NativeMessages};
-use subagents::ChildMirrors;
+use subagents::{ChildMcpToolTarget, ChildMirrors};
 
 const TITLE_BYTES: usize = 512;
 const TOOL_OUTPUT_BYTES: usize = 32 * 1024;
@@ -410,6 +410,9 @@ impl Transcript {
                 name.starts_with("mcp__agena__") || is_injected_agena_mcp_tool_name(name)
             }) || super::is_injected_agena_mcp_tool_call(update)
             {
+                if child.is_none() {
+                    turn.note_root_mcp_tool_from_update(id, name, update);
+                }
                 self.tools.insert(key, None);
                 return Ok(());
             }
@@ -489,6 +492,9 @@ impl Transcript {
             _ => None,
         };
         if let Some(phase) = phase {
+            if child.is_none() {
+                turn.note_root_mcp_tool_finish(id);
+            }
             if let Some(tool) = slot.take() {
                 tool.finish(turn, &self.state.details, phase).await?;
             }
@@ -509,6 +515,26 @@ impl Transcript {
             tool.record_snapshot(turn, &self.state.details).await?;
         }
         Ok(())
+    }
+
+    pub(super) async fn begin_child_mcp_tool(
+        &mut self,
+        turn: &ExternalTurn,
+        native_id: &str,
+        name: String,
+        input: Value,
+    ) -> Result<Option<ChildMcpToolTarget>, AppError> {
+        let Some(root) = self.link.as_ref().map(|link| link.native_id.clone()) else {
+            return Ok(None);
+        };
+        let (target, state_changed) = self
+            .subagents
+            .begin_mcp_tool(turn, &root, native_id, name, input, &mut self.state)
+            .await?;
+        if state_changed {
+            self.persist_state(&turn.round).await?;
+        }
+        Ok(target)
     }
 
     pub(super) async fn flush_messages(&mut self, turn: &ExternalTurn) -> Result<(), AppError> {
@@ -835,6 +861,16 @@ impl Transcript {
         self.state.details.subagents.get(source)?.title.as_deref()
     }
 
+    pub(super) fn mirrored_subagent_ids(&self) -> std::collections::HashSet<String> {
+        self.state
+            .details
+            .subagents
+            .iter()
+            .filter(|(_, child)| child.agena_session_id.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub(super) fn has_native_background(&self) -> bool {
         self.state
             .details
@@ -1136,6 +1172,12 @@ impl NativeToolBody {
             if update["sessionUpdate"] == "tool_call_content_chunk" {
                 self.append_item(content, true);
             } else if content.is_array() || content.is_null() {
+                let preserved_sessions: Vec<Value> = self
+                    .items
+                    .iter()
+                    .filter(|item| item["type"] == "session")
+                    .cloned()
+                    .collect();
                 self.text.clear();
                 self.text_truncated = false;
                 self.last_was_text = false;
@@ -1145,6 +1187,15 @@ impl NativeToolBody {
                 self.media_remaining = MEDIA_BASE64_BYTES;
                 for part in content.as_array().into_iter().flatten() {
                     self.append_item(part, false);
+                }
+                if !preserved_sessions.is_empty()
+                    && !self.items.iter().any(|item| item["type"] == "session")
+                {
+                    for session_item in preserved_sessions {
+                        if self.items.len() + self.media.len() < MAX_CONTENT_ITEMS {
+                            self.items.push(session_item);
+                        }
+                    }
                 }
             }
         }

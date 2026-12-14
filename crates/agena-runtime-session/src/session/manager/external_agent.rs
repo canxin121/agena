@@ -43,6 +43,20 @@ pub(super) fn require_direct_user(
     }
 }
 
+pub(super) fn is_mirrored_acp_subagent(
+    configuration: &agena_storage::kernel::SessionConfiguration,
+) -> bool {
+    configuration.relation_kind == agena_domain::SessionRelationKind::Subagent
+        && configuration.external_agent.is_some()
+}
+
+pub(super) fn mirrored_subagent_read_only_error() -> AppError {
+    AppError::Config(
+        "This session is a read-only ACP subagent mirror managed by its parent session. Continue the conversation in the parent session instead."
+            .into(),
+    )
+}
+
 pub(super) fn validate_document(document: &ComposerDocument) -> Result<(), AppError> {
     let supported = document.0.iter().all(|node| match node {
         ComposerNode::Text { .. } => true,
@@ -257,6 +271,9 @@ impl SessionManager {
             self.kernel().reader.configuration(control.session)
         })
         .await?;
+        if is_mirrored_acp_subagent(&configuration) {
+            return Err(mirrored_subagent_read_only_error());
+        }
         let directories = lifecycle::directories_for_agent(
             &executor,
             &cwd,
@@ -462,6 +479,7 @@ impl SessionManager {
             agena_mcp_injected: std::sync::atomic::AtomicBool::new(false),
             transcript: Default::default(),
             terminals: Default::default(),
+            mcp_router: McpSubagentRouter::default(),
         });
         let mut bridge = if preserve_native_cache_for_compact {
             None
@@ -830,6 +848,397 @@ struct ExternalTurn {
     agena_mcp_injected: std::sync::atomic::AtomicBool,
     transcript: tokio::sync::Mutex<transcript::Transcript>,
     terminals: client_tools::Terminals,
+    mcp_router: McpSubagentRouter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedMcpHint {
+    mcp_function: String,
+    target_tool: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RootMcpCall {
+    mcp_function: Option<String>,
+    target_tool: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct TrackedAntigravityChild {
+    alive: bool,
+    last_activity_seq: u64,
+    last_raw_hints: Vec<NormalizedMcpHint>,
+    available_hints: std::collections::VecDeque<NormalizedMcpHint>,
+}
+
+#[derive(Debug, Default)]
+struct McpRouterState {
+    root_mcp_calls: std::collections::HashMap<String, RootMcpCall>,
+    children: std::collections::BTreeMap<String, TrackedAntigravityChild>,
+}
+
+struct McpSubagentRouter {
+    state: StdMutex<McpRouterState>,
+    state_notify: tokio::sync::Notify,
+    refresh_notify: Arc<tokio::sync::Notify>,
+    refresh_hook: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Default for McpSubagentRouter {
+    fn default() -> Self {
+        Self {
+            state: StdMutex::new(McpRouterState::default()),
+            state_notify: tokio::sync::Notify::new(),
+            refresh_notify: Arc::new(tokio::sync::Notify::new()),
+            refresh_hook: StdMutex::new(None),
+        }
+    }
+}
+
+impl McpSubagentRouter {
+    fn note_root_mcp_tool_start(
+        &self,
+        call_id: &str,
+        mcp_function: Option<&str>,
+        target_tool: Option<&str>,
+    ) {
+        let entry = RootMcpCall {
+            mcp_function: mcp_function
+                .map(normalize_mcp_function_name)
+                .filter(|value| !value.is_empty()),
+            target_tool: target_tool
+                .map(normalize_target_tool_name)
+                .filter(|value| !value.is_empty()),
+        };
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .root_mcp_calls
+            .insert(call_id.to_owned(), entry);
+        self.state_notify.notify_waiters();
+    }
+
+    fn note_root_mcp_tool_from_update(&self, call_id: &str, name: Option<&str>, update: &Value) {
+        if is_terminal_acp_tool_status(update) {
+            self.note_root_mcp_tool_finish(call_id);
+            return;
+        }
+        let target_tool = extract_acp_mcp_target_tool(update);
+        self.note_root_mcp_tool_start(call_id, name, target_tool);
+    }
+
+    fn note_root_mcp_tool_finish(&self, call_id: &str) {
+        let removed = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .root_mcp_calls
+            .remove(call_id)
+            .is_some();
+        if removed {
+            self.state_notify.notify_waiters();
+        }
+    }
+
+    #[cfg(test)]
+    fn has_root_mcp_in_flight(&self) -> bool {
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .root_mcp_calls
+            .is_empty()
+    }
+
+    fn update_antigravity_children(
+        &self,
+        children: Vec<acp::antigravity::ActiveAntigravityChild>,
+    ) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if children.is_empty() {
+                state.children.clear();
+            } else {
+                let mut seen = std::collections::HashSet::with_capacity(children.len());
+                for child in children {
+                    let normalized_hints: Vec<NormalizedMcpHint> = child
+                        .recent_mcp_hints
+                        .into_iter()
+                        .filter_map(|hint| {
+                            let mcp_function = normalize_mcp_function_name(&hint.mcp_function);
+                            if mcp_function.is_empty() {
+                                return None;
+                            }
+                            let target_tool = hint
+                                .target_tool
+                                .as_deref()
+                                .map(normalize_target_tool_name)
+                                .filter(|value| !value.is_empty());
+                            Some(NormalizedMcpHint {
+                                mcp_function,
+                                target_tool,
+                            })
+                        })
+                        .collect();
+                    seen.insert(child.native_id.clone());
+                    let tracked = state.children.entry(child.native_id).or_default();
+                    tracked.alive = child.alive;
+                    tracked.last_activity_seq = child.last_activity_seq;
+                    if !child.alive || normalized_hints.is_empty() {
+                        tracked.available_hints.clear();
+                        tracked.last_raw_hints = normalized_hints;
+                    } else {
+                        let overlap = hint_overlap_len(&tracked.last_raw_hints, &normalized_hints);
+                        tracked
+                            .available_hints
+                            .extend(normalized_hints[overlap..].iter().cloned());
+                        tracked.last_raw_hints = normalized_hints;
+                    }
+                }
+                state.children.retain(|id, _| seen.contains(id));
+            }
+        }
+        self.state_notify.notify_waiters();
+    }
+
+    fn refresh_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.refresh_notify.clone()
+    }
+
+    fn set_refresh_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self
+            .refresh_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    fn request_refresh(&self) {
+        self.refresh_notify.notify_one();
+        let hook = self
+            .refresh_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    async fn resolve(
+        &self,
+        mcp_function: &str,
+        target_tool: Option<&str>,
+        grace_window: std::time::Duration,
+    ) -> Option<String> {
+        let req_fn = normalize_mcp_function_name(mcp_function);
+        if req_fn.is_empty() {
+            return None;
+        }
+        let req_tool = target_tool
+            .map(normalize_target_tool_name)
+            .filter(|value| !value.is_empty());
+        let deadline = tokio::time::Instant::now() + grace_window;
+        let mut refresh_requested = false;
+
+        loop {
+            // Register and enable the notification waiter BEFORE inspecting
+            // router state so concurrent root/child updates cannot lose wakeups.
+            let notified = self.state_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let should_wait = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if !state.children.values().any(|child| child.alive) {
+                    return None;
+                }
+                let root_matches =
+                    root_matches_request(&state.root_mcp_calls, &req_fn, req_tool.as_deref());
+                if !root_matches
+                    && let Some(matched) =
+                        try_consume_strong_match(&mut state.children, &req_fn, req_tool.as_deref())
+                {
+                    return Some(matched);
+                }
+                if root_matches {
+                    return None;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    if state.root_mcp_calls.is_empty()
+                        && let Some(matched) = try_consume_unique_weak_match(
+                            &mut state.children,
+                            &req_fn,
+                            req_tool.as_deref(),
+                        )
+                    {
+                        return Some(matched);
+                    }
+                    return None;
+                }
+                true
+            };
+
+            if !should_wait {
+                return None;
+            }
+            if !refresh_requested {
+                refresh_requested = true;
+                self.request_refresh();
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
+}
+
+fn is_terminal_acp_tool_status(update: &Value) -> bool {
+    matches!(
+        update["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    )
+}
+
+fn extract_acp_mcp_target_tool(update: &Value) -> Option<&str> {
+    for pointer in ["/rawInput/tool", "/args/tool", "/input/tool"] {
+        if let Some(tool) = update
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|tool| !tool.is_empty())
+        {
+            return Some(tool);
+        }
+    }
+    None
+}
+
+fn strip_agena_mcp_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && is_injected_agena_mcp_server_name(server)
+    {
+        return tool.trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix("mcp_agena_") {
+        if let Some((tag, tool)) = rest.split_once('_')
+            && is_agena_mcp_disambiguation_tag(tag)
+            && !tool.is_empty()
+        {
+            return tool.trim();
+        }
+        return rest.trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix("mcp_agena-")
+        && let Some((tag, tool)) = rest.split_once('_')
+        && is_agena_mcp_disambiguation_tag(tag)
+        && !tool.is_empty()
+    {
+        return tool.trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix("agena.") {
+        return rest.trim();
+    }
+    trimmed
+}
+
+fn normalize_mcp_function_name(raw: &str) -> String {
+    let stripped = strip_agena_mcp_prefix(raw);
+    stripped
+        .strip_prefix("agena.")
+        .unwrap_or(stripped)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn normalize_target_tool_name(raw: &str) -> String {
+    let stripped = strip_agena_mcp_prefix(raw);
+    stripped
+        .strip_prefix("agena.")
+        .unwrap_or(stripped)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn hint_overlap_len(previous: &[NormalizedMcpHint], current: &[NormalizedMcpHint]) -> usize {
+    let max_overlap = previous.len().min(current.len());
+    for len in (1..=max_overlap).rev() {
+        if previous[previous.len() - len..] == current[..len] {
+            return len;
+        }
+    }
+    0
+}
+
+fn root_matches_request(
+    root_calls: &std::collections::HashMap<String, RootMcpCall>,
+    req_fn: &str,
+    req_tool: Option<&str>,
+) -> bool {
+    root_calls.values().any(|call| {
+        let Some(root_fn) = call.mcp_function.as_deref() else {
+            return true;
+        };
+        if root_fn != req_fn {
+            return false;
+        }
+        match (call.target_tool.as_deref(), req_tool) {
+            (Some(root_tool), Some(req_tool)) => root_tool == req_tool,
+            _ => true,
+        }
+    })
+}
+
+fn try_consume_strong_match(
+    children: &mut std::collections::BTreeMap<String, TrackedAntigravityChild>,
+    req_fn: &str,
+    req_tool: Option<&str>,
+) -> Option<String> {
+    let winner = children
+        .iter()
+        .filter(|(_, child)| child.alive)
+        .filter_map(|(native_id, child)| {
+            let hint_index = child.available_hints.iter().position(|hint| {
+                hint.mcp_function == req_fn
+                    && match req_tool {
+                        Some(req_tool) => hint.target_tool.as_deref() == Some(req_tool),
+                        None => hint.target_tool.is_none(),
+                    }
+            })?;
+            Some((native_id.clone(), child.last_activity_seq, hint_index))
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+    let (native_id, _, hint_index) = winner?;
+    if let Some(child) = children.get_mut(&native_id) {
+        child.available_hints.remove(hint_index);
+    }
+    Some(native_id)
+}
+
+fn try_consume_unique_weak_match(
+    children: &mut std::collections::BTreeMap<String, TrackedAntigravityChild>,
+    req_fn: &str,
+    req_tool: Option<&str>,
+) -> Option<String> {
+    req_tool?;
+    let mut matches = children
+        .iter()
+        .filter(|(_, child)| child.alive)
+        .filter_map(|(native_id, child)| {
+            let hint_index = child
+                .available_hints
+                .iter()
+                .position(|hint| hint.mcp_function == req_fn && hint.target_tool.is_none())?;
+            Some((native_id.clone(), hint_index))
+        });
+    let (native_id, hint_index) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    if let Some(child) = children.get_mut(&native_id) {
+        child.available_hints.remove(hint_index);
+    }
+    Some(native_id)
 }
 
 impl ExternalTurn {
@@ -863,6 +1272,10 @@ impl ExternalTurn {
         self.transcript.lock().await.accepts_session(root, source)
     }
 
+    async fn mirrored_subagent_ids(&self) -> std::collections::HashSet<String> {
+        self.transcript.lock().await.mirrored_subagent_ids()
+    }
+
     async fn has_native_background(&self) -> bool {
         self.transcript.lock().await.has_native_background()
     }
@@ -881,6 +1294,91 @@ impl ExternalTurn {
             .await
             .finish_turn(self, succeeded)
             .await
+    }
+
+    #[allow(dead_code)]
+    fn note_root_mcp_tool_start(&self, call_id: &str) {
+        self.mcp_router.note_root_mcp_tool_start(call_id, None, None);
+    }
+
+    fn note_root_mcp_tool_from_update(&self, call_id: &str, name: Option<&str>, update: &Value) {
+        self.mcp_router
+            .note_root_mcp_tool_from_update(call_id, name, update);
+    }
+
+    fn note_root_mcp_tool_finish(&self, call_id: &str) {
+        self.mcp_router.note_root_mcp_tool_finish(call_id);
+    }
+
+    fn update_antigravity_children(
+        &self,
+        children: Vec<acp::antigravity::ActiveAntigravityChild>,
+    ) {
+        self.mcp_router.update_antigravity_children(children);
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::session::manager::external_agent) fn antigravity_refresh_notify(
+        &self,
+    ) -> Arc<tokio::sync::Notify> {
+        self.mcp_router.refresh_notify()
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::session::manager::external_agent) fn set_antigravity_refresh_hook(
+        &self,
+        hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        self.mcp_router.set_refresh_hook(hook);
+    }
+
+    async fn resolve_subagent_mcp_target(
+        &self,
+        mcp_function: &str,
+        target_tool: Option<&str>,
+    ) -> Option<String> {
+        if self.agent != ExternalAgent::Antigravity {
+            return None;
+        }
+        self.mcp_router
+            .resolve(
+                mcp_function,
+                target_tool,
+                std::time::Duration::from_millis(60),
+            )
+            .await
+    }
+
+    async fn begin_child_mcp_tool(
+        &self,
+        native_id: &str,
+        name: String,
+        input: Value,
+    ) -> Result<Option<transcript::subagents::ChildMcpToolTarget>, AppError> {
+        let mut transcript = self.transcript.lock().await;
+        transcript
+            .begin_child_mcp_tool(self, native_id, name, input)
+            .await
+    }
+
+    fn child_run_control(
+        &self,
+        target: &transcript::subagents::ChildMcpToolTarget,
+    ) -> Arc<RunControl> {
+        Arc::new(RunControl {
+            session: target.session_id,
+            execution: target.execution_id,
+            generation: target.generation,
+            model: self.control.model.clone(),
+            state: self.control.state.clone(),
+            cancel: self.control.cancel.clone(),
+            phase: StdMutex::new(agena_domain::ExecutionPhase::ExecutingTools),
+            done: Notify::new(),
+            budget: self.control.budget.clone(),
+            failure: StdMutex::new(None),
+            settled: std::sync::atomic::AtomicBool::new(false),
+            stream_preempt: StdMutex::new(None),
+        })
     }
 
     async fn begin_tool(&self, name: String, input: Value) -> Result<ToolHandle, AppError> {
@@ -1653,6 +2151,368 @@ mod permission_tests {
         assert_eq!(
             auto_approve_agena_mcp_permission(&v2_overwritten_title),
             Some("allow")
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_router_does_not_misroute_early_parent_tool_to_alive_child() {
+        let router = McpSubagentRouter::default();
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-1".into(),
+            alive: true,
+            last_activity_seq: 42,
+            recent_mcp_hints: Vec::new(),
+        }]);
+
+        // Even when the parent's ACP tool_call frame arrives after the grace
+        // window, an alive child without a matching hint must never steal the
+        // parent's MCP request.
+        let routed = router
+            .resolve(
+                "tools_call",
+                Some("fs.read"),
+                std::time::Duration::from_millis(20),
+            )
+            .await;
+        assert_eq!(routed, None);
+    }
+
+    #[tokio::test]
+    async fn mcp_router_routes_concurrent_child_tool_while_parent_mcp_is_in_flight() {
+        let router = McpSubagentRouter::default();
+        router.note_root_mcp_tool_start(
+            "root-call-1",
+            Some("mcp_agena_tools_call"),
+            Some("shell.exec"),
+        );
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-a".into(),
+            alive: true,
+            last_activity_seq: 10,
+            recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                mcp_function: "mcp_agena_62af60cf_tools_call".into(),
+                target_tool: Some("agena.fs.read".into()),
+            }],
+        }]);
+
+        // Child request matches child's normalized hint and does not conflict
+        // with the parent's in-flight shell.exec call.
+        let child_routed = router
+            .resolve(
+                "tools_call",
+                Some("fs.read"),
+                std::time::Duration::from_millis(20),
+            )
+            .await;
+        assert_eq!(child_routed.as_deref(), Some("child-a"));
+
+        // Parent's own shell.exec request still stays on root.
+        let root_routed = router
+            .resolve(
+                "tools_call",
+                Some("shell.exec"),
+                std::time::Duration::from_millis(20),
+            )
+            .await;
+        assert_eq!(root_routed, None);
+    }
+
+    #[tokio::test]
+    async fn mcp_router_consumes_hints_and_dedupes_repeated_polls() {
+        let router = McpSubagentRouter::default();
+        let single_hint = vec![acp::antigravity::AntigravityMcpHint {
+            mcp_function: "mcp__agena__tools_call".into(),
+            target_tool: Some("mcp_agena_fs.read".into()),
+        }];
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-a".into(),
+            alive: true,
+            last_activity_seq: 1,
+            recent_mcp_hints: single_hint.clone(),
+        }]);
+
+        // First call consumes the hint.
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await
+                .as_deref(),
+            Some("child-a")
+        );
+
+        // A repeated poll with the same snapshot must not re-arm the consumed hint.
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-a".into(),
+            alive: true,
+            last_activity_seq: 1,
+            recent_mcp_hints: single_hint.clone(),
+        }]);
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await,
+            None
+        );
+
+        // When a second real hint is appended on disk, only the new suffix is queued.
+        let mut two_hints = single_hint;
+        two_hints.push(acp::antigravity::AntigravityMcpHint {
+            mcp_function: "agena.tools_call".into(),
+            target_tool: Some("fs.read".into()),
+        });
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-a".into(),
+            alive: true,
+            last_activity_seq: 2,
+            recent_mcp_hints: two_hints,
+        }]);
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await
+                .as_deref(),
+            Some("child-a")
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_router_wakes_immediately_on_root_notify_and_refresh_signal() {
+        let router = Arc::new(McpSubagentRouter::default());
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-a".into(),
+            alive: true,
+            last_activity_seq: 1,
+            recent_mcp_hints: Vec::new(),
+        }]);
+
+        // Verify immediate refresh signal wakes a waiting resolver well before
+        // the grace window expires.
+        let refresh = router.refresh_notify();
+        let router_bg = router.clone();
+        let responder = tokio::spawn(async move {
+            refresh.notified().await;
+            router_bg.update_antigravity_children(vec![
+                acp::antigravity::ActiveAntigravityChild {
+                    native_id: "child-a".into(),
+                    alive: true,
+                    last_activity_seq: 2,
+                    recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                        mcp_function: "tools_call".into(),
+                        target_tool: Some("fs.grep".into()),
+                    }],
+                },
+            ]);
+        });
+
+        let start = tokio::time::Instant::now();
+        let routed = router
+            .resolve(
+                "tools_call",
+                Some("fs.grep"),
+                std::time::Duration::from_millis(500),
+            )
+            .await;
+        responder.await.expect("refresh responder joined");
+        assert_eq!(routed.as_deref(), Some("child-a"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "expected immediate wakeup via refresh signal, took {:?}",
+            start.elapsed()
+        );
+
+        // Verify root_mcp_tool_start wakes resolver immediately with no lost wakeup.
+        let router_root = router.clone();
+        let refresh2 = router.refresh_notify();
+        let root_task = tokio::spawn(async move {
+            refresh2.notified().await;
+            router_root.note_root_mcp_tool_start(
+                "root-2",
+                Some("mcp_agena_tools_call"),
+                Some("fs.read"),
+            );
+        });
+        let start_root = tokio::time::Instant::now();
+        let routed_root = router
+            .resolve(
+                "tools_call",
+                Some("fs.read"),
+                std::time::Duration::from_millis(500),
+            )
+            .await;
+        root_task.await.expect("root notifier joined");
+        assert_eq!(routed_root, None);
+        assert!(
+            start_root.elapsed() < std::time::Duration::from_millis(200),
+            "expected immediate wakeup on root start, took {:?}",
+            start_root.elapsed()
+        );
+    }
+
+    #[test]
+    fn first_frame_terminal_root_mcp_tool_does_not_leak_in_flight_set() {
+        let router = McpSubagentRouter::default();
+        for status in ["completed", "failed", "cancelled"] {
+            let update = json!({
+                "toolCallId": format!("call-{status}"),
+                "name": "mcp_agena_tools_call",
+                "status": status,
+                "rawInput": {"tool": "fs.read"}
+            });
+            router.note_root_mcp_tool_from_update(
+                update["toolCallId"].as_str().unwrap(),
+                Some("mcp_agena_tools_call"),
+                &update,
+            );
+            assert!(
+                !router.has_root_mcp_in_flight(),
+                "terminal first frame ({status}) must not leak root_mcp_calls"
+            );
+        }
+
+        let in_progress = json!({
+            "toolCallId": "call-running",
+            "name": "mcp_agena_tools_call",
+            "status": "in_progress",
+            "rawInput": {"tool": "fs.read"}
+        });
+        router.note_root_mcp_tool_from_update(
+            "call-running",
+            Some("mcp_agena_tools_call"),
+            &in_progress,
+        );
+        assert!(router.has_root_mcp_in_flight());
+        router.note_root_mcp_tool_finish("call-running");
+        assert!(!router.has_root_mcp_in_flight());
+    }
+
+    #[test]
+    fn mirrored_acp_subagent_read_only_detection_and_capabilities() {
+        let mirrored = agena_storage::kernel::SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: agena_domain::SessionRelationKind::Subagent,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        assert!(is_mirrored_acp_subagent(&mirrored));
+
+        let root_acp = agena_storage::kernel::SessionConfiguration {
+            relation_kind: agena_domain::SessionRelationKind::Root,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        assert!(!is_mirrored_acp_subagent(&root_acp));
+
+        let native_subagent = agena_storage::kernel::SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: agena_domain::SessionRelationKind::Subagent,
+            external_agent: None,
+            ..Default::default()
+        };
+        assert!(!is_mirrored_acp_subagent(&native_subagent));
+
+        let caps = acp::AcpClient::read_only_mirror_capabilities();
+        assert!(!caps.continue_conversation);
+        assert!(!caps.fork);
+        assert!(!caps.fork_before_message);
+        assert!(!caps.rewind_before_message);
+        assert!(!caps.close);
+        assert!(!caps.delete);
+        assert!(!caps.title);
+        assert!(!caps.additional_directories);
+        assert!(!caps.system_prompt);
+
+        let err = mirrored_subagent_read_only_error();
+        assert!(matches!(err, AppError::Config(_)));
+        assert!(err.to_string().contains("read-only"));
+        assert!(err.to_string().contains("parent session"));
+    }
+
+    #[tokio::test]
+    async fn mcp_router_weak_hint_requires_unique_candidate_and_idle_root() {
+        let router = McpSubagentRouter::default();
+        let hook_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_calls_clone = hook_calls.clone();
+        router.set_refresh_hook(Some(Arc::new(move || {
+            hook_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })));
+
+        // Ambiguous weak hints across two children must stay on root.
+        router.update_antigravity_children(vec![
+            acp::antigravity::ActiveAntigravityChild {
+                native_id: "child-1".into(),
+                alive: true,
+                last_activity_seq: 10,
+                recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    mcp_function: "tools_call".into(),
+                    target_tool: None,
+                }],
+            },
+            acp::antigravity::ActiveAntigravityChild {
+                native_id: "child-2".into(),
+                alive: true,
+                last_activity_seq: 20,
+                recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                    mcp_function: "tools_call".into(),
+                    target_tool: None,
+                }],
+            },
+        ]);
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await,
+            None
+        );
+        assert!(hook_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+
+        // With a single alive weak-matching candidate and no root in-flight
+        // calls, it routes to that unique child and consumes the weak hint.
+        router.update_antigravity_children(vec![acp::antigravity::ActiveAntigravityChild {
+            native_id: "child-only".into(),
+            alive: true,
+            last_activity_seq: 30,
+            recent_mcp_hints: vec![acp::antigravity::AntigravityMcpHint {
+                mcp_function: "tools_call".into(),
+                target_tool: None,
+            }],
+        }]);
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await
+                .as_deref(),
+            Some("child-only")
+        );
+        // Weak hint is consumed so a subsequent call stays on root.
+        assert_eq!(
+            router
+                .resolve(
+                    "tools_call",
+                    Some("fs.read"),
+                    std::time::Duration::from_millis(10),
+                )
+                .await,
+            None
         );
     }
 }

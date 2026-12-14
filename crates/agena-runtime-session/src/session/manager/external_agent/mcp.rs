@@ -609,6 +609,14 @@ impl ExternalTurn {
         input: Value,
         response: agena_tool_api::ToolApiResponse,
     ) -> Result<(), AppError> {
+        if let Some(child_native_id) = self.resolve_subagent_mcp_target(&name, None).await
+            && let Some(target) = self
+                .begin_child_mcp_tool(&child_native_id, name.clone(), input.clone())
+                .await?
+        {
+            return super::super::tool_api::complete_protocol_response(target.tool, Ok(response))
+                .await;
+        }
         let tool = self.begin_tool(name, input).await?;
         super::super::tool_api::complete_protocol_response(tool, Ok(response)).await
     }
@@ -619,19 +627,52 @@ impl ExternalTurn {
         input: Value,
         cancel: &CancellationToken,
     ) -> Result<(ToolHandle, ToolResult), AppError> {
+        let (_, tool, result) = self.invoke_tool_scoped(invocation, input, cancel, false).await?;
+        Ok((tool, result))
+    }
+
+    async fn invoke_tool_scoped(
+        &self,
+        invocation: ToolInvocation,
+        input: Value,
+        cancel: &CancellationToken,
+        allow_subagent_routing: bool,
+    ) -> Result<(SessionId, ToolHandle, ToolResult), AppError> {
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        let tool = self.begin_tool(invocation.name.clone(), input).await?;
-        self.control
-            .phase(agena_domain::ExecutionPhase::ExecutingTools);
+        let routed_child = if allow_subagent_routing {
+            if let Some(child_native_id) = self
+                .resolve_subagent_mcp_target("tools_call", Some(&invocation.name))
+                .await
+            {
+                self.begin_child_mcp_tool(&child_native_id, invocation.name.clone(), input.clone())
+                    .await?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (target_session, tool, control, is_child) = match routed_child {
+            Some(target) => {
+                let child_control = self.child_run_control(&target);
+                (target.session_id, target.tool, child_control, true)
+            }
+            None => {
+                let tool = self.begin_tool(invocation.name.clone(), input).await?;
+                self.control
+                    .phase(agena_domain::ExecutionPhase::ExecutingTools);
+                (self.control.session, tool, self.control.clone(), false)
+            }
+        };
         let result = self
             .manager
             .execute_tool(
                 tool.clone(),
                 invocation.clone(),
                 self.executor.clone(),
-                self.control.clone(),
+                control,
                 self.control.state.clone(),
                 super::super::media::MediaTarget::ExternalAgent(self.agent.clone()),
                 Some(cancel.clone()),
@@ -640,12 +681,14 @@ impl ExternalTurn {
         if self.control.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        self.control
-            .phase(agena_domain::ExecutionPhase::StreamingModel);
+        if !is_child {
+            self.control
+                .phase(agena_domain::ExecutionPhase::StreamingModel);
+        }
         if result.phase == ToolPhase::Cancelled && cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        Ok((tool, result))
+        Ok((target_session, tool, result))
     }
 
     async fn call_tool(
@@ -654,9 +697,10 @@ impl ExternalTurn {
         input: Value,
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, AppError> {
-        let (tool, result) = self.invoke_tool(invocation, input, cancel).await?;
+        let (session, tool, result) = self
+            .invoke_tool_scoped(invocation, input, cancel, true)
+            .await?;
         let reader = &self.manager.kernel().reader;
-        let session = self.control.session;
         let stored = read_with_busy_retry(session, "external_agent_tool", || {
             reader.tool(session, tool.id())
         })

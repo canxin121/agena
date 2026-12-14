@@ -579,6 +579,22 @@ impl AcpClient {
             .map_err(|_| AppError::Config(format!("{label} timed out during {method}.")))?
     }
 
+    pub(in crate::session::manager::external_agent) fn read_only_mirror_capabilities()
+    -> ExternalAgentSessionCapabilities {
+        ExternalAgentSessionCapabilities {
+            status: false,
+            title: false,
+            close: false,
+            delete: false,
+            fork: false,
+            fork_before_message: false,
+            rewind_before_message: false,
+            additional_directories: false,
+            system_prompt: false,
+            continue_conversation: false,
+        }
+    }
+
     fn unsupported_lifecycle(&self, operation: &str) -> AppError {
         AppError::Config(format!(
             "{} does not support {operation} over ACP.",

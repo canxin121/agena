@@ -702,6 +702,28 @@ impl SessionManager {
             .external_agent
             .clone()
             .ok_or_else(|| AppError::Config("This session has no external agent.".into()))?;
+        if super::is_mirrored_acp_subagent(configuration) {
+            if matches!(action, ExternalAgentSessionAction::Status) {
+                let native_status =
+                    configuration
+                        .agent
+                        .as_ref()
+                        .and_then(|agent_cfg| match agent_cfg.status {
+                            agena_domain::AgentStatus::Running => Some("running".to_owned()),
+                            agena_domain::AgentStatus::Failed => Some("failed".to_owned()),
+                            _ => None,
+                        });
+                return Ok(ExternalAgentSessionResult::Status {
+                    session: None,
+                    native_status,
+                    additional_directories: configuration.external_agent_directories.clone(),
+                    capabilities: acp::AcpClient::read_only_mirror_capabilities(),
+                    fork_points: Vec::new(),
+                    rewind_points: Vec::new(),
+                });
+            }
+            return Err(super::mirrored_subagent_read_only_error());
+        }
         let spec = self.resolve_external_agent(&agent)?;
         let running = snapshot.summary.running_executions != 0;
         let mutation = !matches!(action, ExternalAgentSessionAction::Status);

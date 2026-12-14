@@ -227,18 +227,22 @@ pub(super) fn supports_concurrent_control_plane(spec: &ResolvedExternalAgent) ->
 }
 
 /// Read-only control-plane operations (such as `session/list` and `session/status`)
-/// do not open chat turns or MCP bridges. For built-in Antigravity with its default
-/// arguments, omitting `--process-per-session` avoids spawning a separate 183 MB
-/// router process on top of the 238 MB server process (~44% RSS reduction and faster
-/// cold startup) while leaving user-customized arguments and chat turns untouched.
+/// do not open chat turns or MCP bridges. For Antigravity, stripping
+/// `--process-per-session` regardless of additional flags (such as `--app-data-dir`
+/// or `--gemini-dir`) avoids spawning a separate 183 MB router process on top of
+/// the server process (~44% RSS reduction and faster cold startup) while leaving
+/// other user-customized arguments and chat turns untouched.
 pub(super) fn control_plane_spec(spec: &ResolvedExternalAgent) -> ResolvedExternalAgent {
     if spec.id == ExternalAgent::Antigravity
-        && spec.args.len() == 2
-        && spec.args[0] == "acp"
-        && spec.args[1] == "--process-per-session"
+        && spec
+            .args
+            .iter()
+            .any(|arg| arg == "--process-per-session" || arg.starts_with("--process-per-session="))
     {
         let mut light = spec.clone();
-        light.args = vec!["acp".into()];
+        light.args.retain(|arg| {
+            arg != "--process-per-session" && !arg.starts_with("--process-per-session=")
+        });
         return light;
     }
     spec.clone()
@@ -2362,7 +2366,10 @@ mod tests {
             ExternalAgent::Antigravity,
             &["acp", "--process-per-session", "--sandbox"],
         );
-        assert_eq!(control_plane_spec(&custom_agy).args, custom_agy.args);
+        assert_eq!(
+            control_plane_spec(&custom_agy).args,
+            vec!["acp", "--sandbox"]
+        );
 
         let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp", "--process-per-session"]);
         assert_eq!(control_plane_spec(&claude).args, claude.args);
@@ -2462,5 +2469,50 @@ mod tests {
 
         let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp"]);
         assert!(!supports_concurrent_control_plane(&claude));
+    }
+
+    #[test]
+    fn control_plane_spec_strips_process_per_session_with_extra_flags() {
+        let basic = sample_spec(
+            ExternalAgent::Antigravity,
+            &["acp", "--process-per-session"],
+        );
+        assert_eq!(control_plane_spec(&basic).args, vec!["acp"]);
+
+        let with_dirs = sample_spec(
+            ExternalAgent::Antigravity,
+            &[
+                "acp",
+                "--gemini-dir",
+                "/tmp/gemini",
+                "--process-per-session",
+                "--app-data-dir=custom",
+            ],
+        );
+        assert_eq!(
+            control_plane_spec(&with_dirs).args,
+            vec![
+                "acp",
+                "--gemini-dir",
+                "/tmp/gemini",
+                "--app-data-dir=custom"
+            ]
+        );
+
+        let with_equals = sample_spec(
+            ExternalAgent::Antigravity,
+            &["acp", "--process-per-session=true", "--app-data-dir", "alt"],
+        );
+        assert_eq!(
+            control_plane_spec(&with_equals).args,
+            vec!["acp", "--app-data-dir", "alt"]
+        );
+
+        // Non-Antigravity agents keep their arguments untouched.
+        let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp", "--process-per-session"]);
+        assert_eq!(
+            control_plane_spec(&claude).args,
+            vec!["acp", "--process-per-session"]
+        );
     }
 }

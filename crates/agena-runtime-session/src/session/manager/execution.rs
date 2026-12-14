@@ -530,6 +530,7 @@ impl SessionManager {
                 let dispatch = manager.session_dispatch(session);
                 let _submission = dispatch.submission.lock().await;
                 manager.require_writable_bot_history(session.get()).await?;
+                manager.require_writable_session(session).await?;
                 if compact && manager.external_agent(session).await?.is_some() {
                     return Err(AppError::Config(
                         "External agent sessions manage their own compaction.".into(),

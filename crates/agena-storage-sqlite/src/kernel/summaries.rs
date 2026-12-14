@@ -36,6 +36,9 @@ fn filter<'a>(
     if query.exclude_external_agents {
         builder.push(" AND json_extract(s.configuration_json,'$.external_agent') IS NULL");
     }
+    if query.only_external_agents {
+        builder.push(" AND json_extract(s.configuration_json,'$.external_agent') IS NOT NULL");
+    }
     if let Some(bot) = &query.owner_bot_id {
         builder.push(" AND s.owner_bot_id=").push_bind(bot.clone());
     }
@@ -392,4 +395,127 @@ pub(super) async fn workspace_statistics(
         );
     }
     view(backend, None, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use agena_domain::{ExternalAgent, SessionRelationKind};
+    use agena_storage::kernel::{RequestId, SessionConfiguration, SummaryQuery, SummarySelection};
+
+    #[tokio::test]
+    async fn only_external_agents_filters_sql_before_limit_without_affecting_other_scopes() {
+        let rt = crate::open_kernel_runtime("sqlite::memory:").await.unwrap();
+        let workspace_id = rt
+            .workspaces
+            .ensure_id("/tmp/acp-summary-filter-test")
+            .await
+            .unwrap();
+
+        let acp_root = rt
+            .ports
+            .sessions
+            .create_configured(
+                RequestId::new(),
+                workspace_id,
+                "ACP Root".into(),
+                SessionConfiguration {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    relation_kind: SessionRelationKind::Root,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .value;
+
+        let acp_subagent = rt
+            .ports
+            .sessions
+            .create_configured(
+                RequestId::new(),
+                workspace_id,
+                "ACP Subagent".into(),
+                SessionConfiguration {
+                    parent_session_id: Some(acp_root.id),
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    relation_kind: SessionRelationKind::Subagent,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .value;
+
+        // Create newer native sessions that would crowd out older ACP sessions if
+        // SQL did not filter `external_agent IS NOT NULL` before applying `LIMIT`.
+        for idx in 0..5 {
+            rt.ports
+                .sessions
+                .create_configured(
+                    RequestId::new(),
+                    workspace_id,
+                    format!("Native {idx}"),
+                    SessionConfiguration::default(),
+                )
+                .await
+                .unwrap();
+        }
+
+        // ACP scope: only_external_agents=true returns only external-agent sessions
+        // even with a tight limit smaller than the native session count.
+        let acp_page = rt
+            .ports
+            .reader
+            .query_summaries(SummaryQuery {
+                workspace_id: Some(workspace_id),
+                only_external_agents: true,
+                limit: 2,
+                selection: SummarySelection::PageWithTotal,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(acp_page.total, Some(2));
+        assert!(!acp_page.has_more);
+        let acp_ids: Vec<_> = acp_page.sessions.iter().map(|s| s.id).collect();
+        assert_eq!(acp_ids.len(), 2);
+        assert!(acp_ids.contains(&acp_root.id));
+        assert!(acp_ids.contains(&acp_subagent.id));
+        assert!(acp_page.sessions.iter().all(|s| s.external_agent.is_some()));
+
+        // Non-ACP scope: exclude_external_agents=true returns only native sessions.
+        let native_page = rt
+            .ports
+            .reader
+            .query_summaries(SummaryQuery {
+                workspace_id: Some(workspace_id),
+                exclude_external_agents: true,
+                selection: SummarySelection::PageWithTotal,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(native_page.total, Some(5));
+        assert_eq!(native_page.sessions.len(), 5);
+        assert!(
+            native_page
+                .sessions
+                .iter()
+                .all(|s| s.external_agent.is_none())
+        );
+
+        // Unfiltered default: returns both native and external-agent sessions.
+        let all_page = rt
+            .ports
+            .reader
+            .query_summaries(SummaryQuery {
+                workspace_id: Some(workspace_id),
+                selection: SummarySelection::PageWithTotal,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(all_page.total, Some(7));
+        assert_eq!(all_page.sessions.len(), 7);
+    }
 }

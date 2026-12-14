@@ -392,6 +392,7 @@ impl ApplicationService {
                     && query.owner_surface.is_none()
                     && (query.parent_id.is_none() || query.workspace_id.is_some()),
                 exclude_external_agents: !self.is_acp_scope(),
+                only_external_agents: self.is_acp_scope(),
                 owner_bot_id: query.owner_bot_id.map(|id| id.to_string()),
                 owner_surface: query.owner_surface.map(|s| s.as_str().to_owned()),
                 workspace_id: query.workspace_id,
@@ -444,6 +445,7 @@ impl ApplicationService {
         session_id: i64,
         prompts: Option<agena_prompt_layers::PromptLayer>,
     ) -> ApplicationResult<SessionResource> {
+        self.ensure_writable_session(session_id).await?;
         if let Some(layer) = &prompts {
             validate_session_prompt_layer(layer)?;
         }
@@ -565,6 +567,7 @@ impl ApplicationService {
         session_id: i64,
         request: SessionUpdateRequest,
     ) -> ApplicationResult<SessionResource> {
+        self.ensure_writable_session(session_id).await?;
         if request.title.is_none()
             && request.favorite.is_none()
             && request.pinned.is_none()
@@ -642,6 +645,7 @@ impl ApplicationService {
             .get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))?;
+        ensure_writable_session_resource(&resource)?;
         let mode = if context_only {
             agena_storage::kernel::ClearMode::Context
         } else {
@@ -668,6 +672,7 @@ impl ApplicationService {
             .get_session(session_id)
             .await?
             .ok_or_else(|| ApplicationError::not_found("The session was not found."))?;
+        ensure_writable_session_resource(&resource)?;
         if let Some(commands) = self.session_commands.as_ref() {
             commands.end_session_runtime_resources(session_id).await;
         }
@@ -678,6 +683,43 @@ impl ApplicationService {
             .map_err(crate::kernel_error)?;
         Ok(resource)
     }
+
+    async fn ensure_writable_session(&self, session_id: i64) -> ApplicationResult<()> {
+        let session = crate::kernel_session_id(session_id)?;
+        let configuration = self
+            .session_kernel
+            .reader
+            .configuration(session)
+            .await
+            .map_err(crate::kernel_error)?;
+        ensure_writable_session_configuration(&configuration)
+    }
+}
+
+const MIRRORED_ACP_SUBAGENT_READ_ONLY_MESSAGE: &str = "This session is a read-only ACP subagent mirror managed by its parent session. Continue the conversation in the parent session instead.";
+
+fn ensure_writable_session_configuration(
+    configuration: &agena_storage::kernel::SessionConfiguration,
+) -> ApplicationResult<()> {
+    if configuration.relation_kind == agena_domain::SessionRelationKind::Subagent
+        && configuration.external_agent.is_some()
+    {
+        return Err(ApplicationError::bad_request(
+            MIRRORED_ACP_SUBAGENT_READ_ONLY_MESSAGE,
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_writable_session_resource(resource: &SessionResource) -> ApplicationResult<()> {
+    if resource.relation_kind == agena_domain::SessionRelationKind::Subagent
+        && resource.external_agent.is_some()
+    {
+        return Err(ApplicationError::bad_request(
+            MIRRORED_ACP_SUBAGENT_READ_ONLY_MESSAGE,
+        ));
+    }
+    Ok(())
 }
 
 fn validate_session_prompt_layer(layer: &PromptLayer) -> ApplicationResult<()> {
@@ -785,5 +827,40 @@ pub(crate) fn session_state_from_storage(value: agena_domain::SessionStateKind) 
             requests: Vec::new(),
         },
         agena_domain::SessionStateKind::Failed => SessionState::Failed { failure: None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_domain::{ExternalAgent, SessionRelationKind};
+    use agena_storage::kernel::{SessionConfiguration, SessionId};
+
+    #[test]
+    fn mirrored_acp_subagent_configuration_is_rejected_as_read_only() {
+        let mirrored = SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: SessionRelationKind::Subagent,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        let err = ensure_writable_session_configuration(&mirrored).unwrap_err();
+        assert!(err.to_string().contains("read-only"));
+        assert!(err.to_string().contains("parent session"));
+
+        let root_acp = SessionConfiguration {
+            relation_kind: SessionRelationKind::Root,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        assert!(ensure_writable_session_configuration(&root_acp).is_ok());
+
+        let native_subagent = SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: SessionRelationKind::Subagent,
+            external_agent: None,
+            ..Default::default()
+        };
+        assert!(ensure_writable_session_configuration(&native_subagent).is_ok());
     }
 }

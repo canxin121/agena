@@ -151,6 +151,7 @@ impl SessionManager {
         let target = self
             .resolve_agent_target(caller, &request.target, false)
             .await?;
+        self.require_writable_session(target).await?;
         let payload = self.agent_message_payload(caller, &request.message).await?;
         let command = RequestId::new();
         persist(|| {
@@ -321,6 +322,7 @@ impl SessionManager {
         let child = self
             .resolve_agent_target(parent, &request.target, true)
             .await?;
+        self.require_writable_session(child).await?;
         let payload = self.agent_message_payload(parent, &request.message).await?;
         loop {
             self.agent_callback(caller, call)?;

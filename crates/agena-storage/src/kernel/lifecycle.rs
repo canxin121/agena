@@ -760,6 +760,9 @@ pub struct SummaryQuery {
     /// Hide old persisted ACP views from the Agena conversation catalog.
     #[serde(default)]
     pub exclude_external_agents: bool,
+    /// Restrict results to external-agent (ACP) sessions only.
+    #[serde(default)]
+    pub only_external_agents: bool,
     /// Restrict to conversations owned by this Bot (UUID text).
     #[serde(default)]
     pub owner_bot_id: Option<String>,
@@ -973,7 +976,10 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<SessionMetadata>> {
         session_receipt(
             self.0
-                .command(request, KernelCommand::DetachExternalAgent { session, expected })
+                .command(
+                    request,
+                    KernelCommand::DetachExternalAgent { session, expected },
+                )
                 .await?,
         )
     }
@@ -1368,7 +1374,10 @@ impl SessionCommands {
     ) -> Result<CommitReceipt<ExecutionView>> {
         execution_receipt(
             self.0
-                .command(request, KernelCommand::StartControlExecution { session, purpose })
+                .command(
+                    request,
+                    KernelCommand::StartControlExecution { session, purpose },
+                )
                 .await?,
         )
     }

@@ -9,6 +9,17 @@ use agena_domain::{
 };
 
 impl SessionManager {
+    pub(super) async fn require_writable_session(
+        &self,
+        session: SessionId,
+    ) -> Result<(), AppError> {
+        let configuration = read_with_busy_retry(session, "require_writable_session", || {
+            self.kernel().reader.configuration(session)
+        })
+        .await?;
+        require_writable_session_configuration(&configuration)
+    }
+
     /// Resolves and validates the agent profile and initial settings before creating a session.
     pub fn prepare_session_profile(
         &self,
@@ -117,6 +128,7 @@ impl SessionManager {
             .control_snapshot(session, 1)
             .await
             .map_err(kernel_error)?;
+        require_writable_session_configuration(&snapshot.configuration)?;
         let selected = profile.unwrap_or_default();
         self.prepare_session_profile(
             snapshot.metadata.workspace_id,
@@ -277,11 +289,13 @@ impl SessionManager {
     }
 
     async fn rename_session_boxed(&self, id: i64, title: String) -> Result<Session, AppError> {
+        let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         self.kernel()
             .sessions
             .update_metadata(
                 RequestId::new(),
-                session_id(id)?,
+                session,
                 MetadataChange {
                     title: Some(title),
                     ..Default::default()
@@ -311,6 +325,7 @@ impl SessionManager {
         id: i64,
         options: SessionRunOptions,
     ) -> Result<(), AppError> {
+        self.require_writable_session(session_id(id)?).await?;
         self.ensure_model_fits_session(id, &options.model).await?;
         self.persist_submission_selection(id, options).await
     }
@@ -331,6 +346,7 @@ impl SessionManager {
             .control_snapshot(session, 1)
             .await
             .map_err(kernel_error)?;
+        require_writable_session_configuration(&snapshot.configuration)?;
         let state = self.state_for_session(session).await?;
         let profile = self
             .conversation_profile(&snapshot.configuration, &state)
@@ -380,6 +396,7 @@ impl SessionManager {
         options: SessionRunOptions,
     ) -> Result<(), AppError> {
         let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         let commands = &self.kernel().sessions;
         let changes = [
             SelectionChange::Model(Some(options.model)),
@@ -556,12 +573,14 @@ impl SessionManager {
         id: i64,
         model: ModelRef,
     ) -> Result<Session, AppError> {
+        let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         self.ensure_model_fits_session(id, &model).await?;
         self.kernel()
             .sessions
             .update_selection(
                 RequestId::new(),
-                session_id(id)?,
+                session,
                 SelectionChange::Model(Some(model)),
             )
             .await
@@ -622,6 +641,7 @@ impl SessionManager {
             .configuration(session)
             .await
             .map_err(kernel_error)?;
+        require_writable_session_configuration(&saved)?;
         let mut configuration = (*saved).clone();
         if let Some(custom) = &permission {
             configuration.permission = custom.clone();
@@ -677,6 +697,7 @@ impl SessionManager {
     ) -> Result<Session, AppError> {
         self.require_bot_branch_allowed(request.session_id).await?;
         let session = session_id(request.session_id)?;
+        self.require_writable_session(session).await?;
         self.validate_existing_session_permissions(session).await?;
         self.check_version(session, request.expected_version)
             .await?;
@@ -739,6 +760,7 @@ impl SessionManager {
             self.require_bot_branch_allowed(request.session_id).await?;
         }
         let session = session_id(request.session_id)?;
+        self.require_writable_session(session).await?;
         self.check_version(session, request.expected_version)
             .await?;
         let message = entry_id(request.at_message_id)?;
@@ -813,6 +835,7 @@ impl SessionManager {
     ) -> Result<Session, AppError> {
         self.require_writable_bot_history(id).await?;
         let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         self.cancel_active_execution_with_outcome(id).await?;
         let command = RequestId::new();
         let kernel_mode: agena_storage::kernel::ClearMode = mode.into();
@@ -840,12 +863,13 @@ impl SessionManager {
     }
 
     async fn delete_session_boxed(&self, id: i64) -> Result<(), AppError> {
+        let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         self.cancel_active_execution_with_outcome(id).await?;
         if let Some(monitors) = self.tool_executor().monitor_registry() {
             monitors.stop_session(id);
         }
         self.end_session_runtime_resources(id).await;
-        let session = session_id(id)?;
         let command = RequestId::new();
         persist(|| self.kernel().sessions.delete(command, session))
             .await
@@ -868,9 +892,11 @@ impl SessionManager {
         message: i64,
     ) -> Result<Session, AppError> {
         self.require_writable_bot_history(id).await?;
+        let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         self.kernel()
             .sessions
-            .withdraw(RequestId::new(), session_id(id)?, entry_id(message)?)
+            .withdraw(RequestId::new(), session, entry_id(message)?)
             .await
             .map_err(kernel_error)?;
         self.get_session(id).await
@@ -951,6 +977,7 @@ impl SessionManager {
             self.require_writable_bot_history(id).await?;
         }
         let session = session_id(id)?;
+        self.require_writable_session(session).await?;
         let dispatch = self.session_dispatch(session);
         let _submission = dispatch.submission.lock().await;
         self.persist_message_queue_pause(session, paused).await?;
@@ -1293,6 +1320,7 @@ impl SessionManager {
     async fn steer_input_boxed(&self, id: i64, document: ComposerDocument) -> Result<(), AppError> {
         let session = session_id(id)?;
         self.require_writable_bot_history(id).await?;
+        self.require_writable_session(session).await?;
         if self.external_agent(session).await?.is_some() {
             if document
                 .0
@@ -1869,6 +1897,9 @@ impl SessionExecutionCommandService for SessionManager {
             .await
             .map_err(command_error)?;
         let session = session_id(request.session_id).map_err(command_error)?;
+        self.require_writable_session(session)
+            .await
+            .map_err(command_error)?;
         let revision = agena_storage::kernel::EntryRevision::try_from(request.expected_revision)
             .map_err(|error| command_error(AppError::Config(error.to_string())))?;
         let dispatch = self.session_dispatch(session);
@@ -2437,5 +2468,53 @@ pub(super) fn validate_answers(
     }
     Ok(())
 }
+
+pub(super) fn require_writable_session_configuration(
+    configuration: &SessionConfiguration,
+) -> Result<(), AppError> {
+    if super::external_agent::is_mirrored_acp_subagent(configuration) {
+        return Err(super::external_agent::mirrored_subagent_read_only_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod queue_tests;
+
+#[cfg(test)]
+mod read_only_mirror_tests {
+    use super::*;
+    use agena_domain::{ExternalAgent, SessionRelationKind};
+
+    #[test]
+    fn mirrored_acp_subagent_is_rejected_while_root_and_native_subagents_remain_writable() {
+        let mirrored = SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: SessionRelationKind::Subagent,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        let err = require_writable_session_configuration(&mirrored).unwrap_err();
+        assert!(matches!(err, AppError::Config(_)));
+        assert!(err.to_string().contains("read-only"));
+        assert!(err.to_string().contains("parent session"));
+
+        let root_acp = SessionConfiguration {
+            relation_kind: SessionRelationKind::Root,
+            external_agent: Some(ExternalAgent::Antigravity),
+            ..Default::default()
+        };
+        assert!(require_writable_session_configuration(&root_acp).is_ok());
+
+        let native_subagent = SessionConfiguration {
+            parent_session_id: Some(SessionId::try_from(1).unwrap()),
+            relation_kind: SessionRelationKind::Subagent,
+            external_agent: None,
+            ..Default::default()
+        };
+        assert!(require_writable_session_configuration(&native_subagent).is_ok());
+
+        let native_root = SessionConfiguration::default();
+        assert!(require_writable_session_configuration(&native_root).is_ok());
+    }
+}

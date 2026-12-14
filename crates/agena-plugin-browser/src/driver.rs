@@ -292,7 +292,7 @@ pub struct BrowserDriver(Arc<Connection>);
 pub struct BrowserTargetWatcher {
     root: Weak<Connection>,
     closed: CancellationToken,
-    events: broadcast::Receiver<CdpEvent>,
+    events: mpsc::UnboundedReceiver<CdpEvent>,
 }
 
 impl BrowserTargetWatcher {
@@ -303,12 +303,11 @@ impl BrowserTargetWatcher {
                 event = self.events.recv() => event,
             };
             match event {
-                Ok(event) if event.method == "Target.attachedToTarget" => {
+                Some(event) if event.method == "Target.attachedToTarget" => {
                     return Some((BrowserDriver(self.root.upgrade()?), event));
                 }
-                Ok(_) => {}
-                Err(_) => {
-                    // A lost attachment event may leave a target paused or unmanaged.
+                Some(_) => {}
+                None => {
                     self.closed.cancel();
                     if let Some(root) = self.root.upgrade() {
                         root.client.close().await;
@@ -480,7 +479,10 @@ impl BrowserDriver {
         let client = connect(endpoint).await?;
         let closed = CancellationToken::new();
         if let Some(sender) = download_events {
-            let mut events = client.subscribe();
+            let mut events = client.subscribe_methods(&[
+                "Browser.downloadWillBegin",
+                "Browser.downloadProgress",
+            ]);
             let client = client.clone();
             let stop = closed.clone();
             tokio::spawn(async move {
@@ -492,10 +494,10 @@ impl BrowserDriver {
                             if !client.is_connected() { break; }
                         }
                         event = events.recv() => {
-                            let Ok(event) = event else { break };
-                            if matches!(event.method.as_str(), "Browser.downloadWillBegin" | "Browser.downloadProgress")
-                                && sender.try_send(event).is_err()
-                            { break; }
+                            let Some(event) = event else { break };
+                            if sender.try_send(event).is_err() {
+                                break;
+                            }
                         }
                     }
                 }
@@ -532,7 +534,8 @@ impl BrowserDriver {
         popup: Option<&PopupScope>,
     ) -> SdkResult<Self> {
         let client = connect(endpoint).await?;
-        let events = client.subscribe();
+        let control_events = client.subscribe_methods(events::CRITICAL_PAGE_EVENTS);
+        let diag_events = client.subscribe();
         let mut connection = Connection {
             client: client.clone(),
             closed: CancellationToken::new(),
@@ -584,7 +587,8 @@ impl BrowserDriver {
         tokio::spawn(async move {
             if let Err(error) = run_page_events(
                 &client,
-                events,
+                control_events,
+                diag_events,
                 &event_session,
                 &observer,
                 event_state,
@@ -632,7 +636,7 @@ impl BrowserDriver {
     }
 
     pub async fn watch_new_pages(&self) -> SdkResult<BrowserTargetWatcher> {
-        let events = self.0.client.subscribe();
+        let events = self.0.client.subscribe_methods(&["Target.attachedToTarget"]);
         self.command(
             "Target.setAutoAttach",
             json!({
@@ -646,6 +650,14 @@ impl BrowserDriver {
             closed: self.0.closed.clone(),
             events,
         })
+    }
+
+    pub(crate) fn try_claim_blank_target(&self, id: &str) -> bool {
+        self.0
+            .explicit_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
     }
 
     pub(crate) async fn claim_blank_target(&self, id: &str) -> bool {

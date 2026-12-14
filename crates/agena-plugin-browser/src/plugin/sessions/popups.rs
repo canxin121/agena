@@ -32,24 +32,48 @@ pub(super) async fn watch(
                     {
                         continue;
                     }
-                    if info["openerId"].is_null() {
-                        if root.claim_blank_target(id).await {
+                    let opener = if info["openerId"].is_null() {
+                        if root.try_claim_blank_target(id) {
                             if let Err(error) = root.resume_new_page(session).await {
                                 log_secondary_plugin_failure("initialize browser target", &error);
                                 let _ = close_unmanaged(&root, id).await;
                             }
-                        } else if let Err(error) = close_unmanaged(&root, id).await {
-                            log_secondary_plugin_failure("close unmanaged browser target", &error);
-                            root.disconnect();
+                            continue;
                         }
-                        continue;
-                    }
+                        // Modern Chrome implicitly adds `rel="noopener"` to `<a target="_blank">`,
+                        // which may report `openerId: null` even though an existing page in the
+                        // same context announced `Page.windowOpen` or matched `openerFrameId`.
+                        if let Some(opener) =
+                            find_opener_without_id(&state, info, fixed_context_id.as_deref()).await
+                        {
+                            opener
+                        } else if root.claim_blank_target(id).await {
+                            if let Err(error) = root.resume_new_page(session).await {
+                                log_secondary_plugin_failure("initialize browser target", &error);
+                                let _ = close_unmanaged(&root, id).await;
+                            }
+                            continue;
+                        } else {
+                            if let Err(error) = close_unmanaged(&root, id).await {
+                                log_secondary_plugin_failure("close unmanaged browser target", &error);
+                            }
+                            continue;
+                        }
+                    } else {
+                        let Some(opener) = find_opener(&state, info, fixed_context_id.as_deref()).await
+                        else {
+                            if let Err(error) = close_unmanaged(&root, id).await {
+                                log_secondary_plugin_failure("close unmanaged browser target", &error);
+                            }
+                            continue;
+                        };
+                        opener
+                    };
                     let opening = OpeningTarget { root: root.clone(), target: Some(id.to_owned()) };
                     if adoptions.len() >= 16 {
                         drop(opening);
                         continue;
                     }
-                    let Some(opener) = find_opener(&state, info, fixed_context_id.as_deref()).await else { continue };
                     if opener.preview.is_some() || opener.context.is_retiring() {
                         continue;
                     }
@@ -83,7 +107,7 @@ pub(super) async fn watch(
 }
 
 async fn popup_authority(driver: &BrowserDriver) -> Option<crate::driver::PopupScope> {
-    tokio::time::timeout(Duration::from_millis(350), async {
+    tokio::time::timeout(Duration::from_millis(1500), async {
         while !driver.has_popup_announcement() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -95,13 +119,7 @@ async fn popup_authority(driver: &BrowserDriver) -> Option<crate::driver::PopupS
 }
 
 async fn close_unmanaged(root: &BrowserDriver, id: &str) -> SdkResult<()> {
-    root.command_with_timeout(
-        "Target.closeTarget",
-        json!({"targetId": id}),
-        Duration::from_secs(5),
-    )
-    .await
-    .map(|_| ())
+    root.close_target(id).await
 }
 
 async fn adopt(
@@ -139,12 +157,12 @@ async fn adopt(
     let url = agena_plugin_host::sdk::host_api::run_in_isolated_host_callback_context(
         authority.callback_context(),
         async {
-            permission_wait::timeout(Duration::from_secs(5), async {
+            permission_wait::timeout(Duration::from_secs(6), async {
                 tokio::try_join!(
                     opening.root.resume_new_page(paused_session),
                     driver.enable_popup_page()
                 )?;
-                initial_url(&driver).await
+                initial_url(&driver, authority.is_human()).await
             })
             .await
             .map_err(|_| {
@@ -255,13 +273,63 @@ async fn find_opener(
     None
 }
 
-async fn initial_url(driver: &BrowserDriver) -> SdkResult<String> {
+async fn find_opener_without_id(
+    state: &BrowserSessions,
+    info: &Value,
+    fixed_context_id: Option<&str>,
+) -> Option<Arc<BrowserPage>> {
+    let context = fixed_context_id.or_else(|| info["browserContextId"].as_str())?;
+    let pages = {
+        let pages = state.pages.lock().await;
+        pages
+            .values()
+            .filter(|page| page.context.id == context)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if pages.is_empty() {
+        return None;
+    }
+    if let Some(frame) = info["openerFrameId"].as_str() {
+        for page in &pages {
+            if page.id == frame
+                || page
+                    .driver
+                    .child_frame_ids()
+                    .await
+                    .is_ok_and(|ids| ids.iter().any(|id| id == frame))
+            {
+                return Some(page.clone());
+            }
+        }
+    }
+    // Wait briefly for `Page.windowOpen` to arrive on the opener's CDP socket.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+    loop {
+        if let Some(page) = pages.iter().find(|page| page.driver.has_popup_announcement()) {
+            return Some(page.clone());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+async fn initial_url(driver: &BrowserDriver, is_human: bool) -> SdkResult<String> {
     let started = tokio::time::Instant::now();
-    permission_wait::timeout(Duration::from_secs(4), async {
+    let mut last_url = String::new();
+    let result = permission_wait::timeout(Duration::from_secs(4), async {
         loop {
             let tree = driver.command("Page.getFrameTree", json!({})).await?;
             if let Some(url) = tree.pointer("/frameTree/frame/url").and_then(Value::as_str) {
+                if !url.is_empty() {
+                    last_url = url.to_owned();
+                }
                 if url.starts_with("http://") || url.starts_with("https://") {
+                    if is_human {
+                        return Ok(url.to_owned());
+                    }
                     let ready = driver.evaluate("document.readyState").await?;
                     if matches!(ready.as_str(), Some("interactive" | "complete")) {
                         return Ok(url.to_owned());
@@ -277,11 +345,17 @@ async fn initial_url(driver: &BrowserDriver) -> SdkResult<String> {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
-    .await
-    .map_err(|_| {
-        PluginError::from_kind(
+    .await;
+    match result {
+        Ok(inner) => inner,
+        Err(_) if is_human => Ok(if last_url.is_empty() {
+            "about:blank".to_owned()
+        } else {
+            last_url
+        }),
+        Err(_) => Err(PluginError::from_kind(
             PluginErrorKind::Timeout,
             "The popup document did not commit",
-        )
-    })?
+        )),
+    }
 }

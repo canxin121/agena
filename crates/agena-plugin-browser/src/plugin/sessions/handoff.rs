@@ -391,14 +391,9 @@ impl BrowserSessions {
                 before_expiry(Some(expires), async {
                     let page = self.operator_page(session_id, &page_id, &control).await?;
                     let _gate = self.lock_page(&page).await?;
-                    let before =
+                    let _ =
                         operator_document(&page, control.operator_network.as_ref(), fake_ip_ranges)
                             .await?;
-                    if let Some(before) = before
-                        && page.driver.documents().await? != before
-                    {
-                        return Err(document_changed());
-                    }
                     page.verify_preview_lease().await?;
                     viewport::input(&page, events, expires).await?;
                     Ok(BrowserControlResult::Done)
@@ -564,7 +559,16 @@ impl BrowserSessions {
                         ));
                     };
                 let _lease = browser_context.lease()?;
-                let _context_guard = browser_context.access()?;
+                let controlled_here = {
+                    let control_guard = control.read().await;
+                    control_guard
+                        .human
+                        .as_ref()
+                        .is_some_and(|human| Arc::ptr_eq(&human.context, &browser_context))
+                };
+                let _context_guard = (!controlled_here)
+                    .then(|| browser_context.access())
+                    .transpose()?;
                 let normalized_url = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     Some(raw) => Some(normalize_operator_url(raw)?),
                     None => None,
@@ -624,7 +628,32 @@ impl BrowserSessions {
                     }),
                     keep_alive: std::sync::Mutex::new(None),
                 });
-                if let Some(target_url) = normalized_url {
+                if controlled_here {
+                    page.make_private().await?;
+                    let mut control_guard = control.write().await;
+                    let human = control_guard
+                        .human
+                        .as_mut()
+                        .filter(|human| Arc::ptr_eq(&human.context, &browser_context))
+                        .ok_or_else(control_denied)?;
+                    let policy = operator_policy(None, fake_ip_ranges, network);
+                    let auth = page.driver.authorize_operator(
+                        policy,
+                        human.expires,
+                        &browser_context.retiring,
+                    )?;
+                    human.authorizations.push(auth);
+                    drop(control_guard);
+                    if let Some(target_url) = normalized_url {
+                        page.driver
+                            .command_with_timeout(
+                                "Page.navigate",
+                                serde_json::json!({ "url": target_url.as_str() }),
+                                Duration::from_secs(15),
+                            )
+                            .await?;
+                    }
+                } else if let Some(target_url) = normalized_url {
                     let policy = operator_policy(None, fake_ip_ranges, network);
                     let _auth = page.driver.authorize_human(policy)?;
                     let _ = page

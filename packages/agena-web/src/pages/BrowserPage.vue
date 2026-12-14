@@ -360,13 +360,13 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  [viewing, authVersion],
-  ([open], _, cleanup) => {
+  [viewing, authVersion, hasControlForSelectedContext],
+  ([open, , controlling], _, cleanup) => {
     if (!open) {
       closeStreamClient()
       return
     }
-    cleanup(poll(3500, (signal) => fetchOverview(signal)))
+    cleanup(poll(controlling ? 1200 : 3500, (signal) => fetchOverview(signal)))
   },
   { immediate: true },
 )
@@ -789,7 +789,7 @@ function jumpToControlledTab() {
               @click="void selectPage(tab.page_id)"
             >
               <RiPushpinFill
-                v-if="tab.keep_alive || selectedContext.keep_alive"
+                v-if="tab.keep_alive"
                 class="size-3 shrink-0 text-primary"
                 :title="t('tabKeptAlive')"
                 aria-hidden="true"

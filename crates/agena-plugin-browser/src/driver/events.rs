@@ -3,6 +3,22 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_PENDING_REQUESTS: usize = 512;
 
+/// Control-plane CDP events that must never be dropped by high-volume
+/// diagnostic or screencast traffic on the lossy broadcast channel.
+pub(super) const CRITICAL_PAGE_EVENTS: &[&str] = &[
+    "Fetch.requestPaused",
+    "Target.attachedToTarget",
+    "Target.detachedFromTarget",
+    "Runtime.executionContextCreated",
+    "Runtime.executionContextDestroyed",
+    "Runtime.executionContextsCleared",
+    "Page.windowOpen",
+    "Page.javascriptDialogOpening",
+    "Page.javascriptDialogClosed",
+    "Page.frameNavigated",
+    "Page.navigatedWithinDocument",
+];
+
 fn is_transient_interception_error(error: &str) -> bool {
     is_session_detached_error(error)
         || error.contains("Invalid InterceptionId")
@@ -153,7 +169,8 @@ pub(super) async fn install_page_policy(
 
 pub(super) async fn run_page_events(
     client: &Arc<CdpClient>,
-    mut events: broadcast::Receiver<CdpEvent>,
+    mut control_events: mpsc::UnboundedReceiver<CdpEvent>,
+    mut diag_events: broadcast::Receiver<CdpEvent>,
     session: &str,
     observer: &PageEvents,
     state: Arc<PageEventsState>,
@@ -171,16 +188,53 @@ pub(super) async fn run_page_events(
                 if !client.is_connected() { return Ok(()); }
             }
             result = requests.join_next(), if !requests.is_empty() => {
-                if let Some(result) = result { result.map_err(|error| error.to_string())??; }
+                if let Some(result) = result {
+                    match result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            if disposable || !client.is_connected() {
+                                return Err(error);
+                            }
+                            tracing::warn!(%error, "browser request interception task failed; keeping tab alive");
+                        }
+                        Err(error) => {
+                            if disposable || !client.is_connected() {
+                                return Err(error.to_string());
+                            }
+                            tracing::warn!(%error, "browser request interception task panicked; keeping tab alive");
+                        }
+                    }
+                }
             }
-            event = events.recv() => {
-                let event = match event {
+            diag = diag_events.recv() => {
+                let event = match diag {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        return Err("Browser CDP event buffer overflow".into());
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        if disposable {
+                            return Err("Browser CDP event buffer overflow".into());
+                        }
+                        tracing::debug!(skipped, "browser diagnostic CDP event buffer lagged; dropping diagnostics");
+                        continue;
                     }
                 };
+                if CRITICAL_PAGE_EVENTS.contains(&event.method.as_str()) {
+                    continue;
+                }
+                let main = event.session_id.as_deref() == Some(session);
+                if !main && !event.session_id.as_ref().is_some_and(|sid| attached.contains(sid)) {
+                    continue;
+                }
+                if let PageEvents::Activity { capture_console, .. } = observer {
+                    let mut diagnostics = state.diagnostics();
+                    if !state.private.load(Ordering::Acquire) && state.retain_diagnostics.load(Ordering::Acquire) {
+                        diagnostics.record(&event, main, *capture_console);
+                    }
+                }
+                observer.forward(event, main, state.private.load(Ordering::Acquire))?;
+            }
+            event = control_events.recv() => {
+                let Some(event) = event else { return Ok(()); };
                 let main = event.session_id.as_deref() == Some(session);
                 if !main && !event.session_id.as_ref().is_some_and(|sid| attached.contains(sid))
                     && !(event.method == "Target.detachedFromTarget" && event.params["sessionId"].as_str()
@@ -226,7 +280,14 @@ pub(super) async fn run_page_events(
                     "Target.attachedToTarget" if event.params["targetInfo"]["type"] == "iframe" => {
                         let Some(sid) = event.params["sessionId"].as_str() else { continue; };
                         let Some(frame) = event.params["targetInfo"]["targetId"].as_str() else { continue; };
-                        if attached.len() >= 128 { return Err("Browser attached frame budget exceeded".into()); }
+                        if attached.len() >= 128 {
+                            if disposable {
+                                return Err("Browser attached frame budget exceeded".into());
+                            }
+                            tracing::warn!(session = sid, frame, "browser attached frame budget exceeded; resuming child iframe without attaching");
+                            let _ = client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await;
+                            continue;
+                        }
                         match tokio::time::timeout(
                             Duration::from_secs(5),
                             prepare_page(client, sid, observer.retains_diagnostics(), disposable),
@@ -235,16 +296,27 @@ pub(super) async fn run_page_events(
                         {
                             Ok(Ok(())) => {}
                             Ok(Err(error)) if is_transient_interception_error(&error) => continue,
-                            Ok(Err(error)) => return Err(error),
+                            Ok(Err(error)) => {
+                                if disposable || !client.is_connected() {
+                                    return Err(error);
+                                }
+                                tracing::warn!(session = sid, frame, %error, "failed preparing child iframe; resuming child without killing tab");
+                                let _ = client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await;
+                                continue;
+                            }
                             Err(_) => {
-                                tracing::warn!(session = sid, frame, "timed out preparing child iframe; skipping");
+                                tracing::warn!(session = sid, frame, "timed out preparing child iframe; resuming child");
+                                let _ = client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await;
                                 continue;
                             }
                         }
                         attached.insert(sid.to_owned());
                         state.frame_sessions.write().await.insert(frame.to_owned(), sid.to_owned());
                         if let Err(error) = client.send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid)).await {
-                            if is_transient_interception_error(&error) {
+                            if is_transient_interception_error(&error) || (!disposable && client.is_connected()) {
+                                if !is_transient_interception_error(&error) {
+                                    tracing::warn!(session = sid, frame, %error, "failed resuming child iframe; keeping tab alive");
+                                }
                                 attached.remove(sid);
                                 state.frame_sessions.write().await.remove(frame);
                                 continue;
@@ -268,7 +340,11 @@ pub(super) async fn run_page_events(
                             continue;
                         };
                         if attached.len() >= 128 {
-                            return Err("Browser attached target budget exceeded".into());
+                            tracing::warn!(session = sid, "browser attached worker budget exceeded; resuming worker without attaching");
+                            let _ = client
+                                .send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid))
+                                .await;
+                            continue;
                         }
                         match tokio::time::timeout(
                             Duration::from_secs(5),
@@ -292,9 +368,21 @@ pub(super) async fn run_page_events(
                                     "worker target does not support Fetch.enable; resuming worker"
                                 );
                             }
-                            Ok(Err(error)) => return Err(error),
+                            Ok(Err(error)) => {
+                                if !client.is_connected() {
+                                    return Err(error);
+                                }
+                                tracing::warn!(
+                                    session = sid,
+                                    %error,
+                                    "failed enabling Fetch on worker; resuming worker without killing tab"
+                                );
+                            }
                             Err(_) => {
-                                tracing::warn!(session = sid, "timed out enabling Fetch on worker; skipping");
+                                tracing::warn!(session = sid, "timed out enabling Fetch on worker; resuming worker");
+                                let _ = client
+                                    .send_command_no_wait("Runtime.runIfWaitingForDebugger", None, Some(sid))
+                                    .await;
                                 continue;
                             }
                         }
@@ -305,7 +393,13 @@ pub(super) async fn run_page_events(
                         {
                             if is_transient_interception_error(&error)
                                 || is_unsupported_cdp_method_error(&error)
+                                || client.is_connected()
                             {
+                                if !is_transient_interception_error(&error)
+                                    && !is_unsupported_cdp_method_error(&error)
+                                {
+                                    tracing::warn!(session = sid, %error, "failed resuming worker; keeping tab alive");
+                                }
                                 attached.remove(sid);
                                 continue;
                             }
@@ -357,8 +451,9 @@ pub(super) async fn run_page_events(
                     }
                     "Page.windowOpen" => {
                         if matches!(observer, PageEvents::Activity { allow_popups: true, .. })
-                            && event.params["userGesture"] == true
                             && let Some(scope) = state.active_scope()
+                            && (event.params["userGesture"] == true
+                                || matches!(scope.authority, RequestAuthority::Human(_)))
                         {
                             let mut announcements = state.popup_announcements.lock().unwrap_or_else(|error| error.into_inner());
                             let mut popups = scope.popups();
@@ -498,6 +593,54 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), decisions.recv())
             .await
             .unwrap()
+    }
+
+    async fn mock_cdp() -> (
+        String,
+        mpsc::Sender<Value>,
+        mpsc::Receiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!(
+            "ws://{}/devtools/browser/test",
+            listener.local_addr().unwrap()
+        );
+        let (emit, mut pending_events) = mpsc::channel::<Value>(1024);
+        let (observe, decisions) = mpsc::channel(16);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(socket).await.unwrap();
+            loop {
+                tokio::select! {
+                    event = pending_events.recv() => {
+                        let Some(event) = event else { break };
+                        let _ = socket.send(Message::Text(event.to_string().into())).await;
+                    }
+                    incoming = socket.next() => {
+                        let Some(Ok(Message::Text(message))) = incoming else { break };
+                        let command: Value = serde_json::from_str(&message).unwrap();
+                        let method = command["method"].as_str().unwrap();
+                        let result = if method == "Target.attachToTarget" {
+                            let attached = json!({
+                                "method": "Target.attachedToTarget",
+                                "params": {"sessionId": "page", "targetInfo": {"type": "page", "targetId": "target"}},
+                            });
+                            let _ = socket.send(Message::Text(attached.to_string().into())).await;
+                            json!({"sessionId": "page"})
+                        } else {
+                            json!({})
+                        };
+                        let reply = json!({"id": command["id"], "result": result});
+                        let _ = socket.send(Message::Text(reply.to_string().into())).await;
+                        if matches!(method, "Fetch.continueRequest" | "Fetch.failRequest") {
+                            let _ = observe.send(method.to_owned()).await;
+                        }
+                    }
+                }
+            }
+        });
+        (endpoint, emit, decisions, server)
     }
 
     #[tokio::test]
@@ -671,5 +814,123 @@ mod tests {
         assert!(!skip_disposable_subresource(true, false, Some("Fetch")));
         assert!(!skip_disposable_subresource(true, true, Some("Document")));
         assert!(!skip_disposable_subresource(false, false, Some("Image")));
+    }
+
+    #[tokio::test]
+    async fn diagnostic_broadcast_lag_does_not_close_activity_tab_or_drop_control_events() {
+        let (endpoint, emit, mut decisions, server) = mock_cdp().await;
+        let (root_endpoint, _root_emit, _root_decisions, root_server) = mock_cdp().await;
+        let policy: BrowserRequestPolicy = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        let (events, _receiver) = mpsc::channel(1);
+        let root = BrowserDriver::connect_root(&root_endpoint, None)
+            .await
+            .unwrap();
+        let page = root
+            .connect_page(
+                &endpoint,
+                "target",
+                Some("context"),
+                PageEvents::Activity {
+                    sender: events,
+                    capture_console: false,
+                    allow_popups: true,
+                    context_failure: PageContextFailure {
+                        revoke: CancellationToken::new(),
+                        on_disposed: Box::new(|| {}),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let _auth = page.authorize_human(policy).unwrap();
+
+        // Flood more than the lossy broadcast channel capacity (512) with screencast frames.
+        for i in 0..700 {
+            emit.send(json!({
+                "method": "Page.screencastFrame",
+                "sessionId": "page",
+                "params": { "sessionId": i, "data": "" }
+            }))
+            .await
+            .unwrap();
+        }
+        emit.send(json!({
+            "method": "Fetch.requestPaused",
+            "sessionId": "page",
+            "params": {
+                "requestId": "after-flood",
+                "frameId": "target",
+                "resourceType": "Document",
+                "request": { "url": "https://example.test/ok" }
+            }
+        }))
+        .await
+        .unwrap();
+
+        assert_eq!(
+            next_decision(&mut decisions).await.as_deref(),
+            Some("Fetch.continueRequest")
+        );
+        assert!(!page.is_closed());
+        page.command("Page.getNavigationHistory", json!({}))
+            .await
+            .unwrap();
+
+        drop(page);
+        server.abort();
+        root_server.abort();
+    }
+
+    #[tokio::test]
+    async fn human_control_accepts_window_open_without_user_gesture() {
+        let (endpoint, emit, _decisions, server) = mock_cdp().await;
+        let (root_endpoint, _root_emit, _root_decisions, root_server) = mock_cdp().await;
+        let policy: BrowserRequestPolicy = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        let (events, _receiver) = mpsc::channel(1);
+        let root = BrowserDriver::connect_root(&root_endpoint, None)
+            .await
+            .unwrap();
+        let page = root
+            .connect_page(
+                &endpoint,
+                "target",
+                Some("context"),
+                PageEvents::Activity {
+                    sender: events,
+                    capture_console: false,
+                    allow_popups: true,
+                    context_failure: PageContextFailure {
+                        revoke: CancellationToken::new(),
+                        on_disposed: Box::new(|| {}),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let _auth = page.authorize_human(policy).unwrap();
+        emit.send(json!({
+            "method": "Page.windowOpen",
+            "sessionId": "page",
+            "params": {
+                "url": "https://example.test/popup",
+                "windowName": "_blank",
+                "windowFeatures": [],
+                "userGesture": false
+            }
+        }))
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !page.has_popup_announcement() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("human-controlled page should accept windowOpen without userGesture");
+
+        drop(page);
+        server.abort();
+        root_server.abort();
     }
 }

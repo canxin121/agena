@@ -194,27 +194,51 @@ pub(super) async fn input_with_dimensions(
     };
     let commands = events
         .into_iter()
-        .map(|event| input_command(event, width, height))
+        .map(|event| {
+            let is_hover_move = matches!(
+                event,
+                BrowserInput::Pointer {
+                    action: PointerAction::Move,
+                    ..
+                }
+            );
+            input_command(event, width, height).map(|(method, params)| (method, params, is_hover_move))
+        })
         .collect::<SdkResult<Vec<_>>>()?;
-    for (method, params) in commands {
+    for (method, params, is_hover_move) in commands {
         page.verify_preview_lease().await?;
-        if Instant::now() >= expires {
+        let remaining = expires.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(super::control_denied());
         }
+        let timeout = remaining.min(Duration::from_secs(8));
         // CDP errors can contain parts of the submitted command.
-        page.driver
-            .command_with_timeout(method, params, Duration::from_secs(3))
-            .await
-            .map_err(|error| {
-                if error.kind == PluginErrorKind::PolicyDenied {
-                    PluginError::from_kind(
-                        PluginErrorKind::PolicyDenied,
-                        "The session's network policy blocked a browser request",
-                    )
-                } else {
-                    PluginError::from_kind(error.kind, "Chrome could not apply the browser input")
-                }
-            })?;
+        if let Err(error) = page.driver.command_with_timeout(method, params, timeout).await {
+            if error.kind == PluginErrorKind::PolicyDenied {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::PolicyDenied,
+                    "The session's network policy blocked a browser request",
+                ));
+            }
+            if is_hover_move {
+                tracing::debug!(
+                    diagnostic = %error.diagnostic_message(),
+                    "ignoring transient hover move failure"
+                );
+                continue;
+            }
+            if error.kind == PluginErrorKind::Timeout
+                && page.driver.dialog().ok().flatten().is_some()
+            {
+                // A click or keypress opened a synchronous JS dialog (alert/confirm/prompt),
+                // which blocks Chrome's Input.dispatch* response until dismissed.
+                return Ok(());
+            }
+            return Err(PluginError::from_kind(
+                error.kind,
+                "Chrome could not apply the browser input",
+            ));
+        }
     }
     Ok(())
 }

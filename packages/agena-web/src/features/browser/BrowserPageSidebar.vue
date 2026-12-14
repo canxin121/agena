@@ -466,7 +466,7 @@ function handleSelectContext(contextId: string) {
               <div class="flex min-w-0 flex-1 flex-col justify-center text-left">
                 <div class="flex min-w-0 items-center gap-1.5">
                   <RiPushpinFill
-                    v-if="tab.keep_alive || context.keep_alive"
+                    v-if="tab.keep_alive"
                     class="h-3 w-3 flex-shrink-0 text-primary"
                     :title="t('tabKeptAlive')"
                     aria-hidden="true"

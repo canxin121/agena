@@ -1190,15 +1190,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lagged_interception_closes_the_target_before_detach_even_during_takeover() {
-        // Force bounded-buffer lag before setup returns, then interrupt root
-        // acknowledgements to observe the order of disposal and page detach.
+    async fn stopped_interception_closes_the_target_before_detach_even_during_takeover() {
+        // Force the page event loop to stop via main session detach, then
+        // interrupt root acknowledgements to observe disposal before page detach.
         for close_succeeds in [true, false] {
             timeout(Duration::from_secs(8), async {
                 let (root_peer, root_endpoint) = listen().await;
                 let (page_peer, endpoint) = listen().await;
                 let (root_commands, mut commands) = mpsc::channel(1);
                 let (detached, mut page_detached) = oneshot::channel();
+                let (trigger_detach, mut detach_rx) = oneshot::channel::<()>();
                 let root_task = tokio::spawn(async move {
                     let (socket, _) = root_peer.accept().await.unwrap();
                     let mut socket = accept_async(socket).await.unwrap();
@@ -1214,21 +1215,28 @@ mod tests {
                 let page_task = tokio::spawn(async move {
                     let (socket, _) = page_peer.accept().await.unwrap();
                     let mut socket = accept_async(socket).await.unwrap();
-                    while let Some(Ok(Message::Text(text))) = socket.next().await {
-                        let command: Value = serde_json::from_str(&text).unwrap();
-                        if command["method"] == "Runtime.enable" {
-                            let event = Message::Text(r#"{"method":"Page.frameStoppedLoading","sessionId":"page","params":{"frameId":"target"}}"#.into());
-                            for _ in 0..4200 {
-                                socket.send(event.clone()).await.unwrap();
+                    let mut triggered = false;
+                    loop {
+                        tokio::select! {
+                            res = &mut detach_rx, if !triggered => {
+                                triggered = true;
+                                if res.is_ok() {
+                                    let event = Message::Text(r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"page"}}"#.into());
+                                    socket.send(event).await.unwrap();
+                                }
+                            }
+                            msg = socket.next() => {
+                                let Some(Ok(Message::Text(text))) = msg else { break };
+                                let command: Value = serde_json::from_str(&text).unwrap();
+                                let result = if command["method"] == "Target.attachToTarget" {
+                                    json!({"sessionId":"page"})
+                                } else {
+                                    json!({})
+                                };
+                                let reply = json!({"id": command["id"], "result": result});
+                                socket.send(Message::Text(reply.to_string().into())).await.unwrap();
                             }
                         }
-                        let result = if command["method"] == "Target.attachToTarget" {
-                            json!({"sessionId":"page"})
-                        } else {
-                            json!({})
-                        };
-                        let reply = json!({"id": command["id"], "result": result});
-                        socket.send(Message::Text(reply.to_string().into())).await.unwrap();
                     }
                     detached.send(()).unwrap();
                 });
@@ -1264,6 +1272,7 @@ mod tests {
                         ),
                     },
                 ).await.unwrap();
+                trigger_detach.send(()).unwrap();
 
                 for _ in 0..if close_succeeds { 1 } else { 2 } {
                     let (command, reply) = commands.recv().await.unwrap();

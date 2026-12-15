@@ -873,6 +873,20 @@ fn auth_value(auth: ProviderAuthOverlay) -> Result<JsonValue, ProviderStudioSave
     Ok(value)
 }
 
+fn resolve_auth_config_for_save(
+    draft: &ProviderConfigDraft,
+) -> std::collections::BTreeMap<String, JsonValue> {
+    let mut config = draft.auth.config.clone();
+    // On-disk `agena.json` never stores sensitive auth material; strip redacted
+    // placeholders so CLI `--set ...inline_api_key=...` overrides continue to
+    // apply without polluting `agena.json` with literal `"[REDACTED]"`.
+    config.retain(|key, value| {
+        !(agena_provider::is_sensitive_auth_config_key(key)
+            || value.as_str() == Some(agena_provider::REDACTED_CONFIG_VALUE))
+    });
+    config
+}
+
 fn provider_value_for_save(
     draft: &ProviderConfigDraft,
     adapters: JsonObject,
@@ -887,7 +901,7 @@ fn provider_value_for_save(
     let auth = auth_value(ProviderAuthOverlay {
         method: Some(draft.auth.method.clone()),
         credential_id: draft.auth.credential_id.clone(),
-        config: draft.auth.config.clone(),
+        config: resolve_auth_config_for_save(draft),
     })?;
     let mut provider = json!({
         "enabled": draft.enabled,

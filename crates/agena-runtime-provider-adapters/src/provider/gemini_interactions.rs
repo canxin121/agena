@@ -333,7 +333,7 @@ impl ModelRuntime for GeminiInteractionsAdapter {
             .await?;
             next = pagination.next_page(&mut page)?;
             let payload: GeminiModelListResponse =
-                utils::parse_json_value(&self.provider_id, "model list response", page)?;
+                super::gemini::protocol::parse_gemini_model_list_page(&self.provider_id, page)?;
             models.extend(payload.models.into_iter().filter_map(|model| {
                 if !supports_model_method(
                     &model,

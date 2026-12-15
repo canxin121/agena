@@ -62,6 +62,53 @@ pub(in crate::provider) fn normalize_google_base_url(url: String) -> String {
     )
 }
 
+pub(in crate::provider) fn is_first_party_google_endpoint(url: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "googleapis.com" || host.ends_with(".googleapis.com"))
+}
+
+pub(in crate::provider) fn parse_gemini_model_list_page(
+    provider: &str,
+    page: Value,
+) -> Result<agena_provider::GeminiModelListResponse, ProviderError> {
+    if page.get("models").is_none()
+        && let Some(data) = page.get("data").and_then(Value::as_array)
+    {
+        #[derive(Deserialize)]
+        struct CompatibleGeminiModel {
+            #[serde(default, alias = "id")]
+            name: String,
+            #[serde(default, alias = "displayName")]
+            display_name: Option<String>,
+            #[serde(default, alias = "inputTokenLimit", alias = "context_length")]
+            input_token_limit: Option<u64>,
+            #[serde(default, alias = "outputTokenLimit", alias = "max_completion_tokens")]
+            output_token_limit: Option<u64>,
+            #[serde(default, alias = "supportedGenerationMethods")]
+            supported_generation_methods: Option<Vec<String>>,
+        }
+        let mut models = Vec::with_capacity(data.len());
+        for entry in data {
+            let wire: CompatibleGeminiModel =
+                utils::parse_json_value(provider, "model list response", entry.clone())?;
+            if wire.name.trim().is_empty() {
+                continue;
+            }
+            models.push(agena_provider::GeminiModel {
+                name: wire.name,
+                display_name: wire.display_name,
+                input_token_limit: wire.input_token_limit,
+                output_token_limit: wire.output_token_limit,
+                supported_generation_methods: wire.supported_generation_methods,
+            });
+        }
+        return Ok(agena_provider::GeminiModelListResponse { models });
+    }
+    utils::parse_json_value(provider, "model list response", page)
+}
+
 pub(super) fn google_header_map(
     configured: &BTreeMap<String, String>,
     credential_header: Option<&HeaderName>,
@@ -112,10 +159,24 @@ impl GoogleHttpRequest<'_> {
             headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         }
         let protected = credential_header.as_ref().map(HeaderName::as_str);
-        let response = authenticated::send(
+        let default_goog_header = matches!(
+            auth,
+            GeminiAuthMode::Header { name, scheme: None }
+                if name.eq_ignore_ascii_case("x-goog-api-key")
+        );
+        let allow_bearer_fallback = default_goog_header
+            && !self
+                .headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"))
+            && !endpoint(None)
+                .ok()
+                .is_some_and(|target| is_first_party_google_endpoint(&target));
+        let response = authenticated::send_with_bearer_fallback(
             self.provider,
             credential,
             auth.key_placement(),
+            allow_bearer_fallback,
             protected.as_slice(),
             |endpoint_override| {
                 let endpoint = endpoint(endpoint_override)?;
@@ -492,4 +553,64 @@ pub(in crate::provider) async fn spawn_mock_server(
         captured
     });
     (format!("http://{addr}"), handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{is_first_party_google_endpoint, parse_gemini_model_list_page};
+
+    #[test]
+    fn detects_first_party_google_endpoints_only_on_googleapis_hosts() {
+        assert!(is_first_party_google_endpoint(
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        ));
+        assert!(is_first_party_google_endpoint(
+            "https://googleapis.com/v1beta"
+        ));
+        assert!(!is_first_party_google_endpoint(
+            "https://api.cxits.cn/v1beta/models"
+        ));
+        assert!(!is_first_party_google_endpoint(
+            "http://127.0.0.1:8080/v1beta/models"
+        ));
+        assert!(!is_first_party_google_endpoint(
+            "https://evilgoogleapis.com/v1beta/models"
+        ));
+    }
+
+    #[test]
+    fn parses_openai_compatible_and_native_gemini_model_lists() {
+        let compatible = parse_gemini_model_list_page(
+            "shared-gateway",
+            json!({
+                "object": "list",
+                "data": [
+                    {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro", "context_length": 1048576},
+                    {"id": "   "}
+                ]
+            }),
+        )
+        .expect("compatible envelope should parse");
+        assert_eq!(compatible.models.len(), 1);
+        assert_eq!(compatible.models[0].name, "gemini-2.5-pro");
+        assert_eq!(
+            compatible.models[0].display_name.as_deref(),
+            Some("Gemini 2.5 Pro")
+        );
+        assert_eq!(compatible.models[0].input_token_limit, Some(1_048_576));
+
+        let native = parse_gemini_model_list_page(
+            "gemini",
+            json!({
+                "models": [
+                    {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash"}
+                ]
+            }),
+        )
+        .expect("native envelope should parse");
+        assert_eq!(native.models.len(), 1);
+        assert_eq!(native.models[0].name, "models/gemini-2.5-flash");
+    }
 }

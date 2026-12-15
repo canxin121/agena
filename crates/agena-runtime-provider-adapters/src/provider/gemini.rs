@@ -211,7 +211,7 @@ impl ModelRuntime for GeminiAdapter {
             .await?;
             next = pagination.next_page(&mut page)?;
             let payload: GeminiModelListResponse =
-                utils::parse_json_value(PROVIDER_ID, "model list response", page)?;
+                protocol::parse_gemini_model_list_page(PROVIDER_ID, page)?;
             models.extend(payload.models.into_iter().filter_map(|model| {
                 if !protocol::supports_model_method(&model, &[method]) {
                     return None;

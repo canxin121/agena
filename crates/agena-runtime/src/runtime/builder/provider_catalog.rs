@@ -279,8 +279,15 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
             snapshot.credential_vault(),
         )
         .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
-        if let Some((_, saved)) = source {
-            inherit_draft_adapter_headers(&mut target, saved, &request);
+        if let Some((saved_methods, saved)) = source {
+            inherit_draft_saved_settings(
+                &mut target,
+                saved,
+                &request,
+                saved_methods,
+                snapshot.credential_vault(),
+            )
+            .map_err(|error| agena_provider::ProviderCatalogError::invalid_request_error(&error))?;
         }
         self.list_adapter_models_target(target, snapshot).await
     }
@@ -309,58 +316,102 @@ impl agena_provider::ProviderCatalog for AgenaRuntime {
     }
 }
 
-fn inherit_draft_adapter_headers(
+fn inherit_draft_saved_settings(
     target: &mut ProviderAdapterModelsTarget,
     saved: &ResolvedProviderConfig,
     request: &DraftProviderModelListingRequest,
-) {
-    // Saved extra headers may carry credentials. Keep them on the saved route.
-    if target.config.endpoint != saved.endpoint
-        || target.config.auth != saved.auth
-        || target.config.dialect != saved.dialect
-    {
-        return;
+    auth_methods: &agena_runtime_provider::AuthMethodRegistry,
+    vault: std::sync::Arc<agena_runtime_provider::CredentialVault>,
+) -> Result<(), agena_runtime_provider::ProviderError> {
+    // Saved adapter settings, extra headers, and redacted inline secrets may
+    // carry route-specific credentials; keep them strictly on the saved route.
+    if target.config.endpoint != saved.endpoint || target.config.dialect != saved.dialect {
+        return Ok(());
     }
-    fn inherit<T: PartialEq>(
+    let same_auth_method = target.config.auth.method == saved.auth.method;
+    if same_auth_method && target.config.auth.credential_id.is_none() {
+        let mut restored_secret = false;
+        for (key, value) in &request.auth.config {
+            if agena_provider::is_sensitive_auth_config_key(key)
+                && value.as_str() == Some(agena_provider::REDACTED_CONFIG_VALUE)
+                && let Some(saved_value) = saved.auth.config.get(key)
+                && saved_value.as_str() != Some(agena_provider::REDACTED_CONFIG_VALUE)
+            {
+                target
+                    .config
+                    .auth
+                    .config
+                    .insert(key.clone(), saved_value.clone());
+                restored_secret = true;
+            }
+        }
+        if restored_secret {
+            let method =
+                auth_methods.validate_provider_config(&target.provider_id, &target.config)?;
+            target.credential = agena_runtime_provider::ManagedCredential::new(
+                method,
+                vault,
+                None,
+                target.config.auth.config.clone(),
+                target.config.endpoint.base_url.clone(),
+            );
+        }
+    }
+
+    fn inherit<T: Clone + PartialEq>(
         draft: &mut HttpProviderAdapterConfig<T>,
         saved: &HttpProviderAdapterConfig<T>,
+        inherit_options: bool,
+        inherit_extra_headers: bool,
         user_agent_edited: bool,
     ) {
-        if draft.options != saved.options {
-            return;
+        if inherit_options {
+            draft.options = saved.options.clone();
         }
         if draft.user_agent.is_none() && !user_agent_edited {
             draft.user_agent.clone_from(&saved.user_agent);
         }
-        for (name, value) in &saved.extra_headers {
-            if !draft
-                .extra_headers
-                .keys()
-                .any(|header| header.eq_ignore_ascii_case(name))
-            {
-                draft.extra_headers.insert(name.clone(), value.clone());
+        if inherit_extra_headers {
+            for (name, value) in &saved.extra_headers {
+                if !draft
+                    .extra_headers
+                    .keys()
+                    .any(|header| header.eq_ignore_ascii_case(name))
+                {
+                    draft.extra_headers.insert(name.clone(), value.clone());
+                }
             }
         }
     }
 
     use ProviderAdapterDefinition::*;
     for (kind, adapter) in &mut target.config.adapters {
-        let Some(saved) = saved.adapters.get(kind) else {
+        let Some(saved_adapter) = saved.adapters.get(kind) else {
             continue;
         };
-        let edited = request
-            .adapters
-            .get(adapter_id(*kind))
-            .is_some_and(|adapter| adapter.user_agent_edit.is_some());
-        match (&mut adapter.definition, &saved.definition) {
-            (OpenAiResponses(draft), OpenAiResponses(saved)) => inherit(draft, saved, edited),
-            (OpenAiChatCompletions(draft), OpenAiChatCompletions(saved)) => {
-                inherit(draft, saved, edited)
+        let request_adapter = request.adapters.get(adapter_id(*kind));
+        let edited = request_adapter.is_some_and(|adapter| adapter.user_agent_edit.is_some());
+        let inherit_options = request_adapter.is_none_or(|adapter| {
+            adapter.settings == agena_provider::ProviderAdapterOverlay::default()
+        });
+        match (&mut adapter.definition, &saved_adapter.definition) {
+            (OpenAiResponses(draft), OpenAiResponses(saved)) => {
+                inherit(draft, saved, inherit_options, same_auth_method, edited)
             }
-            (Anthropic(draft), Anthropic(saved)) => inherit(draft, saved, edited),
-            (Gemini(draft), Gemini(saved)) => inherit(draft, saved, edited),
-            (GeminiInteractions(draft), GeminiInteractions(saved)) => inherit(draft, saved, edited),
+            (OpenAiChatCompletions(draft), OpenAiChatCompletions(saved)) => {
+                inherit(draft, saved, inherit_options, same_auth_method, edited)
+            }
+            (Anthropic(draft), Anthropic(saved)) => {
+                inherit(draft, saved, inherit_options, same_auth_method, edited)
+            }
+            (Gemini(draft), Gemini(saved)) => {
+                inherit(draft, saved, inherit_options, same_auth_method, edited)
+            }
+            (GeminiInteractions(draft), GeminiInteractions(saved)) => {
+                inherit(draft, saved, inherit_options, same_auth_method, edited)
+            }
             _ => {}
         }
     }
+    Ok(())
 }

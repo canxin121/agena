@@ -70,13 +70,29 @@ impl ApiKeyAuth {
         if let Some(prompt) = start_form(&self.descriptor, id, values)? {
             return Ok(prompt);
         }
-        let key = required_text(values, API_KEY)?;
+        let raw = required_text(values, API_KEY)?;
+        let key = normalize_api_key(raw)
+            .ok_or_else(|| ProviderError::Config(format!("{API_KEY} is required")))?;
         Ok(AuthFlowStep::Completed {
             credential_payload: json!({API_KEY: key}),
             summary: summary("API Key"),
             principal_fingerprint: fingerprint(self.descriptor.id.as_ref(), key),
         })
     }
+}
+
+pub(crate) fn normalize_api_key(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let value = trimmed
+        .get(..6)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer"))
+        .and_then(|_| trimmed.get(6..))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(trimmed, str::trim);
+    (!value.is_empty() && value != agena_provider::REDACTED_CONFIG_VALUE).then_some(value)
 }
 
 #[async_trait]
@@ -98,12 +114,47 @@ impl ProviderAuthMethod for ApiKeyAuth {
 
     async fn resolve(&self, req: AuthResolveRequest) -> Result<AuthResolveResponse, ProviderError> {
         let key = payload_text(req.credential_payload.as_ref(), API_KEY)
+            .and_then(normalize_api_key)
             .map(str::to_owned)
             .or_else(|| {
-                text(&req.config, "env_var").and_then(|name| env_value(self.env.as_ref(), name))
+                text(&req.config, "env_var")
+                    .and_then(|name| env_value(self.env.as_ref(), name))
+                    .and_then(|value| normalize_api_key(&value).map(str::to_owned))
             })
-            .or_else(|| text(&req.config, "inline_api_key").map(str::to_owned))
+            .or_else(|| {
+                text(&req.config, "inline_api_key")
+                    .and_then(normalize_api_key)
+                    .map(str::to_owned)
+            })
             .ok_or_else(|| auth_error(self.descriptor.id.as_ref(), "API key is unavailable"))?;
         Ok(bearer(&key, fingerprint(self.descriptor.id.as_ref(), &key)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_api_key;
+
+    #[test]
+    fn normalize_api_key_trims_strips_bearer_prefix_and_rejects_redacted() {
+        assert_eq!(normalize_api_key("  sk-test-123  "), Some("sk-test-123"));
+        assert_eq!(
+            normalize_api_key("  Bearer   sk-test-123  "),
+            Some("sk-test-123")
+        );
+        assert_eq!(
+            normalize_api_key("bearer\tsk-test-123"),
+            Some("sk-test-123")
+        );
+        assert_eq!(
+            normalize_api_key("bearersk-not-a-prefix"),
+            Some("bearersk-not-a-prefix")
+        );
+        assert_eq!(normalize_api_key("   "), None);
+        assert_eq!(normalize_api_key("Bearer   "), None);
+        assert_eq!(
+            normalize_api_key(agena_provider::REDACTED_CONFIG_VALUE),
+            None
+        );
     }
 }

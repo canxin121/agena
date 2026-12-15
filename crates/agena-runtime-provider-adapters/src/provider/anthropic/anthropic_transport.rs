@@ -35,10 +35,17 @@ impl AnthropicAdapter {
         mut endpoint: impl FnMut(Option<&str>) -> Result<String, ProviderError>,
     ) -> Result<Response, ProviderError> {
         let protected = [self.auth_header.as_str(), "anthropic-version"];
-        authenticated::send(
+        let allow_bearer_fallback = self.auth_header.eq_ignore_ascii_case("x-api-key")
+            && self.auth_scheme.is_none()
+            && !Self::is_bundled_base_url(&self.base_url)
+            && !headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"));
+        authenticated::send_with_bearer_fallback(
             &self.id,
             &self.api_key,
             authenticated::KeyPlacement::Header(&self.auth_header, self.auth_scheme.as_deref()),
+            allow_bearer_fallback,
             &protected,
             |endpoint_override| {
                 let endpoint = endpoint(endpoint_override)?;

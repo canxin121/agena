@@ -31,7 +31,11 @@ use agena_testkit::{
     TestAgenaBuilder, TestCase, TestHttpClient, TestResult,
 };
 use anyhow::{Context, Result, ensure};
-use axum::{Router, http::StatusCode};
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 use jsonwebtoken::{Algorithm, DecodingKey, crypto::verify};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -305,6 +309,329 @@ async fn provider_studio_saves_custom_api_with_zero_models_and_manual_model_afte
                 "manual model should be persisted even when adapter discovery reported a failure: {config}"
             );
             Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_studio_discovers_multi_protocol_bearer_gateway_models_and_preserves_saved_settings()
+-> TestResult {
+    const GATEWAY_KEY: &str = "gw-bearer-secret-key-91a3";
+    const INLINE_KEY: &str = "inline-headless-secret-key-42c9";
+    const REPLACEMENT_KEY: &str = "vault-replacement-key-88f1";
+    const GATEWAY_PROVIDER: &str = "shared-gateway";
+    const HEADLESS_PROVIDER: &str = "headless-gateway";
+    const TENANT_HEADER: &str = "x-gateway-tenant";
+    const TENANT_VALUE: &str = "acme-research";
+
+    let anthropic_x_api_key_rejections = Arc::new(AtomicUsize::new(0));
+    let gemini_goog_key_rejections = Arc::new(AtomicUsize::new(0));
+
+    fixture()
+        .configure_global_with(|config, _, _| {
+            config["providers"][HEADLESS_PROVIDER] = json!({
+                "enabled": false,
+                "endpoint": {"base_url": "http://127.0.0.1:9"},
+                "auth": {"method": API_KEY_METHOD},
+                "adapters": {
+                    "anthropic": {"enabled": false, "models": {}}
+                }
+            });
+        })
+        .cli_override(format!(
+            "providers.{HEADLESS_PROVIDER}.auth.config.inline_api_key={INLINE_KEY}"
+        ))
+        .run(|case| {
+            let anthropic_rejections = anthropic_x_api_key_rejections.clone();
+            let gemini_rejections = gemini_goog_key_rejections.clone();
+            async move {
+                let gateway = case
+                    .serve_http(
+                        Router::new()
+                            .route(
+                                "/v1/models",
+                                get({
+                                    let anthropic_rejections = anthropic_rejections.clone();
+                                    move |headers: HeaderMap| {
+                                        let anthropic_rejections = anthropic_rejections.clone();
+                                        async move {
+                                            let auth = headers
+                                                .get("authorization")
+                                                .and_then(|value| value.to_str().ok());
+                                            if auth != Some(&format!("Bearer {GATEWAY_KEY}")) {
+                                                if headers.contains_key("x-api-key") {
+                                                    anthropic_rejections
+                                                        .fetch_add(1, Ordering::SeqCst);
+                                                }
+                                                return (
+                                                    StatusCode::UNAUTHORIZED,
+                                                    Json(json!({
+                                                        "error": {"message": "Bearer token required"}
+                                                    })),
+                                                );
+                                            }
+                                            (
+                                                StatusCode::OK,
+                                                Json(json!({
+                                                    "object": "list",
+                                                    "data": [
+                                                        {"id": "gpt-4.1-mini"},
+                                                        {"id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5"}
+                                                    ]
+                                                })),
+                                            )
+                                        }
+                                    }
+                                }),
+                            )
+                            .route(
+                                "/v1beta/models",
+                                get({
+                                    let gemini_rejections = gemini_rejections.clone();
+                                    move |headers: HeaderMap| {
+                                        let gemini_rejections = gemini_rejections.clone();
+                                        async move {
+                                            let auth = headers
+                                                .get("authorization")
+                                                .and_then(|value| value.to_str().ok());
+                                            if auth != Some(&format!("Bearer {GATEWAY_KEY}")) {
+                                                if headers.contains_key("x-goog-api-key") {
+                                                    gemini_rejections
+                                                        .fetch_add(1, Ordering::SeqCst);
+                                                }
+                                                return (
+                                                    StatusCode::UNAUTHORIZED,
+                                                    Json(json!({
+                                                        "error": {"message": "Bearer token required"}
+                                                    })),
+                                                );
+                                            }
+                                            (
+                                                StatusCode::OK,
+                                                Json(json!({
+                                                    "object": "list",
+                                                    "data": [
+                                                        {"id": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro"}
+                                                    ]
+                                                })),
+                                            )
+                                        }
+                                    }
+                                }),
+                            )
+                            .route(
+                                "/tenant/v1/models",
+                                get(|headers: HeaderMap| async move {
+                                    let tenant = headers
+                                        .get(TENANT_HEADER)
+                                        .and_then(|value| value.to_str().ok());
+                                    let auth = headers
+                                        .get("authorization")
+                                        .and_then(|value| value.to_str().ok());
+                                    let valid_auth = matches!(
+                                        auth,
+                                        Some(header)
+                                            if header == format!("Bearer {INLINE_KEY}")
+                                                || header == format!("Bearer {REPLACEMENT_KEY}")
+                                    );
+                                    if tenant != Some(TENANT_VALUE) || !valid_auth {
+                                        return (
+                                            StatusCode::UNAUTHORIZED,
+                                            Json(json!({"error": {"message": "unauthorized"}})),
+                                        );
+                                    }
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "object": "list",
+                                            "data": [{"id": "tenant-claude-model"}]
+                                        })),
+                                    )
+                                }),
+                            ),
+                    )
+                    .await?;
+
+                let http = case.http().await;
+                // User pasted "Bearer <key>" with surrounding whitespace; core.api_key normalizes it.
+                let completed: ProviderAuthFlowResponse = http
+                    .start_provider_auth_flow(&json!({
+                        "method_id": API_KEY_METHOD,
+                        "flow_id": "api_key",
+                        "config": {},
+                        "form_values": {"api_key": format!("  Bearer {GATEWAY_KEY}  ")},
+                        "staged": true,
+                    }))
+                    .await?
+                    .require_success()?
+                    .json()?;
+                let flow_id = completed.flow_id.clone();
+                let staged = staged_credential(completed, &flow_id, API_KEY_METHOD, None)?;
+
+                // Versioned `/v1` endpoint shared across OpenAI, Anthropic, and Gemini adapters.
+                let draft =
+                    provider_draft(&http, GATEWAY_PROVIDER, &gateway.url("/v1"), &staged).await?;
+                let listing: ProviderAdapterModelsResponse = http
+                    .send_json(
+                        Method::POST,
+                        &format!("{STUDIO_DRAFT}/models"),
+                        &json!({
+                            "draft": draft,
+                            "adapter_ids": ["openai_chat_completions", "anthropic", "gemini"],
+                        }),
+                    )
+                    .await?
+                    .require_success()?
+                    .json()?;
+                for expected_adapter in ["openai_chat_completions", "anthropic", "gemini"] {
+                    let entry = listing
+                        .adapters
+                        .iter()
+                        .find(|entry| entry.adapter_id == expected_adapter)
+                        .with_context(|| format!("missing {expected_adapter} listing"))?;
+                    assert!(
+                        entry.failure.is_none(),
+                        "{expected_adapter} failed discovery: {:?}",
+                        entry.failure
+                    );
+                    assert!(
+                        !entry.models.is_empty(),
+                        "{expected_adapter} returned no models"
+                    );
+                }
+                let gemini_entry = listing
+                    .adapters
+                    .iter()
+                    .find(|entry| entry.adapter_id == "gemini")
+                    .context("gemini entry")?;
+                assert_eq!(
+                    gemini_entry.resolved_base_url.as_deref(),
+                    Some(gateway.url("/v1beta").as_str())
+                );
+                assert!(
+                    gemini_entry
+                        .models
+                        .iter()
+                        .any(|model| model.id == "gemini-2.5-pro")
+                );
+                assert_eq!(anthropic_rejections.load(Ordering::SeqCst), 1);
+                assert_eq!(gemini_rejections.load(Ordering::SeqCst), 1);
+
+                // Seed a saved headless provider whose `inline_api_key` comes from `--set` CLI override
+                // and whose adapter carries non-default `auth_header`/`auth_scheme`/`extra_headers`.
+                let mut raw_config: Value = serde_json::from_str(
+                    &tokio::fs::read_to_string(&case.paths().global_config).await?,
+                )?;
+                raw_config["providers"][HEADLESS_PROVIDER] = json!({
+                    "enabled": true,
+                    "endpoint": {"base_url": gateway.url("/tenant")},
+                    "auth": {
+                        "method": API_KEY_METHOD,
+                    },
+                    "adapters": {
+                        "anthropic": {
+                            "enabled": true,
+                            "auth_header": "Authorization",
+                            "auth_scheme": "Bearer",
+                            "extra_headers": {(TENANT_HEADER): TENANT_VALUE},
+                            "models": {},
+                        }
+                    }
+                });
+                case.write_config(SettingsLayer::Global, raw_config).await?;
+                case.restart().await?;
+                let http = case.http().await;
+
+                let mut loaded: ProviderConfigDraft = http
+                    .get(&format!("{STUDIO_DRAFT}?provider_id={HEADLESS_PROVIDER}"))
+                    .await?
+                    .require_success()?
+                    .json()?;
+                assert_eq!(
+                    loaded.auth.config.get("inline_api_key"),
+                    Some(&json!("[REDACTED]"))
+                );
+
+                // Listing models on the unmodified redacted draft restores `inline_api_key`
+                // and inherits saved `auth_header`/`auth_scheme`/`extra_headers`.
+                let redacted_listing: ProviderAdapterModelsResponse = http
+                    .send_json(
+                        Method::POST,
+                        &format!("{STUDIO_DRAFT}/models"),
+                        &json!({"draft": loaded, "adapter_ids": ["anthropic"]}),
+                    )
+                    .await?
+                    .require_success()?
+                    .json()?;
+                assert!(
+                    redacted_listing.adapters[0].failure.is_none(),
+                    "redacted draft discovery failed: {:?}",
+                    redacted_listing.adapters[0].failure
+                );
+                assert_eq!(
+                    redacted_listing.adapters[0].models[0].id,
+                    "tenant-claude-model"
+                );
+
+                // Saving the unmodified redacted draft strips literal `"[REDACTED]"` from `agena.json`
+                // while keeping the CLI `--set ...inline_api_key=...` override active in runtime.
+                let _ = save_provider(&http, &loaded).await?;
+                let disk_after_redacted_save =
+                    saved_config(&case, &[INLINE_KEY, "[REDACTED]"]).await?;
+                assert!(
+                    disk_after_redacted_save["providers"][HEADLESS_PROVIDER]["auth"]["config"]
+                        .get("inline_api_key")
+                        .is_none()
+                );
+
+                // Replacing the key with a newly staged Vault credential still inherits saved
+                // adapter headers/options during draft discovery, and strips `inline_api_key` on save.
+                let replacement_flow: ProviderAuthFlowResponse = http
+                    .start_provider_auth_flow(&json!({
+                        "method_id": API_KEY_METHOD,
+                        "flow_id": "api_key",
+                        "config": {},
+                        "form_values": {"api_key": REPLACEMENT_KEY},
+                        "staged": true,
+                    }))
+                    .await?
+                    .require_success()?
+                    .json()?;
+                let replacement_flow_id = replacement_flow.flow_id.clone();
+                let replacement =
+                    staged_credential(replacement_flow, &replacement_flow_id, API_KEY_METHOD, None)?;
+                loaded.auth.credential_id = Some(replacement.credential_id.clone());
+                loaded.auth.config.remove("inline_api_key");
+                let replaced_listing: ProviderAdapterModelsResponse = http
+                    .send_json(
+                        Method::POST,
+                        &format!("{STUDIO_DRAFT}/models"),
+                        &json!({"draft": loaded, "adapter_ids": ["anthropic"]}),
+                    )
+                    .await?
+                    .require_success()?
+                    .json()?;
+                assert!(
+                    replaced_listing.adapters[0].failure.is_none(),
+                    "replacement key discovery failed: {:?}",
+                    replaced_listing.adapters[0].failure
+                );
+                assert_eq!(
+                    save_provider(&http, &loaded).await?.as_ref(),
+                    Some(&replacement.credential_id)
+                );
+                let final_config = saved_config(&case, &[INLINE_KEY, REPLACEMENT_KEY]).await?;
+                assert_eq!(
+                    final_config["providers"][HEADLESS_PROVIDER]["auth"]["credential_id"],
+                    json!(replacement.credential_id)
+                );
+                assert!(
+                    final_config["providers"][HEADLESS_PROVIDER]["auth"]["config"]
+                        .get("inline_api_key")
+                        .is_none()
+                );
+                Ok(())
+            }
         })
         .await
 }

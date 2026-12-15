@@ -89,27 +89,92 @@ pub(super) async fn send<F>(
     credential: &ManagedCredential,
     key_placement: KeyPlacement<'_>,
     protected: &[&str],
+    build: F,
+) -> Result<reqwest::Response, ProviderError>
+where
+    F: FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
+{
+    send_with_bearer_fallback(provider, credential, key_placement, false, protected, build).await
+}
+
+/// Like [`send`], but when a generic API key placed in a vendor-specific header
+/// (such as `x-api-key` or `x-goog-api-key`) is rejected with HTTP 401/403 on a
+/// third-party gateway, replays once with `Authorization: Bearer <key>`.
+pub(super) async fn send_with_bearer_fallback<'p, F>(
+    provider: &str,
+    credential: &ManagedCredential,
+    key_placement: KeyPlacement<'_>,
+    allow_bearer_fallback: bool,
+    protected: &[&'p str],
     mut build: F,
 ) -> Result<reqwest::Response, ProviderError>
 where
     F: FnMut(Option<&str>) -> Result<reqwest::RequestBuilder, ProviderError>,
 {
     if is_generic_key(credential.method_id()) {
-        let mut auth = credential
+        let resolved = credential
             .resolve_auth(false, AuthResolveReason::Initial)
             .await?;
-        let request = build(auth.endpoint_override.as_deref())?;
-        key_placement.apply(&mut auth);
-        let (client, request) = request.build_split();
-        let mut request = request?;
-        insert_auth_headers(request.headers_mut(), auth.headers)?;
-        apply_query(request.url_mut(), &auth.query_params);
-        return utils::send_request_builder_with_protected(
+        let can_fallback = allow_bearer_fallback
+            && bearer_value(&resolved).is_some()
+            && !matches!(
+                key_placement,
+                KeyPlacement::Header(name, Some(scheme))
+                    if name.eq_ignore_ascii_case("authorization")
+                        && scheme.eq_ignore_ascii_case("bearer")
+            );
+        let build_attempt = |mut auth: ResolvedAuthMaterial,
+                             placement: KeyPlacement<'_>,
+                             extra_protected: Option<&'p str>,
+                             build: &mut F| {
+            let request = build(auth.endpoint_override.as_deref())?;
+            placement.apply(&mut auth);
+            let (client, request) = request.build_split();
+            let mut request = request?;
+            insert_auth_headers(request.headers_mut(), auth.headers)?;
+            apply_query(request.url_mut(), &auth.query_params);
+            let mut protected_names: Vec<&'p str> = protected.to_vec();
+            if let Some(extra) = extra_protected
+                && !protected_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(extra))
+            {
+                protected_names.push(extra);
+            }
+            Ok::<_, ProviderError>((
+                reqwest::RequestBuilder::from_parts(client, request),
+                protected_names,
+            ))
+        };
+        let (primary_builder, primary_protected) =
+            build_attempt(resolved.clone(), key_placement, None, &mut build)?;
+        let response = utils::send_request_builder_with_protected(
             provider,
-            reqwest::RequestBuilder::from_parts(client, request),
-            protected,
+            primary_builder,
+            &primary_protected,
         )
-        .await;
+        .await?;
+        if can_fallback
+            && matches!(
+                response.status(),
+                http::StatusCode::UNAUTHORIZED | http::StatusCode::FORBIDDEN
+            )
+        {
+            drop(response);
+            let (fallback_builder, fallback_protected) = build_attempt(
+                resolved,
+                KeyPlacement::Header("authorization", Some("Bearer")),
+                Some("authorization"),
+                &mut build,
+            )?;
+            return utils::send_request_builder_with_protected(
+                provider,
+                fallback_builder,
+                &fallback_protected,
+            )
+            .await;
+        }
+        return Ok(response);
     }
     utils::send_with_auth_replay(provider, credential, protected, build).await
 }

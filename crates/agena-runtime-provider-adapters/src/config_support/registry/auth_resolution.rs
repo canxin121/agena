@@ -186,42 +186,27 @@ pub(super) fn adapter_base(
             }
         }
     };
-    protocol_base(root, &protocol_path(kind, config, dialect))
+    let path = protocol_path(kind, config, dialect);
+    if adapter_base_url.is_none() {
+        return replace_sibling_protocol_suffix(root, &path, config, dialect);
+    }
+    protocol_base(root, &path)
 }
 
-pub(super) fn tool_protocol_base(
-    kind: ProviderKind,
+fn replace_sibling_protocol_suffix(
+    root: &str,
+    path: &str,
     config: &ResolvedProviderConfig,
     dialect: &AdapterDialectPatch,
-    endpoint_override: Option<&str>,
 ) -> Result<String, ProviderError> {
-    let path = protocol_path(kind, config, dialect);
-    let base = if let Some(override_url) = endpoint_override {
-        protocol_base(override_url, "")?
-    } else if dialect.lock_base_url == Some(true) {
-        return adapter_base(kind, config, dialect, None);
-    } else {
-        match config
-            .endpoint
-            .base_url
-            .as_deref()
-            .or(dialect.default_base_url.as_deref())
-        {
-            Some(base) => protocol_base(base, "")?,
-            None => {
-                return Err(ProviderError::Config(
-                    "the current provider has no tool endpoint".into(),
-                ));
-            }
-        }
-    };
+    let base = protocol_base(root, "")?;
     if path.trim_matches('/').is_empty() {
         return Ok(base);
     }
     let mut url = url::Url::parse(&base)
-        .map_err(|_| ProviderError::Config("invalid tool base URL".into()))?;
+        .map_err(|_| ProviderError::Config("invalid provider base URL".into()))?;
     // Some gateways save a versioned base for the selected chat protocol.
-    // Replace that prefix when a tool uses another protocol on the same host.
+    // Replace that prefix when another protocol is used on the same host.
     let ends_with = |prefix: &str| {
         let prefix = prefix.trim_matches('/');
         !prefix.is_empty()
@@ -231,7 +216,7 @@ pub(super) fn tool_protocol_base(
                 .strip_suffix(prefix)
                 .is_some_and(|root| root.ends_with('/'))
     };
-    if !ends_with(&path)
+    if !ends_with(path)
         && let Some(other) = [
             ProviderKind::OpenAiChatCompletions,
             ProviderKind::Anthropic,
@@ -250,7 +235,33 @@ pub(super) fn tool_protocol_base(
             segments.pop();
         }
     }
-    protocol_base(url.as_str(), &path)
+    protocol_base(url.as_str(), path)
+}
+
+pub(super) fn tool_protocol_base(
+    kind: ProviderKind,
+    config: &ResolvedProviderConfig,
+    dialect: &AdapterDialectPatch,
+    endpoint_override: Option<&str>,
+) -> Result<String, ProviderError> {
+    let path = protocol_path(kind, config, dialect);
+    if let Some(override_url) = endpoint_override {
+        return replace_sibling_protocol_suffix(override_url, &path, config, dialect);
+    }
+    if dialect.lock_base_url == Some(true) {
+        return adapter_base(kind, config, dialect, None);
+    }
+    let Some(base) = config
+        .endpoint
+        .base_url
+        .as_deref()
+        .or(dialect.default_base_url.as_deref())
+    else {
+        return Err(ProviderError::Config(
+            "the current provider has no tool endpoint".into(),
+        ));
+    };
+    replace_sibling_protocol_suffix(base, &path, config, dialect)
 }
 
 pub(super) fn configured_headers<T>(

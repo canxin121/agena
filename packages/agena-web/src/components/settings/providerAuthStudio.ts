@@ -392,7 +392,14 @@ export function authLink(value: string | null | undefined): string | undefined {
 
 export type ApiKeySourceMode = 'vault' | 'env'
 
+export const REDACTED_AUTH_CONFIG_VALUE = '[REDACTED]'
+export const MASKED_API_KEY_DISPLAY = '****************'
+
 export type SettingsTranslator = (source: string) => string
+
+export function hasRedactedInlineApiKey(config: AuthValues | undefined): boolean {
+  return config?.inline_api_key === REDACTED_AUTH_CONFIG_VALUE
+}
 
 export function isApiKeyAuthMethod(
   method: AuthMethodDescriptor | undefined,
@@ -417,7 +424,7 @@ export function apiKeySourceForDraft(
   auth: { credential_id: string | null; config: AuthValues } | undefined,
 ): ApiKeySourceMode {
   if (!auth) return 'vault'
-  if (auth.credential_id) return 'vault'
+  if (auth.credential_id || hasRedactedInlineApiKey(auth.config)) return 'vault'
   return apiKeyEnvVarValue(auth.config).trim() ? 'env' : 'vault'
 }
 
@@ -432,6 +439,7 @@ export function isInvalidEnvVarName(value: string): boolean {
 
 export function withApiKeyEnvVar(config: AuthValues, envVar: string): AuthValues {
   const next = { ...config }
+  delete next.inline_api_key
   if (envVar) next.env_var = envVar
   else delete next.env_var
   return next
@@ -440,6 +448,12 @@ export function withApiKeyEnvVar(config: AuthValues, envVar: string): AuthValues
 export function withoutApiKeyEnvVar(config: AuthValues): AuthValues {
   const next = { ...config }
   delete next.env_var
+  return next
+}
+
+export function withoutInlineApiKey(config: AuthValues): AuthValues {
+  const next = { ...config }
+  delete next.inline_api_key
   return next
 }
 

@@ -244,7 +244,7 @@ export function suggestProviderIdFromUrl(rawUrl: string): string {
   }
 }
 
-function joinProtocolPath(rootUrl: string, protocolPath: string): string | null {
+function joinProtocolPath(rootUrl: string, protocolPath: string, siblingPaths: string[] = []): string | null {
   const trimmed = rootUrl.trim()
   if (!trimmed) return null
   try {
@@ -256,6 +256,13 @@ function joinProtocolPath(rootUrl: string, protocolPath: string): string | null 
     if (prefix) {
       const suffix = `/${prefix}`
       if (!basePath.endsWith(suffix)) {
+        const matchedSibling = siblingPaths
+          .map((candidate) => candidate.trim().replace(/^\/+|\/+$/g, ''))
+          .filter((candidate) => Boolean(candidate) && basePath.endsWith(`/${candidate}`))
+          .sort((left, right) => right.length - left.length)[0]
+        if (matchedSibling) {
+          basePath = basePath.slice(0, basePath.length - `/${matchedSibling}`.length)
+        }
         basePath = `${basePath}${suffix}`
       }
     }
@@ -276,7 +283,8 @@ export function previewAdapterRequestUrl(
   const entry = adapterDescriptor(adapterId)
   if (!entry.endpointSuffix) return null
   const prefix = entry.protocolPathKey ? protocolPaths[entry.protocolPathKey] || '' : ''
-  const routed = joinProtocolPath(trimmed, prefix)
+  const siblings = entry.protocolPathKey ? [protocolPaths.openai, protocolPaths.anthropic, protocolPaths.gemini] : []
+  const routed = joinProtocolPath(trimmed, prefix, siblings)
   if (!routed) return null
   return `${routed}${entry.endpointSuffix}`
 }

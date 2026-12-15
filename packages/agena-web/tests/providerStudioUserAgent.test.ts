@@ -93,7 +93,9 @@ const apiKeyMethod: authStudio.AuthMethodDescriptor = {
           path: '',
           title: 'API Key',
           kind: 'object',
-          fields: [{ id: 'api_key', path: '/api_key', title: 'API key', kind: 'text', required: true, sensitive: true }],
+          fields: [
+            { id: 'api_key', path: '/api_key', title: 'API key', kind: 'text', required: true, sensitive: true },
+          ],
         },
       },
     },
@@ -177,7 +179,7 @@ function componentName(node: vue.VNode) {
   return (node.type as { name?: string }).name
 }
 
-const TRAVERSED_SLOTS = ['default', 'actions', 'header-actions', 'list', 'detail'] as const
+const TRAVERSED_SLOTS = ['default', 'actions', 'header-actions', 'leading', 'badges', 'list', 'detail'] as const
 
 function children(node: vue.VNode, slot = 'default'): vue.VNode[] {
   if (Array.isArray(node.children)) return slot === 'default' ? node.children.filter(vue.isVNode) : []
@@ -200,7 +202,9 @@ function textContent(node: vue.VNode): string {
       .map((child) => (typeof child === 'string' ? child : vue.isVNode(child) ? textContent(child) : ''))
       .join(' ')
   }
-  return TRAVERSED_SLOTS.flatMap((slot) => children(node, slot)).map(textContent).join(' ')
+  return TRAVERSED_SLOTS.flatMap((slot) => children(node, slot))
+    .map(textContent)
+    .join(' ')
 }
 
 async function openStudio(
@@ -295,7 +299,8 @@ async function openStudio(
       onBeforeUnmount() {},
     },
     'vue-router': {
-      onBeforeRouteLeave: (fn: (to: { path: string; query: Record<string, unknown> }) => unknown) => leaveGuards.push(fn),
+      onBeforeRouteLeave: (fn: (to: { path: string; query: Record<string, unknown> }) => unknown) =>
+        leaveGuards.push(fn),
       onBeforeRouteUpdate: (
         fn: (
           to: { path: string; query: Record<string, unknown> },
@@ -325,7 +330,8 @@ async function openStudio(
     './providerStudioUserAgent': userAgents,
   }
   setupSettingsDraftGuard(imports)
-  const currentWindow = (globalThis as { window?: { addEventListener?: unknown; removeEventListener?: unknown } }).window
+  const currentWindow = (globalThis as { window?: { addEventListener?: unknown; removeEventListener?: unknown } })
+    .window
   if (!currentWindow || typeof currentWindow.addEventListener !== 'function') {
     ;(globalThis as { window?: unknown }).window = {
       ...(currentWindow ?? {}),
@@ -335,7 +341,9 @@ async function openStudio(
   }
   type Render = (context: { $st: typeof st }, cache: unknown[]) => vue.VNode
   const module = {
-    exports: {} as { default: { setup: (props: object, context: { expose: (v: Record<string, unknown>) => void }) => Render } },
+    exports: {} as {
+      default: { setup: (props: object, context: { expose: (v: Record<string, unknown>) => void }) => Render }
+    },
   }
   new Function('require', 'module', 'exports', compiled)(
     (id: string) => {
@@ -347,11 +355,14 @@ async function openStudio(
     module.exports,
   )
   const render = scope.run(() =>
-    module.exports.default.setup({}, {
-      expose(value) {
-        exposed = value
+    module.exports.default.setup(
+      {},
+      {
+        expose(value) {
+          exposed = value
+        },
       },
-    }),
+    ),
   )!
   await Promise.all(mounted.map((onMounted) => onMounted()))
 
@@ -378,7 +389,9 @@ async function openStudio(
     return panelNodes().find((node) => node.props?.['data-adapter-models'] === adapterId)
   }
   function providerListItem(providerId: string) {
-    return panelNodes().find((node) => node.props?.['data-keyboard-item'] === providerId)!
+    return panelNodes().find(
+      (node) => componentName(node) === 'SettingsDisclosureRow' && node.props?.['data-provider-row'] === providerId,
+    )!
   }
   function inputByPlaceholder(placeholder: string) {
     return panelNodes().find((node) => componentName(node) === 'Input' && node.props?.placeholder === placeholder)!
@@ -405,7 +418,8 @@ async function openStudio(
       const card = adapterModelsCard(adapterId)
       return card ? textContent(card) : ''
     },
-    selectProvider: (providerId: string) => providerListItem(providerId).props!.onClick(),
+    providerRow: providerListItem,
+    selectProvider: (providerId: string) => providerListItem(providerId).props!.onToggle(),
     type(adapterId: string, value: string) {
       if (!advancedDetails().props?.open) setAdvancedOpen(true)
       userAgentInput(adapterId)!.props!['onUpdate:modelValue'](value)
@@ -424,12 +438,12 @@ async function openStudio(
     setManualModel: (value: string) => inputByPlaceholder('model-name').props!['onUpdate:modelValue'](value),
     tab: (label: string) =>
       panelNodes().find(
-        (node) =>
-          componentName(node) === 'SegmentedButton' &&
-          textContent(node).replace(/\s+/g, ' ').trim() === label,
+        (node) => componentName(node) === 'SegmentedButton' && textContent(node).replace(/\s+/g, ' ').trim() === label,
       )!,
     toggleAdapter: (adapterId: string) =>
-      panelNodes().find((node) => node.props?.['data-adapter-toggle'] === adapterId)!.props!.onClick(),
+      panelNodes()
+        .find((node) => node.props?.['data-adapter-toggle'] === adapterId)!
+        .props!.onClick(),
     action: buttonByText,
     saveBar: () => panelNodes().find((node) => componentName(node) === 'SettingsSaveBar'),
     exposed,
@@ -738,7 +752,9 @@ test('Studio renders a contributed contract and saves the credential from a mult
       { id: 'tenant', path: '/tenant', title: 'Tenant', kind: 'text', default: 'default-tenant' },
       { id: 'depth', path: '/depth', title: 'Depth', kind: 'integer', default: 2, minimum: 1, maximum: 8 },
     ]),
-    login_flows: [{ id: 'corporate', label: 'Sign in with Corporate Gateway', kind: 'oauth_browser', input_schema: inputSchema }],
+    login_flows: [
+      { id: 'corporate', label: 'Sign in with Corporate Gateway', kind: 'oauth_browser', input_schema: inputSchema },
+    ],
   }
   const callbackUrl = 'https://callback.example.test/?code=ok'
   let continued = 0
@@ -913,7 +929,9 @@ test('custom API workflow stages inline API key on model listing and auto-sugges
 
   await ui.action('New provider').props!.onClick()
   ui.setBaseUrl('https://api.deepseek.com/v1')
-  expect(ui.panelNodes().some((node) => textContent(node).includes('https://api.deepseek.com/v1/chat/completions'))).toBe(true)
+  expect(
+    ui.panelNodes().some((node) => textContent(node).includes('https://api.deepseek.com/v1/chat/completions')),
+  ).toBe(true)
 
   ui.setApiKey('sk-live-test')
   await ui.action('List provider models').props!.onClick()
@@ -1030,10 +1048,44 @@ test('manually adding a model after failed model discovery clears failure and sa
   ])
 })
 
-test('new provider defaults to API Key with mutually exclusive source tabs and auto-stages the key on save', async () => {
+test('provider rows expand and collapse inline without an internal sidebar', async () => {
+  const first = provider('first-provider', gatewayMethod, { openai_responses: responsesUserAgent })
+  const second = provider('second-provider', gatewayMethod, {})
+  const ui = await openStudio([first, second])
+
+  expect(ui.panelNodes().some((node) => componentName(node) === 'SettingsListDetail')).toBe(false)
+  expect(ui.providerRow('first-provider').props?.open).toBe(true)
+  expect(ui.providerRow('second-provider').props?.open).toBe(false)
+
+  // Clicking the expanded provider row collapses it directly.
+  await ui.selectProvider('first-provider')
+  expect(ui.providerRow('first-provider').props?.open).toBe(false)
+  expect(ui.providerRow('second-provider').props?.open).toBe(false)
+
+  // Clicking it again re-expands it inline.
+  await ui.selectProvider('first-provider')
+  expect(ui.providerRow('first-provider').props?.open).toBe(true)
+
+  // Clicking another row switches expansion to that provider.
+  await ui.selectProvider('second-provider')
+  expect(ui.providerRow('first-provider').props?.open).toBe(false)
+  expect(ui.providerRow('second-provider').props?.open).toBe(true)
+})
+
+test('new provider defaults to plain-text API Key input, masks saved key as *, and omits Replace/Disconnect/saved-credential chrome', async () => {
   const authStarts: authStudio.AuthFlowStartRequest[] = []
   const savedProviders: ReturnType<typeof provider>[] = []
-  const credentials: authStudio.ProviderAuthCredentialResource[] = []
+  const credentials: authStudio.ProviderAuthCredentialResource[] = [
+    {
+      credential_id: 'cred_other_saved',
+      method_id: apiKeyMethod.id,
+      state: { state: 'active' },
+      summary: apiKeySummary,
+      created_at_ms: 500,
+      updated_at_ms: 500,
+      refresh_supported: false,
+    },
+  ]
   const ui = await openStudio(savedProviders, {
     methods: [coreNoneMethod, apiKeyMethod],
     credentials,
@@ -1057,7 +1109,8 @@ test('new provider defaults to API Key with mutually exclusive source tabs and a
       })
     },
     save: (draft) => {
-      credentials[0] = { ...credentials[0], state: { state: 'active' } }
+      const idx = credentials.findIndex((item) => item.credential_id === 'cred_api_1')
+      if (idx >= 0) credentials[idx] = { ...credentials[idx], state: { state: 'active' } }
       savedProviders.push({
         draft: { ...draft, source_provider_id: draft.provider_id },
         adapterIds: [],
@@ -1072,19 +1125,21 @@ test('new provider defaults to API Key with mutually exclusive source tabs and a
   })
 
   await ui.action('New provider').props!.onClick()
-  // Defaults to core.api_key, renders ONLY the API Key input without PluginContractEditor or a confusing "API Key" button.
   expect(ui.panelNodes().find((node) => node.props?.title === 'Authentication method')?.props?.['model-value']).toBe(
     'core.api_key',
   )
   expect(ui.panelNodes().some((node) => componentName(node) === 'PluginContractEditor')).toBe(false)
   expect(ui.action('API Key')).toBeUndefined()
+  expect(ui.panelNodes().find((node) => node.props?.title === 'Use a saved credential')).toBeUndefined()
   expect(ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')).toBeUndefined()
 
   const apiKeyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')!
-  expect(apiKeyInput().props?.type).toBe('password')
+  expect(apiKeyInput().props?.type).toBe('text')
+  expect(apiKeyInput().props?.['model-value']).toBe('')
 
   ui.rename('deepseek')
   apiKeyInput().props!['onUpdate:modelValue']('sk-live-secret')
+  expect(apiKeyInput().props?.['model-value']).toBe('sk-live-secret')
   await ui.saveBar()!.props!.onSave()
 
   expect(authStarts).toEqual([
@@ -1103,12 +1158,11 @@ test('new provider defaults to API Key with mutually exclusive source tabs and a
     credential_summary: apiKeySummary,
     config: {},
   })
-  // After reload, shows configured status card instead of an empty API key input.
-  expect(
-    ui.panelNodes().some((node) => typeof node.children === 'string' && node.children.trim() === 'API key configured'),
-  ).toBe(true)
-  expect(ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')).toBeUndefined()
-  expect(ui.action('Replace API key')).toBeDefined()
+  // After reload, shows masked * in the same plain-text input without Replace/Disconnect buttons or saved credential picker.
+  expect(apiKeyInput().props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
+  expect(ui.saveBar()).toBeUndefined()
+  expect(ui.action('Disconnect')).toBeUndefined()
+  expect(ui.panelNodes().find((node) => node.props?.title === 'Use a saved credential')).toBeUndefined()
 })
 
 test('listDraftModels auto-stages a newly typed API key before discovering models and reuses it on save', async () => {
@@ -1152,11 +1206,9 @@ test('listDraftModels auto-stages a newly typed API key before discovering model
   expect(authStartCount).toBe(1)
   expect(listedDrafts).toHaveLength(1)
   expect(listedDrafts[0].auth.credential_id).toBe('cred_staged')
-  expect(
-    ui
-      .panelNodes()
-      .some((node) => typeof node.children === 'string' && node.children.trim() === 'API key ready to save'),
-  ).toBe(true)
+  expect(ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')?.props?.['model-value']).toBe(
+    authStudio.MASKED_API_KEY_DISPLAY,
+  )
 
   await ui.saveBar()!.props!.onSave()
   expect(authStartCount).toBe(1)
@@ -1178,17 +1230,16 @@ test('switching between API Key and Environment variable detaches vault key, war
       return Response.json({ kind: 'provider_draft_saved', provider_id: draft.provider_id })
     },
   })
-  const hasText = (text: string) =>
-    ui.panelNodes().some((node) => typeof node.children === 'string' && node.children.trim() === text)
+  const keyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')
 
-  expect(hasText('API key configured')).toBe(true)
+  expect(keyInput()?.props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
   expect(ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')).toBeUndefined()
 
   // Switch to Environment variable tab -> directly shows monospace input, detaches vault credential.
   ui.tab('Environment variable').props!.onClick()
   const envInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'OPENAI_API_KEY')!
   expect(envInput()).toBeDefined()
-  expect(hasText('API key configured')).toBe(false)
+  expect(keyInput()).toBeUndefined()
 
   // Pasting a raw key triggers the helpful warning.
   envInput().props!['onUpdate:modelValue']('sk-pasted-secret')
@@ -1200,7 +1251,7 @@ test('switching between API Key and Environment variable detaches vault key, war
 
   // Switching back to API Key before saving restores the stashed vault credential.
   ui.tab('API Key').props!.onClick()
-  expect(hasText('API key configured')).toBe(true)
+  expect(keyInput()?.props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
 
   // Switch back to Environment variable, enter a valid name with spaces, and save.
   ui.tab('Environment variable').props!.onClick()
@@ -1220,7 +1271,7 @@ test('switching between API Key and Environment variable detaches vault key, war
   })
 })
 
-test('replacing an existing API key keeps the typed key on staging failure and succeeds on retry', async () => {
+test('editing or clearing a masked API key directly updates or removes the stored credential and preserves input on staging failure', async () => {
   const configured = provider('openai', apiKeyMethod, {})
   configured.draft.auth = {
     method: 'core.api_key',
@@ -1251,13 +1302,15 @@ test('replacing an existing API key keeps the typed key on staging failure and s
       return Response.json({
         kind: 'provider_draft_saved',
         provider_id: draft.provider_id,
-        promoted_credential_id: 'cred_new',
+        promoted_credential_id: draft.auth.credential_id ?? undefined,
       })
     },
   })
 
-  ui.action('Replace API key').props!.onClick()
   const keyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')!
+  expect(keyInput().props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
+  expect(ui.saveBar()).toBeUndefined()
+
   keyInput().props!['onUpdate:modelValue']('sk-replacement')
   expect(ui.saveBar()?.props?.dirty).toBe(true)
 
@@ -1266,10 +1319,60 @@ test('replacing an existing API key keeps the typed key on staging failure and s
   expect(ui.saved).toHaveLength(0)
   expect(keyInput().props?.['model-value']).toBe('sk-replacement')
 
-  // Second save succeeds and updates the provider to the new credential.
+  // Second save succeeds and updates the provider to the new credential, re-masking to *.
   await ui.saveBar()!.props!.onSave()
   expect(ui.saved).toHaveLength(1)
   expect(ui.saved[0].draft.auth.credential_id).toBe('cred_new')
+  expect(keyInput().props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
+
+  // Pressing backspace on the unmodified * mask clears the entire mask and detaches credential_id on save.
+  keyInput().props!['onUpdate:modelValue'](authStudio.MASKED_API_KEY_DISPLAY.slice(0, -1))
+  expect(keyInput().props?.['model-value']).toBe('')
+  expect(ui.saveBar()?.props?.dirty).toBe(true)
+  await ui.saveBar()!.props!.onSave()
+  expect(ui.saved).toHaveLength(2)
+  expect(ui.saved[1].draft.auth.credential_id).toBeNull()
+  expect(keyInput().props?.['model-value']).toBe('')
+})
+
+test('redacted inline_api_key from config file displays masked *, lists models without re-entry, and preserves sentinel on save', async () => {
+  const configured = provider('headless-relay', apiKeyMethod, {}, ['openai_chat_completions'])
+  configured.draft.endpoint.base_url = 'https://relay.example.com'
+  configured.draft.auth = {
+    method: 'core.api_key',
+    credential_id: null,
+    credential_summary: null,
+    config: { inline_api_key: '[REDACTED]' },
+  }
+  const listedDrafts: ProviderConfigDraft[] = []
+  const ui = await openStudio([configured], {
+    methods: [apiKeyMethod],
+    list: (draft) => {
+      listedDrafts.push(draft)
+      return Response.json({
+        provider_id: draft.provider_id,
+        adapters: [{ adapter_id: 'openai_chat_completions', enabled: true, models: [{ id: 'relay-gpt' }] }],
+      })
+    },
+  })
+
+  const keyInput = () => ui.panelNodes().find((node) => node.props?.placeholder === 'Paste your API key')!
+  expect(keyInput().props?.['model-value']).toBe(authStudio.MASKED_API_KEY_DISPLAY)
+  expect(ui.saveBar()).toBeUndefined()
+
+  await ui.action('List provider models').props!.onClick()
+  expect(listedDrafts).toHaveLength(1)
+  expect(listedDrafts[0].auth.config).toEqual({ inline_api_key: '[REDACTED]' })
+  expect(ui.adapterModelSummary('openai_chat_completions')).toContain('1 models')
+
+  await ui.saveBar()!.props!.onSave()
+  expect(ui.saved).toHaveLength(1)
+  expect(ui.saved[0].draft.auth).toEqual({
+    method: 'core.api_key',
+    credential_id: null,
+    credential_summary: null,
+    config: { inline_api_key: '[REDACTED]' },
+  })
 })
 
 test('built-in non-API-key auth uses verb button labels and collapses login form behind Re-authenticate when connected', async () => {
@@ -1339,9 +1442,7 @@ test('settings draft guard allows sidebar route navigation when clean and prompt
 
   ui.setConfirmResult(false)
   expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(false)
-  expect(ui.confirmCalls).toEqual([
-    expect.objectContaining({ title: 'Discard unsaved provider changes?' }),
-  ])
+  expect(ui.confirmCalls).toEqual([expect.objectContaining({ title: 'Discard unsaved provider changes?' })])
 
   ui.setConfirmResult(true)
   expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(true)

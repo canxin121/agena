@@ -7,8 +7,6 @@ import {
   RiDeleteBinLine,
   RiEditLine,
   RiErrorWarningLine,
-  RiEyeLine,
-  RiEyeOffLine,
   RiKey2Line,
   RiPlugLine,
   RiRefreshLine,
@@ -19,9 +17,9 @@ import {
 import PluginContractEditor from './PluginContractEditor.vue'
 import ProviderStudioModelEditor from './ProviderStudioModelEditor.vue'
 import SettingsCard from './SettingsCard.vue'
+import SettingsDisclosureRow from './SettingsDisclosureRow.vue'
 import SettingsSaveBar from './SettingsSaveBar.vue'
 import SettingsToggle from './SettingsToggle.vue'
-import SettingsListDetail from './workbench/SettingsListDetail.vue'
 import type { CatalogPickerModel } from '@/components/settings/providerModelCatalogTypes'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -38,11 +36,14 @@ import { mutateModelConfiguration, mutateModelConfigurationNoContent } from '@/l
 import { useToastsStore } from '@/stores/toasts'
 import type { JsonValue } from '@/types/json'
 import {
+  MASKED_API_KEY_DISPLAY,
+  REDACTED_AUTH_CONFIG_VALUE,
   apiKeyEnvPlaceholder,
   apiKeyEnvVarValue,
   apiKeySourceForDraft,
   authLink,
   compatibleAdapterIds,
+  hasRedactedInlineApiKey,
   isApiKeyAuthMethod,
   isInvalidEnvVarName,
   localizeAuthFlowActionLabel,
@@ -58,6 +59,7 @@ import {
   settingsFormValues,
   withApiKeyEnvVar,
   withoutApiKeyEnvVar,
+  withoutInlineApiKey,
   type ApiKeySourceMode,
   type AuthFlowResponse,
   type AuthFlowStartRequest,
@@ -138,8 +140,7 @@ const error = ref('')
 const adapterValidation = ref<ProviderDraftValidation | null>(null)
 const providers = ref<ProviderSummary[]>([])
 const selectedProviderId = ref('')
-const activeRowKey = ref('')
-const detailOpen = ref(false)
+const expandedProviderKey = ref('')
 const draft = ref<ProviderConfigDraft | null>(null)
 const adapterModels = ref<AdapterModels[]>([])
 const selectedAdapterIds = ref<Set<string>>(new Set())
@@ -160,10 +161,13 @@ const startFormValues = ref<AuthValues>({})
 // Streamlined auth editor state
 const apiKeySourceMode = ref<ApiKeySourceMode>('vault')
 const pendingApiKey = ref('')
-const showApiKey = ref(false)
-const replacingApiKey = ref(false)
+const apiKeyEdited = ref(false)
 const reauthenticating = ref(false)
-const stashedVaultCredential = ref<{ credential_id: string; credential_summary: CredentialSummary | null } | null>(null)
+const stashedVaultCredential = ref<{
+  credential_id: string | null
+  credential_summary: CredentialSummary | null
+  redacted_inline_api_key: boolean
+} | null>(null)
 const stashedEnvVar = ref('')
 const providerIdManuallyEdited = ref(false)
 const lastSuggestedProviderId = ref('')
@@ -249,7 +253,7 @@ const localizedLoginFlowSchema = computed(() =>
 )
 
 const authFlow = useProviderAuthFlow({
-  visible: computed(() => visible.value && Boolean(activeRowKey.value)),
+  visible: computed(() => visible.value && Boolean(expandedProviderKey.value)),
   onCompleted(methodId, step, credential) {
     if (draft.value?.auth.method !== methodId) return
     if (credential) rememberCredential(credential)
@@ -292,10 +296,24 @@ const currentCredential = computed(() =>
 const isStagedCredential = computed(
   () => currentCredential.value?.state.state === 'staged' || authStep.value?.kind === 'completed',
 )
-const hasPendingApiKey = computed(
-  () => isApiKeyMethod.value && apiKeySourceMode.value === 'vault' && Boolean(pendingApiKey.value.trim()),
+const hasStoredApiKey = computed(() =>
+  Boolean(
+    draft.value &&
+    isApiKeyMethod.value &&
+    apiKeySourceMode.value === 'vault' &&
+    (draft.value.auth.credential_id || hasRedactedInlineApiKey(draft.value.auth.config)),
+  ),
 )
-const showApiKeyInput = computed(() => !draft.value?.auth.credential_id || replacingApiKey.value)
+const displayedApiKey = computed(() =>
+  apiKeyEdited.value ? pendingApiKey.value : hasStoredApiKey.value ? MASKED_API_KEY_DISPLAY : '',
+)
+const hasPendingApiKey = computed(
+  () =>
+    isApiKeyMethod.value &&
+    apiKeySourceMode.value === 'vault' &&
+    apiKeyEdited.value &&
+    Boolean(pendingApiKey.value.trim()),
+)
 const showGeneralLoginFlow = computed(
   () =>
     Boolean(selectedLoginFlow.value) &&
@@ -310,15 +328,17 @@ const credentialExpiry = computed(() => {
 })
 
 const savedCredentialOptions = computed(() =>
-  credentials.value
-    .filter((item) => item.method_id === draft.value?.auth.method && item.state.state === 'active')
-    .map((item) => ({
-      value: item.credential_id,
-      label: credentialLabel(item.summary),
-      description: [item.summary.kind_label, item.summary.enterprise_host, item.summary.detail]
-        .filter(Boolean)
-        .join(' · '),
-    })),
+  isApiKeyMethod.value
+    ? []
+    : credentials.value
+        .filter((item) => item.method_id === draft.value?.auth.method && item.state.state === 'active')
+        .map((item) => ({
+          value: item.credential_id,
+          label: credentialLabel(item.summary),
+          description: [item.summary.kind_label, item.summary.enterprise_host, item.summary.detail]
+            .filter(Boolean)
+            .join(' · '),
+        })),
 )
 
 const endpointBaseUrlLocked = computed(
@@ -334,10 +354,6 @@ const effectiveBaseUrl = computed(
 )
 
 const supportedAdapterIds = computed(() => new Set(compatibleAdapterIds(authMethod.value)))
-
-const activeProviderSummary = computed(
-  () => providers.value.find((item) => item.provider_id === selectedProviderId.value) ?? null,
-)
 
 const providerRows = computed<ProviderRow[]>(() => {
   const rows: ProviderRow[] = providers.value.map((provider) => ({
@@ -356,7 +372,7 @@ const filteredProviderRows = computed(() => {
   const query = providerQuery.value.trim().toLowerCase()
   if (!query) return providerRows.value
   return providerRows.value.filter(
-    (row) => row.key === activeRowKey.value || providerSearchText(row).includes(query),
+    (row) => row.key === expandedProviderKey.value || providerSearchText(row).includes(query),
   )
 })
 
@@ -365,11 +381,11 @@ const providerDirty = computed(() => {
   if (isNewProvider.value) return true
   return Boolean(
     editorDirty.value ||
-      pendingApiKey.value.trim() ||
-      Object.values(draft.value.adapters).some((adapter) => adapter.user_agent_edit) ||
-      modelJsonDirty.value ||
-      pendingDeletedAdapterIds.value.size ||
-      pendingDeletedModelKeys.value.size,
+    apiKeyEdited.value ||
+    Object.values(draft.value.adapters).some((adapter) => adapter.user_agent_edit) ||
+    modelJsonDirty.value ||
+    pendingDeletedAdapterIds.value.size ||
+    pendingDeletedModelKeys.value.size,
   )
 })
 
@@ -422,7 +438,10 @@ const resolvedEndpointPreviews = computed(() => {
 
 const manualModelAdapterOptions = computed(() =>
   adapterRows.value
-    .filter((adapter) => selectedAdapterIds.value.has(adapter.adapter_id) && supportedAdapterIds.value.has(adapter.adapter_id))
+    .filter(
+      (adapter) =>
+        selectedAdapterIds.value.has(adapter.adapter_id) && supportedAdapterIds.value.has(adapter.adapter_id),
+    )
     .map((adapter) => ({
       value: adapter.adapter_id,
       label: adapter.descriptor.label,
@@ -436,18 +455,14 @@ const authReadyForDiscovery = computed(() => {
     if (apiKeySourceMode.value === 'env') {
       return Boolean(apiKeyEnvVar.value.trim()) && !apiKeyEnvVarInvalid.value
     }
-    return Boolean(draft.value.auth.credential_id || pendingApiKey.value.trim())
+    return apiKeyEdited.value ? Boolean(pendingApiKey.value.trim()) : hasStoredApiKey.value
   }
   if (authMethod.value.requires_credential) return Boolean(draft.value.auth.credential_id)
   return true
 })
 
 const hasListingEndpointOrId = computed(() =>
-  Boolean(
-    draft.value?.provider_id.trim() ||
-      effectiveBaseUrl.value.trim() ||
-      endpointBaseUrlDefault.value.trim(),
-  ),
+  Boolean(draft.value?.provider_id.trim() || effectiveBaseUrl.value.trim() || endpointBaseUrlDefault.value.trim()),
 )
 
 const canListDraftModels = computed(
@@ -569,8 +584,7 @@ function resetStartForm() {
 function resetAuthEditorState(mode: ApiKeySourceMode = 'vault', envVar = '') {
   apiKeySourceMode.value = mode
   pendingApiKey.value = ''
-  showApiKey.value = false
-  replacingApiKey.value = false
+  apiKeyEdited.value = false
   reauthenticating.value = false
   stashedVaultCredential.value = null
   stashedEnvVar.value = envVar
@@ -669,6 +683,14 @@ function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdi
   }
   const rawConfig = publicAuthConfig(copy.auth.config, schema)
   const config = isApiKeyAuthMethod(method, schema) ? normalizedApiKeyConfig(rawConfig) : rawConfig
+  if (
+    isApiKeyAuthMethod(method, schema) &&
+    !copy.auth.credential_id &&
+    !apiKeyEnvVarValue(config).trim() &&
+    hasRedactedInlineApiKey(value.auth.config)
+  ) {
+    config.inline_api_key = REDACTED_AUTH_CONFIG_VALUE
+  }
   copy.auth = {
     ...copy.auth,
     config,
@@ -776,16 +798,16 @@ function setApiKeySourceMode(mode: ApiKeySourceMode) {
   void authFlow.reset()
   credentialActionError.value = ''
   error.value = ''
-  showApiKey.value = false
   if (mode === 'env') {
-    if (draft.value.auth.credential_id) {
+    if (draft.value.auth.credential_id || hasRedactedInlineApiKey(draft.value.auth.config)) {
       stashedVaultCredential.value = {
         credential_id: draft.value.auth.credential_id,
         credential_summary: draft.value.auth.credential_summary,
+        redacted_inline_api_key: hasRedactedInlineApiKey(draft.value.auth.config),
       }
     }
     pendingApiKey.value = ''
-    replacingApiKey.value = false
+    apiKeyEdited.value = false
     apiKeySourceMode.value = 'env'
     const envVar = stashedEnvVar.value || apiKeyEnvVarValue(draft.value.auth.config)
     updateDraft({
@@ -800,15 +822,20 @@ function setApiKeySourceMode(mode: ApiKeySourceMode) {
   }
   stashedEnvVar.value = apiKeyEnvVarValue(draft.value.auth.config)
   apiKeySourceMode.value = 'vault'
-  replacingApiKey.value = false
+  pendingApiKey.value = ''
+  apiKeyEdited.value = false
   const restored = stashedVaultCredential.value
   stashedVaultCredential.value = null
+  const restoredConfig = withoutApiKeyEnvVar(draft.value.auth.config)
+  if (restored?.redacted_inline_api_key && !restored.credential_id) {
+    restoredConfig.inline_api_key = REDACTED_AUTH_CONFIG_VALUE
+  }
   updateDraft({
     auth: {
       ...draft.value.auth,
       credential_id: restored?.credential_id ?? draft.value.auth.credential_id,
       credential_summary: restored?.credential_summary ?? draft.value.auth.credential_summary,
-      config: withoutApiKeyEnvVar(draft.value.auth.config),
+      config: restoredConfig,
     },
   })
 }
@@ -828,29 +855,49 @@ function setApiKeyEnvVar(value: string | number) {
   })
 }
 
+function onApiKeyFocus(event: FocusEvent) {
+  if (!apiKeyEdited.value && hasStoredApiKey.value) {
+    const target = event.target as HTMLInputElement | null
+    target?.select?.()
+  }
+}
+
 function setPendingApiKey(value: string | number) {
-  pendingApiKey.value = String(value)
+  if (!draft.value) return
+  let next = String(value)
+  if (!apiKeyEdited.value && hasStoredApiKey.value) {
+    if (next === MASKED_API_KEY_DISPLAY) return
+    if (/^\*+$/.test(next) && next.length < MASKED_API_KEY_DISPLAY.length) {
+      next = ''
+    } else if (next.startsWith(MASKED_API_KEY_DISPLAY)) {
+      next = next.slice(MASKED_API_KEY_DISPLAY.length)
+    } else if (next.endsWith(MASKED_API_KEY_DISPLAY)) {
+      next = next.slice(0, next.length - MASKED_API_KEY_DISPLAY.length)
+    }
+  }
+  apiKeyEdited.value = true
+  pendingApiKey.value = next
   credentialActionError.value = ''
   error.value = ''
+  if (!next.trim() && (draft.value.auth.credential_id || hasRedactedInlineApiKey(draft.value.auth.config))) {
+    stashedVaultCredential.value = null
+    draft.value = {
+      ...draft.value,
+      auth: {
+        ...draft.value.auth,
+        credential_id: null,
+        credential_summary: null,
+        config: withoutInlineApiKey(withoutApiKeyEnvVar(draft.value.auth.config)),
+      },
+    }
+  }
+  adapterValidation.value = null
+  markEditorDirty()
   invalidateModelListing()
 }
 
-function startReplaceApiKey() {
-  replacingApiKey.value = true
-  pendingApiKey.value = ''
-  showApiKey.value = false
-  credentialActionError.value = ''
-}
-
-function cancelReplaceApiKey() {
-  replacingApiKey.value = false
-  pendingApiKey.value = ''
-  showApiKey.value = false
-  credentialActionError.value = ''
-}
-
 async function stagePendingApiKey(): Promise<boolean> {
-  if (!draft.value || !isApiKeyMethod.value || apiKeySourceMode.value !== 'vault') return false
+  if (!draft.value || !isApiKeyMethod.value || apiKeySourceMode.value !== 'vault' || !apiKeyEdited.value) return false
   const rawKey = pendingApiKey.value.trim()
   if (!rawKey) return false
   const method = authMethod.value
@@ -890,12 +937,11 @@ async function stagePendingApiKey(): Promise<boolean> {
       ...draft.value.auth,
       credential_id: response.step.credential_id,
       credential_summary: response.step.summary,
-      config: withoutApiKeyEnvVar(draft.value.auth.config),
+      config: withoutInlineApiKey(withoutApiKeyEnvVar(draft.value.auth.config)),
     },
   }
   pendingApiKey.value = ''
-  showApiKey.value = false
-  replacingApiKey.value = false
+  apiKeyEdited.value = false
   stashedVaultCredential.value = null
   credentialActionError.value = ''
   markEditorDirty()
@@ -944,7 +990,8 @@ function rememberCredential(credential: ProviderAuthCredentialResource) {
 
 function attachCredential(id: string | null, summary: CredentialSummary | null) {
   if (!draft.value) return
-  const nextConfig = id && isApiKeyMethod.value ? withoutApiKeyEnvVar(draft.value.auth.config) : { ...draft.value.auth.config }
+  const nextConfig =
+    id && isApiKeyMethod.value ? withoutApiKeyEnvVar(draft.value.auth.config) : { ...draft.value.auth.config }
   updateDraft({ auth: { ...draft.value.auth, credential_id: id, credential_summary: summary, config: nextConfig } })
 }
 
@@ -975,15 +1022,14 @@ function chooseCredential(id: string) {
     if (draft.value && isApiKeyMethod.value) {
       apiKeySourceMode.value = 'vault'
       pendingApiKey.value = ''
-      showApiKey.value = false
-      replacingApiKey.value = false
+      apiKeyEdited.value = false
       stashedVaultCredential.value = null
       updateDraft({
         auth: {
           ...draft.value.auth,
           credential_id: credential.credential_id,
           credential_summary: credential.summary,
-          config: withoutApiKeyEnvVar(draft.value.auth.config),
+          config: withoutInlineApiKey(withoutApiKeyEnvVar(draft.value.auth.config)),
         },
       })
       return
@@ -1025,9 +1071,8 @@ function disconnectCredential() {
     await mutateModelConfigurationNoContent(providerCredentialPath(id), { method: 'DELETE' })
     if (generation !== draftRequestGeneration || draft.value?.auth.credential_id !== id) return
     credentials.value = credentials.value.filter((item) => item.credential_id !== id)
-    replacingApiKey.value = false
     pendingApiKey.value = ''
-    showApiKey.value = false
+    apiKeyEdited.value = false
     reauthenticating.value = false
     stashedVaultCredential.value = null
     attachCredential(null, null)
@@ -1243,12 +1288,21 @@ async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPrese
 
     const method = authMethods.value.find((candidate) => candidate.id === nextDraft.auth.method)
     const schema = method ? publicAuthConfigSchema(method.config_schema) : undefined
+    const hadRedactedInlineKey = hasRedactedInlineApiKey(nextDraft.auth.config)
     const defaults = !providerId && schema ? settingsFormDefaults(schema) : {}
     nextDraft.auth.config = publicAuthConfig({ ...defaults, ...nextDraft.auth.config }, schema)
+    if (
+      providerId &&
+      isApiKeyAuthMethod(method, schema) &&
+      !nextDraft.auth.credential_id &&
+      !apiKeyEnvVarValue(nextDraft.auth.config).trim() &&
+      hadRedactedInlineKey
+    ) {
+      nextDraft.auth.config = { ...nextDraft.auth.config, inline_api_key: REDACTED_AUTH_CONFIG_VALUE }
+    }
     draft.value = nextDraft
     selectedProviderId.value = providerId || ''
-    activeRowKey.value = providerId || NEW_PROVIDER_ROW_KEY
-    detailOpen.value = true
+    expandedProviderKey.value = providerId || NEW_PROVIDER_ROW_KEY
     resetAuthEditorState(apiKeySourceForDraft(nextDraft.auth), apiKeyEnvVarValue(nextDraft.auth.config))
 
     if (!providerId) {
@@ -1635,9 +1689,8 @@ async function deleteProvider() {
         resetAuthEditorState()
         draft.value = null
         adapterValidation.value = null
-        activeRowKey.value = ''
+        expandedProviderKey.value = ''
         selectedProviderId.value = ''
-        detailOpen.value = false
         editorDirty.value = false
       }
     }
@@ -2048,19 +2101,54 @@ async function deleteAdapter(adapterId: string) {
   markEditorDirty()
 }
 
-async function selectProviderRow(row: ProviderRow) {
+async function openProviderRow(row: ProviderRow) {
   if (loading.value || mutationBusy.value) return
-  if (activeRowKey.value === row.key) {
-    detailOpen.value = true
+  if (expandedProviderKey.value === row.key) {
+    if (!closeModelEditor()) return
+    expandedProviderKey.value = ''
     return
   }
-  if (providerDirty.value && !(await confirmAction(st('Discard unsaved provider changes?')))) return
+  const currentKey = isNewProvider.value ? NEW_PROVIDER_ROW_KEY : selectedProviderId.value
+  if (providerDirty.value && currentKey && currentKey !== row.key) {
+    if (!(await confirmAction(st('Discard unsaved provider changes?')))) return
+  }
   if (row.isNew) {
-    activeRowKey.value = NEW_PROVIDER_ROW_KEY
-    detailOpen.value = true
+    expandedProviderKey.value = NEW_PROVIDER_ROW_KEY
+    return
+  }
+  if (selectedProviderId.value === row.providerId && draft.value && !isNewProvider.value) {
+    expandedProviderKey.value = row.key
     return
   }
   await loadDraft(row.providerId)
+}
+
+async function deleteProviderRow(row: ProviderRow) {
+  if (mutationBusy.value || loading.value) return
+  if (row.isNew) {
+    await discardProviderChanges()
+    return
+  }
+  if (selectedProviderId.value !== row.providerId || !draft.value || isNewProvider.value) {
+    if (!(await confirmAction(st('Delete provider {providerId}?', { providerId: row.providerId })))) return
+    mutationBusy.value = true
+    try {
+      await mutateModelConfiguration<ProviderStudioSaveResult>('/api/v1/provider-studio/delete-provider', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider_id: row.providerId, delete_credential: false }),
+      })
+      toasts.push('success', st('Provider deleted'))
+      await loadProviders()
+      if (expandedProviderKey.value === row.key) expandedProviderKey.value = ''
+    } catch (reason) {
+      error.value = reason instanceof Error ? reason.message : String(reason)
+    } finally {
+      mutationBusy.value = false
+    }
+    return
+  }
+  await deleteProvider()
 }
 
 async function discardProviderChanges() {
@@ -2074,9 +2162,8 @@ async function discardProviderChanges() {
       resetAuthEditorState()
       draft.value = null
       adapterValidation.value = null
-      activeRowKey.value = ''
+      expandedProviderKey.value = ''
       selectedProviderId.value = ''
-      detailOpen.value = false
       editorDirty.value = false
     }
     return
@@ -2097,8 +2184,7 @@ async function refreshActiveProvider() {
       await loadDraft(providers.value[0].provider_id)
     } else if (!isNewProvider.value) {
       draft.value = null
-      activeRowKey.value = ''
-      detailOpen.value = false
+      expandedProviderKey.value = ''
     }
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : String(reason)
@@ -2158,211 +2244,162 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="settings-viewport">
-    <SettingsListDetail
-      v-model:detail-open="detailOpen"
-      :list-label="$st('Providers')"
-      :detail-label="$st('Provider configuration')"
-      :back-label="$st('Back to providers')"
-      :has-detail="Boolean(draft || loading)"
-      :list-busy="loading"
-      :detail-loading="loading && !draft"
+  <section class="settings-stack">
+    <div class="settings-toolbar rounded-lg border border-border/70 bg-card/30 p-2.5">
+      <SearchInput
+        v-model="providerQuery"
+        class="settings-toolbar-search min-w-0 flex-1"
+        :placeholder="$st('Search providers by ID, adapter, or configured model')"
+        :input-aria-label="$st('Search providers')"
+      />
+      <span class="shrink-0 text-xs text-muted-foreground">
+        {{
+          $st('{visible} of {total} providers', {
+            visible: filteredProviderRows.length,
+            total: providerRows.length,
+          })
+        }}
+      </span>
+      <IconButton
+        variant="ghost"
+        size="sm"
+        :disabled="loading || mutationBusy"
+        :tooltip="$st('Refresh providers')"
+        :aria-label="$st('Refresh providers')"
+        @click="refreshActiveProvider"
+      >
+        <RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
+      </IconButton>
+      <Button size="sm" :disabled="loading || mutationBusy" @click="createProvider()">
+        <RiAddLine class="mr-1.5 h-4 w-4" />
+        {{ $st('New provider') }}
+      </Button>
+    </div>
+
+    <div
+      v-if="error && !expandedProviderKey"
+      class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+      role="alert"
     >
-      <template #list-header>
-        <div class="flex items-center gap-1.5">
-          <SearchInput
-            v-model="providerQuery"
-            class="min-w-0 flex-1"
-            :placeholder="$st('Search providers by ID, adapter, or configured model')"
-            :input-aria-label="$st('Search providers')"
-          />
+      {{ error }}
+    </div>
+
+    <div
+      v-if="loading && !draft && providerRows.length === 0"
+      class="rounded-xl border border-border/60 p-6 text-center text-sm text-muted-foreground"
+      role="status"
+    >
+      {{ $st('Loading provider draft…') }}
+    </div>
+
+    <div
+      v-else-if="providerRows.length === 0 && !loading"
+      class="grid gap-4 rounded-xl border border-dashed border-border/70 bg-card/20 p-6 text-center"
+    >
+      <div class="space-y-1.5">
+        <RiCloudLine class="mx-auto h-8 w-8 text-muted-foreground/60" />
+        <h2 class="text-base font-semibold">{{ $st('Configure a model provider') }}</h2>
+        <p class="mx-auto max-w-md text-xs leading-relaxed text-muted-foreground">
+          {{
+            $st(
+              'Connect an OpenAI-compatible API, Anthropic, Google Gemini, Ollama, or OAuth provider. Choose a preset or start with a custom endpoint.',
+            )
+          }}
+        </p>
+      </div>
+      <div class="flex flex-wrap justify-center gap-2">
+        <Button
+          v-for="preset in presets"
+          :key="preset.id"
+          :variant="preset.id === 'custom-openai' ? 'default' : 'outline'"
+          size="sm"
+          @click="createProvider(preset)"
+        >
+          {{ preset.label }}
+        </Button>
+      </div>
+    </div>
+
+    <div
+      v-else-if="filteredProviderRows.length === 0"
+      class="rounded-xl border border-border/60 p-5 text-center text-xs text-muted-foreground"
+    >
+      {{ $st('No providers match this search.') }}
+    </div>
+
+    <div v-else class="grid min-w-0 gap-2">
+      <SettingsDisclosureRow
+        v-for="row in filteredProviderRows"
+        :key="row.key"
+        :data-provider-row="row.key"
+        class="min-w-0 rounded-lg bg-card/30"
+        body-class="p-3 lg:p-4"
+        :disabled="loading || mutationBusy"
+        :open="expandedProviderKey === row.key"
+        :label="providerRowLabel(row)"
+        :summary="providerRowSummary(row)"
+        :tone="expandedProviderKey === row.key && providerDirty ? 'dirty' : 'default'"
+        @toggle="openProviderRow(row)"
+      >
+        <template #leading>
+          <span
+            class="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 sm:flex"
+          >
+            <RiCloudLine class="h-4 w-4 text-muted-foreground" />
+          </span>
+        </template>
+        <template #badges>
+          <span
+            v-if="row.summary?.availability?.state === 'unavailable'"
+            :title="row.summary.availability.reason"
+            class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+          >
+            <RiErrorWarningLine class="h-3 w-3" aria-hidden="true" />
+            {{ $st('Unavailable') }}
+          </span>
+          <span
+            v-if="(row.isNew || row.providerId === selectedProviderId) && providerDirty"
+            class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+          >
+            {{ $st('Unsaved') }}
+          </span>
+          <span v-else-if="row.isNew" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+            {{ $st('New') }}
+          </span>
+        </template>
+        <template #actions>
           <IconButton
+            v-if="expandedProviderKey === row.key && !row.isNew"
             variant="ghost"
             size="sm"
+            :tooltip="$st('Refresh provider')"
+            :aria-label="$st('Refresh provider')"
             :disabled="loading || mutationBusy"
-            :tooltip="$st('Refresh providers')"
-            :aria-label="$st('Refresh providers')"
             @click="refreshActiveProvider"
           >
             <RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
           </IconButton>
-        </div>
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs text-muted-foreground">
-            {{
-              $st('{visible} of {total} providers', {
-                visible: filteredProviderRows.length,
-                total: providerRows.length,
-              })
-            }}
-          </span>
-          <Button size="sm" :disabled="loading || mutationBusy" @click="createProvider()">
-            <RiAddLine class="mr-1.5 h-4 w-4" />
-            {{ $st('New provider') }}
-          </Button>
-        </div>
-      </template>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            :tooltip="row.isNew ? $st('Discard new provider') : $st('Delete provider')"
+            :aria-label="row.isNew ? $st('Discard new provider') : $st('Delete provider')"
+            :disabled="mutationBusy"
+            @click="deleteProviderRow(row)"
+          >
+            <RiDeleteBinLine class="h-4 w-4 text-destructive" />
+          </IconButton>
+        </template>
 
-      <template #list>
-        <div v-if="providerRows.length === 0 && !loading" class="space-y-3 p-5 text-center">
-          <RiCloudLine class="mx-auto h-7 w-7 text-muted-foreground/60" />
-          <p class="text-sm font-medium">{{ $st('No providers configured') }}</p>
-          <p class="text-xs leading-relaxed text-muted-foreground">
-            {{ $st('Add a custom API endpoint or connect a model provider to get started.') }}
-          </p>
-          <Button size="sm" @click="createProvider()">
-            <RiAddLine class="mr-1.5 h-4 w-4" />
-            {{ $st('New provider') }}
-          </Button>
-        </div>
-        <div v-else-if="filteredProviderRows.length === 0" class="p-5 text-center text-xs text-muted-foreground">
-          {{ $st('No providers match this search.') }}
-        </div>
-        <button
-          v-for="row in filteredProviderRows"
-          :key="row.key"
-          type="button"
-          :data-keyboard-item="row.key"
-          :data-keyboard-label="providerRowLabel(row)"
-          :data-keyboard-selected="String(activeRowKey === row.key)"
-          :aria-pressed="activeRowKey === row.key"
-          :disabled="loading || mutationBusy"
-          class="w-full min-w-0 space-y-1 rounded-md border px-2.5 py-2 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60"
-          :class="
-            activeRowKey === row.key
-              ? 'border-primary/30 bg-primary/10'
-              : 'border-transparent hover:bg-muted/40'
-          "
-          @click="selectProviderRow(row)"
-        >
-          <span class="flex items-center justify-between gap-2">
-            <span class="min-w-0 truncate text-sm font-medium">{{ providerRowLabel(row) }}</span>
-            <span class="flex shrink-0 items-center gap-1">
-              <span
-                v-if="row.summary?.availability?.state === 'unavailable'"
-                :title="row.summary.availability.reason"
-                class="inline-flex items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-              >
-                <RiErrorWarningLine class="h-3 w-3" aria-hidden="true" />
-                {{ $st('Unavailable') }}
-              </span>
-              <span
-                v-if="activeRowKey === row.key && providerDirty"
-                class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-              >
-                {{ $st('Unsaved') }}
-              </span>
-              <span v-else-if="row.isNew" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-                {{ $st('New') }}
-              </span>
-            </span>
-          </span>
-          <span class="block truncate text-xs text-muted-foreground">{{ providerRowSummary(row) }}</span>
-        </button>
-      </template>
-
-      <template #detail>
         <div
           v-if="loading && !draft"
-          class="rounded-xl border border-border/60 p-6 text-center text-sm text-muted-foreground"
+          class="rounded-lg border border-border/60 p-5 text-center text-sm text-muted-foreground"
           role="status"
         >
           {{ $st('Loading provider draft…') }}
         </div>
 
-        <div
-          v-else-if="!draft"
-          class="grid gap-4 rounded-xl border border-dashed border-border/70 bg-card/20 p-6 text-center"
-        >
-          <div class="space-y-1.5">
-            <RiCloudLine class="mx-auto h-8 w-8 text-muted-foreground/60" />
-            <h2 class="text-base font-semibold">{{ $st('Configure a model provider') }}</h2>
-            <p class="mx-auto max-w-md text-xs leading-relaxed text-muted-foreground">
-              {{
-                $st(
-                  'Connect an OpenAI-compatible API, Anthropic, Google Gemini, Ollama, or OAuth provider. Choose a preset or start with a custom endpoint.',
-                )
-              }}
-            </p>
-          </div>
-          <div class="flex flex-wrap justify-center gap-2">
-            <Button
-              v-for="preset in presets"
-              :key="preset.id"
-              :variant="preset.id === 'custom-openai' ? 'default' : 'outline'"
-              size="sm"
-              @click="createProvider(preset)"
-            >
-              {{ preset.label }}
-            </Button>
-          </div>
-        </div>
-
-        <div v-else class="settings-stack pb-2">
-          <!-- Header bar -->
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/40 px-3.5 py-2.5">
-            <div class="min-w-0 space-y-0.5">
-              <div class="flex flex-wrap items-center gap-2">
-                <h2
-                  data-settings-detail-heading
-                  tabindex="-1"
-                  class="truncate text-base font-semibold outline-none"
-                >
-                  {{ isNewProvider ? draft.provider_id.trim() || $st('New provider') : draft.provider_id }}
-                </h2>
-                <span
-                  v-if="isNewProvider"
-                  class="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
-                >
-                  {{ $st('New') }}
-                </span>
-                <span
-                  v-if="providerDirty"
-                  class="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-                >
-                  {{ $st('Unsaved') }}
-                </span>
-              </div>
-              <p v-if="!isNewProvider && activeProviderSummary" class="text-xs text-muted-foreground">
-                {{ authMethodDisplayName(draft.auth.method) }}
-              </p>
-            </div>
-
-            <div class="flex items-center gap-2">
-              <div class="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{{ draft.enabled ? $st('Enabled') : $st('Disabled') }}</span>
-                <SettingsToggle
-                  :model-value="draft.enabled"
-                  :label="$st('Enabled')"
-                  :disabled="mutationBusy"
-                  @update:model-value="updateDraft({ enabled: $event })"
-                />
-              </div>
-              <IconButton
-                v-if="!isNewProvider"
-                variant="ghost"
-                size="sm"
-                :tooltip="$st('Refresh provider')"
-                :aria-label="$st('Refresh provider')"
-                :disabled="loading || mutationBusy"
-                @click="refreshActiveProvider"
-              >
-                <RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
-              </IconButton>
-              <IconButton
-                v-if="!isNewProvider"
-                variant="ghost"
-                size="sm"
-                :tooltip="$st('Delete provider')"
-                :aria-label="$st('Delete provider')"
-                :disabled="mutationBusy"
-                @click="deleteProvider"
-              >
-                <RiDeleteBinLine class="h-4 w-4 text-destructive" />
-              </IconButton>
-            </div>
-          </div>
-
+        <div v-else-if="draft && expandedProviderKey === row.key" class="settings-stack">
           <div
             v-if="error"
             class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
@@ -2372,11 +2409,11 @@ onBeforeUnmount(() => {
           </div>
 
           <p
-            v-if="activeProviderSummary?.availability?.state === 'unavailable'"
+            v-if="row.summary?.availability?.state === 'unavailable'"
             class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
             role="status"
           >
-            {{ activeProviderSummary.availability.reason }}
+            {{ row.summary.availability.reason }}
           </p>
 
           <!-- Quick-start presets for new providers -->
@@ -2412,6 +2449,17 @@ onBeforeUnmount(() => {
               :description="$st('Set the provider name, API endpoint, and compatible wire protocol.')"
               :icon="RiCloudLine"
             >
+              <template #actions>
+                <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span>{{ draft.enabled ? $st('Enabled') : $st('Disabled') }}</span>
+                  <SettingsToggle
+                    :model-value="draft.enabled"
+                    :label="$st('Enabled')"
+                    :disabled="mutationBusy"
+                    @update:model-value="updateDraft({ enabled: $event })"
+                  />
+                </div>
+              </template>
               <div class="grid min-w-0 gap-4">
                 <div class="grid min-w-0 gap-3 sm:grid-cols-2">
                   <label class="grid min-w-0 gap-1.5">
@@ -2506,9 +2554,7 @@ onBeforeUnmount(() => {
                       <span class="min-w-0 flex-1 space-y-0.5">
                         <span class="flex flex-wrap items-center gap-1.5">
                           <span class="text-xs font-medium text-foreground">{{ adapter.descriptor.label }}</span>
-                          <code
-                            class="rounded bg-muted/70 px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
-                          >
+                          <code class="rounded bg-muted/70 px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {{ adapter.descriptor.badge }}
                           </code>
                           <span
@@ -2574,113 +2620,25 @@ onBeforeUnmount(() => {
                     </SegmentedControl>
                   </div>
 
-                  <div v-if="apiKeySourceMode === 'vault'" class="grid min-w-0 gap-3">
-                    <div
-                      v-if="!showApiKeyInput && draft.auth.credential_id"
-                      class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 p-3"
-                    >
-                      <div class="min-w-0 space-y-1">
-                        <div class="flex flex-wrap items-center gap-2">
-                          <span class="inline-flex items-center gap-1.5 text-sm font-medium">
-                            <RiCheckLine class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                            {{ isStagedCredential ? $st('API key ready to save') : $st('API key configured') }}
-                          </span>
-                          <span
-                            v-if="isStagedCredential"
-                            class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-                          >
-                            {{ $st('Pending save') }}
-                          </span>
-                        </div>
-                        <p class="break-words text-xs text-muted-foreground">
-                          {{
-                            isStagedCredential
-                              ? $st('Save the provider to activate this API key.')
-                              : $st('Stored encrypted in Agena credential vault.')
-                          }}
-                        </p>
-                        <p
-                          v-if="
-                            credentialSummary &&
-                            (credentialSummary.account_label || credentialSummary.account_id || credentialSummary.detail)
-                          "
-                          class="break-words text-xs text-muted-foreground"
-                        >
-                          {{
-                            [credentialSummary.account_label || credentialSummary.account_id, credentialSummary.detail]
-                              .filter(Boolean)
-                              .join(' · ')
-                          }}
-                        </p>
-                      </div>
-                      <div class="flex flex-wrap gap-2">
-                        <Button variant="outline" size="sm" :disabled="mutationBusy" @click="startReplaceApiKey">
-                          {{ $st('Replace API key') }}
-                        </Button>
-                        <Button variant="outline" size="sm" :disabled="mutationBusy" @click="disconnectCredential">
-                          {{ isStagedCredential ? $st('Remove') : $st('Disconnect') }}
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div v-else class="grid min-w-0 gap-1.5">
-                      <div class="flex items-center justify-between gap-2">
-                        <label :for="apiKeyInputId" class="text-xs text-muted-foreground">
-                          {{ replacingApiKey ? $st('New API key') : $st('API Key') }}
-                        </label>
-                        <Button
-                          v-if="replacingApiKey"
-                          variant="ghost"
-                          size="sm"
-                          class="h-6 px-2 text-xs"
-                          :disabled="mutationBusy"
-                          @click="cancelReplaceApiKey"
-                        >
-                          {{ $st('Cancel') }}
-                        </Button>
-                      </div>
-                      <div class="relative flex min-w-0 items-center">
-                        <Input
-                          :id="apiKeyInputId"
-                          :model-value="pendingApiKey"
-                          :type="showApiKey ? 'text' : 'password'"
-                          autocomplete="new-password"
-                          dir="ltr"
-                          spellcheck="false"
-                          class="pr-9 font-mono"
-                          :placeholder="$st('Paste your API key')"
-                          @update:model-value="setPendingApiKey"
-                        />
-                        <IconButton
-                          variant="ghost"
-                          size="sm"
-                          class="absolute right-1"
-                          :tooltip="showApiKey ? $st('Hide API key') : $st('Show API key')"
-                          :aria-label="showApiKey ? $st('Hide API key') : $st('Show API key')"
-                          @click="showApiKey = !showApiKey"
-                        >
-                          <RiEyeOffLine v-if="showApiKey" class="h-4 w-4" />
-                          <RiEyeLine v-else class="h-4 w-4" />
-                        </IconButton>
-                      </div>
-                      <p class="text-xs text-muted-foreground">
-                        {{ $st('Stored encrypted in the credential vault and saved automatically with the provider.') }}
-                      </p>
-                    </div>
-
-                    <div v-if="savedCredentialOptions.length" class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Use a saved credential') }}</span>
-                      <OptionPicker
-                        model-value=""
-                        :options="savedCredentialOptions"
-                        :include-empty="false"
-                        :placeholder="$st('Use a saved credential')"
-                        :title="$st('Use a saved credential')"
-                        :disabled="mutationBusy"
-                        @update:model-value="chooseCredential"
-                      />
-                    </div>
-
+                  <div v-if="apiKeySourceMode === 'vault'" class="grid min-w-0 gap-1.5">
+                    <label :for="apiKeyInputId" class="text-xs text-muted-foreground">
+                      {{ $st('API Key') }}
+                    </label>
+                    <Input
+                      :id="apiKeyInputId"
+                      :model-value="displayedApiKey"
+                      type="text"
+                      autocomplete="off"
+                      dir="ltr"
+                      :spellcheck="false"
+                      class="font-mono"
+                      :placeholder="$st('Paste your API key')"
+                      @focus="onApiKeyFocus"
+                      @update:model-value="setPendingApiKey"
+                    />
+                    <p class="text-xs text-muted-foreground">
+                      {{ $st('Stored encrypted in the credential vault and saved automatically with the provider.') }}
+                    </p>
                     <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
                       {{ credentialActionError || credentialsError }}
                     </p>
@@ -3087,7 +3045,9 @@ onBeforeUnmount(() => {
                   >
                     <p class="font-medium">{{ adapterFailure(adapter) }}</p>
                     <p class="mt-0.5 text-[11px] opacity-90">
-                      {{ $st('You can still add model IDs manually above or save this provider without a model list.') }}
+                      {{
+                        $st('You can still add model IDs manually above or save this provider without a model list.')
+                      }}
                     </p>
                   </div>
 
@@ -3133,7 +3093,9 @@ onBeforeUnmount(() => {
                               }}
                             </template>
                             <template v-else-if="catalogMatchesLoading">{{ $st('Finding catalog match…') }}</template>
-                            <template v-else-if="!catalogMatchesLoaded">{{ $st('Catalog match unavailable') }}</template>
+                            <template v-else-if="!catalogMatchesLoaded">{{
+                              $st('Catalog match unavailable')
+                            }}</template>
                             <template v-else>{{ $st('No catalog match · choose in model settings') }}</template>
                           </span>
                         </button>
@@ -3382,7 +3344,20 @@ onBeforeUnmount(() => {
             @discard="discardProviderChanges"
           />
         </div>
-      </template>
-    </SettingsListDetail>
+      </SettingsDisclosureRow>
+    </div>
+
+    <SettingsSaveBar
+      v-if="!expandedProviderKey && draft && (providerDirty || saving)"
+      :dirty="providerDirty"
+      :saving="saving"
+      :disabled="mutationBusy || loading || listingModels || catalogApplying"
+      :save-disabled="!canSaveDraft"
+      :error="error || saveDisabledHint"
+      :save-label="$st('Save provider changes')"
+      sticky
+      @save="saveDraft"
+      @discard="discardProviderChanges"
+    />
   </section>
 </template>

@@ -9,7 +9,10 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Map, Value, json};
 
-use super::super::is_injected_agena_mcp_tool_name;
+use super::super::{
+    extract_call_mcp_tool_agena_function_from_args, extract_target_tool_from_args,
+    is_injected_agena_mcp_tool_name,
+};
 
 const MAX_SUBAGENT_DEPTH: usize = 8;
 const MAX_JSON_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -204,6 +207,29 @@ impl AntigravitySubagentBridge {
         }
     }
 
+    /// Seeds pre-existing terminal (`!alive`) subagents on disk as baseline
+    /// snapshots without replaying their historical transcripts.
+    ///
+    /// When a user switches a native Antigravity session (which may already
+    /// have dozens of historical completed subagents) into Agena, seeding
+    /// prevents the first poll from replaying thousands of old transcript
+    /// lines synchronously inside the ACP loop. Pre-existing `alive`
+    /// subagents, newly spawned subagents, and later revivals of seeded
+    /// subagents are still mirrored normally on subsequent `poll()` calls.
+    pub(super) fn seed_existing_terminal_children(&mut self) {
+        if !self.root_initialized {
+            self.root_transcript_fingerprint = self
+                .safe_transcript_path(&self.root_session_id)
+                .and_then(|path| file_fingerprint(&path));
+            self.root_initialized = true;
+        }
+        let mut outcome = PollOutcome::default();
+        let mut visited = HashSet::new();
+        visited.insert(self.root_session_id.clone());
+        let root = self.root_session_id.clone();
+        self.scan_parent(&root, 0, true, &mut visited, &mut outcome);
+    }
+
     pub(super) fn poll(&mut self) -> PollOutcome {
         let mut outcome = PollOutcome::default();
 
@@ -224,7 +250,7 @@ impl AntigravitySubagentBridge {
         let mut visited = HashSet::new();
         visited.insert(self.root_session_id.clone());
         let root = self.root_session_id.clone();
-        self.scan_parent(&root, 0, &mut visited, &mut outcome);
+        self.scan_parent(&root, 0, false, &mut visited, &mut outcome);
 
         outcome.has_alive_subagents = self.children.values().any(|child| child.alive);
         outcome.active_children = self
@@ -244,6 +270,7 @@ impl AntigravitySubagentBridge {
         &mut self,
         parent_id: &str,
         depth: usize,
+        seed_terminal_only: bool,
         visited: &mut HashSet<String>,
         outcome: &mut PollOutcome,
     ) {
@@ -307,13 +334,14 @@ impl AntigravitySubagentBridge {
                 raw_state,
                 swarm_member,
                 &parent_inbox,
+                seed_terminal_only,
                 outcome,
             );
             discovered_children.push(child_id);
         }
 
         for child_id in discovered_children {
-            self.scan_parent(&child_id, depth + 1, visited, outcome);
+            self.scan_parent(&child_id, depth + 1, seed_terminal_only, visited, outcome);
         }
     }
 
@@ -326,6 +354,7 @@ impl AntigravitySubagentBridge {
         raw_state: Option<&str>,
         swarm_member: Option<&DiskSwarmMember>,
         parent_inbox: &ParentInboxSummary,
+        seed_terminal_only: bool,
         outcome: &mut PollOutcome,
     ) {
         let (child_messages, child_read_receipts) = self.read_inbox_with_receipts(child_id);
@@ -347,7 +376,11 @@ impl AntigravitySubagentBridge {
         );
 
         let is_new = !self.children.contains_key(child_id);
-        let skip_historical_replay = is_new && !alive && self.already_mirrored.contains(child_id);
+        if seed_terminal_only && (alive || !is_new) {
+            return;
+        }
+        let skip_historical_replay =
+            is_new && !alive && (seed_terminal_only || self.already_mirrored.contains(child_id));
         if is_new {
             self.activity_seq += 1;
             let seq = self.activity_seq;
@@ -1066,11 +1099,17 @@ fn parse_child_transcript_line(
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("agy-child:{child_id}:{}", child.next_tool_seq));
                     let decoded_args = decode_tool_arguments(tc.get("args"));
-                    let is_agena_mcp = is_injected_agena_mcp_tool_name(name);
+                    let wrapped_agena_fn = name
+                        .eq_ignore_ascii_case("call_mcp_tool")
+                        .then(|| extract_call_mcp_tool_agena_function_from_args(&decoded_args))
+                        .flatten();
+                    let is_agena_mcp =
+                        is_injected_agena_mcp_tool_name(name) || wrapped_agena_fn.is_some();
                     if is_agena_mcp {
-                        let mcp_function = extract_agena_mcp_function_name(name);
-                        let target_tool = decoded_args["tool"]
-                            .as_str()
+                        let mcp_function = wrapped_agena_fn
+                            .unwrap_or_else(|| extract_agena_mcp_function_name(name));
+                        let target_tool = extract_target_tool_from_args(&decoded_args)
+                            .as_deref()
                             .and_then(normalize_agena_target_tool);
                         child.next_mcp_hint_seq += 1;
                         if child.recent_mcp_hints.len() >= MAX_MCP_HINTS_PER_CHILD {
@@ -1194,8 +1233,19 @@ fn parse_child_transcript_line(
             }
         }
         _ => {
-            // Tool result step (e.g., GENERIC) paired 1-to-1 with pending_tools.
-            if let Some(pending) = child.pending_tools.pop_front() {
+            // Tool result step (e.g., GENERIC) paired with pending_tools (prefer
+            // explicit tool_call_id match for out-of-order parallel tool calls).
+            let explicit_id = entry["tool_call_id"]
+                .as_str()
+                .or_else(|| entry["toolCallId"].as_str())
+                .or_else(|| entry["id"].as_str())
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
+            let matched = explicit_id
+                .and_then(|id| child.pending_tools.iter().position(|p| p.call_id == id))
+                .and_then(|idx| child.pending_tools.remove(idx))
+                .or_else(|| child.pending_tools.pop_front());
+            if let Some(pending) = matched {
                 let raw_status = entry["status"]
                     .as_str()
                     .unwrap_or_default()
@@ -1980,6 +2030,25 @@ fn read_new_jsonl_lines(path: &Path, offset: u64) -> (u64, Vec<String>) {
     };
     buf.truncate(read_bytes);
     let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+        // If a single JSONL line exceeds MAX_TRANSCRIPT_READ_BYTES, advance past
+        // its terminating newline so subsequent lines are never permanently wedged.
+        if read_bytes == MAX_TRANSCRIPT_READ_BYTES && len - start > MAX_TRANSCRIPT_READ_BYTES as u64
+        {
+            let mut cursor = start + read_bytes as u64;
+            let mut probe = vec![0u8; 64 * 1024];
+            while cursor < len {
+                let Ok(n) = file.read(&mut probe) else {
+                    return (start, Vec::new());
+                };
+                if n == 0 {
+                    break;
+                }
+                if let Some(pos) = probe[..n].iter().position(|&b| b == b'\n') {
+                    return (cursor + pos as u64 + 1, Vec::new());
+                }
+                cursor += n as u64;
+            }
+        }
         // Wait until a complete line has been flushed to disk.
         return (start, Vec::new());
     };
@@ -3212,5 +3281,304 @@ mod tests {
             .map(|(_, u)| u)
             .expect("bad_tc update");
         assert_eq!(bad_update["status"], "failed");
+    }
+
+    #[test]
+    fn seed_existing_terminal_children_skips_historical_replay_but_mirrors_alive_and_revived() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().to_path_buf();
+        let root_id = "11111111-1111-1111-1111-111111111111";
+        let old_done = "22222222-2222-2222-2222-222222222222";
+        let pre_alive = "33333333-3333-3333-3333-333333333333";
+        let newly_spawned = "44444444-4444-4444-4444-444444444444";
+
+        // Pre-existing completed subagent from native Antigravity history.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{old_done}.json")),
+            &json!({ "id": old_done, "title": "Old Done", "state": "SUBAGENT_STATE_COMPLETED" }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(old_done)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "timestamp": "2026-04-01T10:00:00Z",
+                "content": "historical message that must not be replayed"
+            })],
+        );
+
+        // Pre-existing still-running subagent.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{pre_alive}.json")),
+            &json!({ "id": pre_alive, "title": "Pre Alive", "state": "SUBAGENT_STATE_ALIVE" }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(pre_alive)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "timestamp": "2026-04-01T10:01:00Z",
+                "content": "still working"
+            })],
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data.clone(), root_id.to_owned(), HashSet::new());
+        bridge.seed_existing_terminal_children();
+
+        let first = bridge.poll();
+        assert!(
+            !first.updates.iter().any(|(src, _)| src == old_done),
+            "pre-existing terminal child must not replay historical updates: {:?}",
+            first.updates
+        );
+        assert!(
+            first
+                .updates
+                .iter()
+                .any(|(src, u)| { src == pre_alive && u["sessionUpdate"] == "agent_message" }),
+            "pre-existing alive child must still be mirrored"
+        );
+
+        // Newly spawned child (even if already completed before poll) must be mirrored.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{newly_spawned}.json")),
+            &json!({ "id": newly_spawned, "title": "New Child", "state": "SUBAGENT_STATE_COMPLETED" }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(newly_spawned)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "timestamp": "2026-04-01T10:02:00Z",
+                "content": "brand new work"
+            })],
+        );
+
+        // Reviving the seeded historical child mirrors only newly appended lines.
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{old_done}.json")),
+            &json!({ "id": old_done, "title": "Old Done", "state": "SUBAGENT_STATE_ALIVE" }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(old_done)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "timestamp": "2026-04-01T10:03:00Z",
+                "content": "revived turn message"
+            })],
+        );
+
+        let second = bridge.poll();
+        assert!(
+            second.updates.iter().any(|(src, u)| {
+                src == newly_spawned
+                    && u["sessionUpdate"] == "agent_message"
+                    && u["content"][0]["text"] == "brand new work"
+            }),
+            "newly spawned child must be mirrored"
+        );
+        let old_messages: Vec<&str> = second
+            .updates
+            .iter()
+            .filter(|(src, u)| src == old_done && u["sessionUpdate"] == "agent_message")
+            .filter_map(|(_, u)| u["content"][0]["text"].as_str())
+            .collect();
+        assert_eq!(old_messages, vec!["revived turn message"]);
+    }
+
+    #[test]
+    fn child_transcript_recognizes_call_mcp_tool_wrapper_for_agena() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().to_path_buf();
+        let root_id = "11111111-1111-1111-1111-111111111111";
+        let child_id = "55555555-5555-5555-5555-555555555555";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({ "id": child_id, "title": "MCP Child", "state": "SUBAGENT_STATE_ALIVE" }),
+        );
+        append_jsonl(
+            &app_data
+                .join("brain")
+                .join(child_id)
+                .join(".system_generated/logs/transcript.jsonl"),
+            &[json!({
+                "type": "PLANNER_RESPONSE",
+                "timestamp": "2026-04-01T10:00:00Z",
+                "tool_calls": [
+                    {
+                        "id": "tc-agena",
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": "agena",
+                            "ToolName": "tools_call",
+                            "Arguments": { "tool": "agena.shell.exec", "input": { "command": "ls" } }
+                        }
+                    },
+                    {
+                        "id": "tc-other",
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": "github",
+                            "ToolName": "tools_call",
+                            "Arguments": {}
+                        }
+                    }
+                ]
+            })],
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data, root_id.to_owned(), HashSet::new());
+        let outcome = bridge.poll();
+
+        assert!(
+            !outcome
+                .updates
+                .iter()
+                .any(|(src, u)| { src == child_id && u["toolCallId"] == "tc-agena" }),
+            "Agena call_mcp_tool wrapper must be suppressed from visible child tool cards"
+        );
+        assert!(
+            outcome.updates.iter().any(|(src, u)| {
+                src == child_id
+                    && u["sessionUpdate"] == "tool_call"
+                    && u["toolCallId"] == "tc-other"
+            }),
+            "third-party call_mcp_tool must still be emitted as a normal child tool call"
+        );
+        let child_info = outcome
+            .active_children
+            .iter()
+            .find(|c| c.native_id == child_id)
+            .unwrap();
+        assert_eq!(child_info.recent_mcp_hints.len(), 1);
+        assert_eq!(child_info.recent_mcp_hints[0].mcp_function, "tools_call");
+        assert_eq!(
+            child_info.recent_mcp_hints[0].target_tool.as_deref(),
+            Some("shell.exec")
+        );
+    }
+
+    #[test]
+    fn out_of_order_tool_results_match_by_id_and_oversized_line_does_not_wedge_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().to_path_buf();
+        let root_id = "11111111-1111-1111-1111-111111111111";
+        let child_id = "66666666-6666-6666-6666-666666666666";
+
+        write_json(
+            &app_data
+                .join("brain")
+                .join(root_id)
+                .join(".system_generated/subagents")
+                .join(format!("{child_id}.json")),
+            &json!({ "id": child_id, "title": "Parallel Child", "state": "SUBAGENT_STATE_ALIVE" }),
+        );
+        let transcript_path = app_data
+            .join("brain")
+            .join(child_id)
+            .join(".system_generated/logs/transcript.jsonl");
+        append_jsonl(
+            &transcript_path,
+            &[
+                json!({
+                    "type": "PLANNER_RESPONSE",
+                    "timestamp": "2026-04-01T10:00:00Z",
+                    "tool_calls": [
+                        {
+                            "id": "tc-agena-first",
+                            "name": "call_mcp_tool",
+                            "args": { "ServerName": "agena", "ToolName": "plugins_list", "Arguments": {} }
+                        },
+                        {
+                            "id": "tc-visible-second",
+                            "name": "read_file",
+                            "args": { "path": "README.md" }
+                        }
+                    ]
+                }),
+                // Second tool finishes before the first one.
+                json!({
+                    "type": "GENERIC",
+                    "tool_call_id": "tc-visible-second",
+                    "status": "DONE",
+                    "content": "readme contents"
+                }),
+                json!({
+                    "type": "GENERIC",
+                    "tool_call_id": "tc-agena-first",
+                    "status": "DONE",
+                    "content": "plugins json"
+                }),
+            ],
+        );
+
+        let mut bridge =
+            AntigravitySubagentBridge::new(app_data, root_id.to_owned(), HashSet::new());
+        let outcome = bridge.poll();
+
+        assert!(
+            outcome.updates.iter().any(|(src, u)| {
+                src == child_id
+                    && u["sessionUpdate"] == "tool_call_update"
+                    && u["toolCallId"] == "tc-visible-second"
+                    && u["status"] == "completed"
+            }),
+            "out-of-order visible tool result must still complete tc-visible-second"
+        );
+        assert!(
+            !outcome
+                .updates
+                .iter()
+                .any(|(src, u)| { src == child_id && u["toolCallId"] == "tc-agena-first" }),
+            "suppressed Agena MCP tool result must remain hidden"
+        );
+
+        // Verify read_new_jsonl_lines skips a >4 MiB single line without wedging subsequent lines.
+        let oversized_path = dir.path().join("oversized.jsonl");
+        let mut f = std::fs::File::create(&oversized_path).unwrap();
+        let big = "x".repeat(MAX_TRANSCRIPT_READ_BYTES + 1024);
+        writeln!(f, r#"{{"blob":"{big}"}}"#).unwrap();
+        writeln!(f, r#"{{"type":"PLANNER_RESPONSE","content":"after big"}}"#).unwrap();
+        drop(f);
+
+        let (offset_after_skip, first_lines) = read_new_jsonl_lines(&oversized_path, 0);
+        assert!(first_lines.is_empty());
+        assert!(offset_after_skip > MAX_TRANSCRIPT_READ_BYTES as u64);
+
+        let (_, next_lines) = read_new_jsonl_lines(&oversized_path, offset_after_skip);
+        assert_eq!(next_lines.len(), 1);
+        assert!(next_lines[0].contains("after big"));
     }
 }

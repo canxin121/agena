@@ -75,74 +75,76 @@ impl PersistentStdio {
         typed: bool,
         relay_socket: Option<&std::path::Path>,
     ) -> Result<Self, AppError> {
-    let command = std::env::current_exe()?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| {
-            AppError::Config("The Agena executable path must be UTF-8 to use ACP stdio MCP.".into())
-        })?;
-    let (listener, address) = match relay_socket {
-        #[cfg(unix)]
-        Some(path) => {
-            let address = path
-                .to_str()
-                .ok_or_else(|| AppError::Config("The ACP MCP relay path must be UTF-8.".into()))?;
-            (
-                Listener::Unix(tokio::net::UnixListener::bind(path)?),
-                format!("{}{address}", agena_mcp_server::stdio_relay::UNIX_PREFIX),
-            )
+        let command = std::env::current_exe()?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| {
+                AppError::Config(
+                    "The Agena executable path must be UTF-8 to use ACP stdio MCP.".into(),
+                )
+            })?;
+        let (listener, address) = match relay_socket {
+            #[cfg(unix)]
+            Some(path) => {
+                let address = path.to_str().ok_or_else(|| {
+                    AppError::Config("The ACP MCP relay path must be UTF-8.".into())
+                })?;
+                (
+                    Listener::Unix(tokio::net::UnixListener::bind(path)?),
+                    format!("{}{address}", agena_mcp_server::stdio_relay::UNIX_PREFIX),
+                )
+            }
+            #[cfg(windows)]
+            Some(path) => {
+                let name = path.to_str().ok_or_else(|| {
+                    AppError::Config("The ACP MCP named pipe must be UTF-8.".into())
+                })?;
+                let server = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create(name)?;
+                (
+                    Listener::Pipe {
+                        name: name.to_owned(),
+                        server,
+                    },
+                    name.to_owned(),
+                )
+            }
+            #[cfg(not(any(unix, windows)))]
+            Some(_) => {
+                return Err(AppError::Config(
+                    "The ACP MCP path relay needs a supported local IPC transport.".into(),
+                ));
+            }
+            None => {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+                let address = listener.local_addr()?.to_string();
+                (Listener::Loopback(listener), address)
+            }
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut descriptor = json!({
+            "name": "agena", "command": command, "args": [WORKER_ARG, address],
+            "env": [{"name": TOKEN_ENV, "value": token}]
+        });
+        if typed {
+            descriptor["type"] = json!("stdio");
         }
-        #[cfg(windows)]
-        Some(path) => {
-            let name = path
-                .to_str()
-                .ok_or_else(|| AppError::Config("The ACP MCP named pipe must be UTF-8.".into()))?;
-            let server = ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create(name)?;
-            (
-                Listener::Pipe {
-                    name: name.to_owned(),
-                    server,
-                },
-                name.to_owned(),
-            )
-        }
-        #[cfg(not(any(unix, windows)))]
-        Some(_) => {
-            return Err(AppError::Config(
-                "The ACP MCP path relay needs a supported local IPC transport.".into(),
-            ));
-        }
-        None => {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-            let address = listener.local_addr()?.to_string();
-            (Listener::Loopback(listener), address)
-        }
-    };
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let mut descriptor = json!({
-        "name": "agena", "command": command, "args": [WORKER_ARG, address],
-        "env": [{"name": TOKEN_ENV, "value": token}]
-    });
-    if typed {
-        descriptor["type"] = json!("stdio");
-    }
-    let shutdown = CancellationToken::new();
-    let active: ActiveBackendSlot = Arc::new(std::sync::RwLock::new(None));
-    let server = tokio::spawn(serve(
-        listener,
-        SwitchableBackend(active.clone()),
-        token,
-        shutdown.clone(),
-    ));
-    Ok(Self {
-        descriptor,
-        active,
-        shutdown,
-        server,
-    })
+        let shutdown = CancellationToken::new();
+        let active: ActiveBackendSlot = Arc::new(std::sync::RwLock::new(None));
+        let server = tokio::spawn(serve(
+            listener,
+            SwitchableBackend(active.clone()),
+            token,
+            shutdown.clone(),
+        ));
+        Ok(Self {
+            descriptor,
+            active,
+            shutdown,
+            server,
+        })
     }
 
     pub(super) fn attach(&self, backend: Backend) -> PersistentLease {

@@ -115,8 +115,7 @@ impl Transcript {
             && matches!(
                 update["sessionUpdate"].as_str(),
                 Some("subagent_update" | "subagent_state_update" | "subagent_removed")
-            )
-        {
+            ) {
             Some(
                 self.state
                     .details
@@ -485,12 +484,7 @@ impl Transcript {
         let Some(slot) = self.tools.get_mut(&key) else {
             return Ok(());
         };
-        let phase = match update["status"].as_str() {
-            Some("completed") => Some(ToolPhase::Succeeded),
-            Some("failed") => Some(ToolPhase::Failed),
-            Some("cancelled") => Some(ToolPhase::Cancelled),
-            _ => None,
-        };
+        let phase = super::acp_tool_status_phase(update["status"].as_str());
         if let Some(phase) = phase {
             if child.is_none() {
                 turn.note_root_mcp_tool_finish(id);
@@ -2075,7 +2069,10 @@ mod tests {
     }
 }
 
-fn external_native_tool_key(agent_id: &str, tool_title: &str) -> Option<agena_plugin_host::ToolKey> {
+fn external_native_tool_key(
+    agent_id: &str,
+    tool_title: &str,
+) -> Option<agena_plugin_host::ToolKey> {
     let sanitize = |raw: &str, fallback: &str| -> String {
         let mut out = String::new();
         let mut last_sep = true;
@@ -2108,7 +2105,10 @@ async fn notify_external_native_tool_hooks(
 ) {
     // Injected Agena MCP tools already run full tool.before/tool.after/tool.failure
     // hooks inside ToolExecutor; never double-fire them here.
-    if super::is_injected_agena_mcp_tool_name(tool_title) {
+    if super::is_injected_agena_mcp_tool_name(tool_title)
+        || (tool_title.eq_ignore_ascii_case("call_mcp_tool")
+            && super::extract_call_mcp_tool_agena_function_from_args(&raw_input).is_some())
+    {
         return;
     }
     let plugins = turn.executor.plugin_manager();

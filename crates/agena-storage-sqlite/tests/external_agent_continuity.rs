@@ -356,3 +356,175 @@ async fn failed_uncommitted_turn_clears_transient_state_but_preserves_session_op
     assert!(state.details.is_empty());
     assert!(state.cursor_tail.is_none());
 }
+
+#[tokio::test]
+async fn mirrored_external_subagent_allows_terminal_refinement_while_native_stays_immutable() {
+    let runtime = open_acp_kernel().await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .ensure_id("/workspace/subagent-terminal")
+        .await
+        .unwrap();
+
+    let parent = runtime
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Antigravity Root".into(),
+            SessionConfiguration {
+                external_agent: Some(ExternalAgent::Antigravity),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    let base_agent = SessionAgentConfiguration {
+        name: "child_one".into(),
+        assignment: agena_domain::AgentAssignment::default(),
+        limits: Default::default(),
+        status: agena_domain::AgentStatus::Completed,
+        started_at_ms: Some(1_000),
+        finished_at_ms: Some(2_000),
+        origin_message_id: None,
+        failure: None,
+    };
+
+    // Mirrored external-agent subagent: terminal outcome refinement is permitted.
+    let mirrored_child = runtime
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Mirrored Child".into(),
+            SessionConfiguration {
+                parent_session_id: Some(parent),
+                relation_kind: agena_domain::SessionRelationKind::Subagent,
+                external_agent: Some(ExternalAgent::Antigravity),
+                agent: Some(base_agent.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    let mut cancelled_agent = base_agent.clone();
+    cancelled_agent.status = agena_domain::AgentStatus::Cancelled;
+    runtime
+        .ports
+        .sessions
+        .configure(
+            RequestId::new(),
+            mirrored_child,
+            SessionConfigurationChange {
+                agent: Some(Some(cancelled_agent.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("mirrored external subagent should allow Completed -> Cancelled refinement");
+
+    let mut failed_agent = cancelled_agent.clone();
+    failed_agent.status = agena_domain::AgentStatus::Failed;
+    failed_agent.failure = Some(agena_failure::Failure::new(
+        agena_failure::FailureCode::new("external_agent.subagent_failed"),
+        agena_failure::FailureCategory::DependencyUnavailable,
+        agena_failure::FailureResponsibility::Dependency,
+        agena_failure::RetryDirective::Never,
+        agena_failure::RecoveryDirective::None,
+        agena_failure::FailureImpact::OperationFailed,
+        agena_failure::UserPresentation::validated_with_context(
+            "external_agent.subagent_failed",
+            "subagent failed on disk",
+        ),
+    ));
+    runtime
+        .ports
+        .sessions
+        .configure(
+            RequestId::new(),
+            mirrored_child,
+            SessionConfigurationChange {
+                agent: Some(Some(failed_agent.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("mirrored external subagent should allow terminal failure refinement");
+
+    let stored = runtime
+        .ports
+        .reader
+        .configuration(mirrored_child)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored.agent.as_ref().map(|a| a.status),
+        Some(agena_domain::AgentStatus::Failed)
+    );
+
+    // Agent identity remains strictly immutable even for mirrored external subagents.
+    let mut renamed = failed_agent.clone();
+    renamed.name = "renamed_child".into();
+    let rename_err = runtime
+        .ports
+        .sessions
+        .configure(
+            RequestId::new(),
+            mirrored_child,
+            SessionConfigurationChange {
+                agent: Some(Some(renamed)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(rename_err, KernelError::Conflict(_)));
+
+    // Native Agena subagent (external_agent = None) keeps strict terminal immutability.
+    let mut native_base = base_agent;
+    native_base.name = "child_two".into();
+    let mut native_cancelled = native_base.clone();
+    native_cancelled.status = agena_domain::AgentStatus::Cancelled;
+    let native_child = runtime
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Native Child".into(),
+            SessionConfiguration {
+                parent_session_id: Some(parent),
+                relation_kind: agena_domain::SessionRelationKind::Subagent,
+                external_agent: None,
+                agent: Some(native_base),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    let native_err = runtime
+        .ports
+        .sessions
+        .configure(
+            RequestId::new(),
+            native_child,
+            SessionConfigurationChange {
+                agent: Some(Some(native_cancelled)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(native_err, KernelError::Conflict(_)));
+}

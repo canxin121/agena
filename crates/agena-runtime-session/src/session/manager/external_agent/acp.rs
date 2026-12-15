@@ -2167,11 +2167,15 @@ impl AcpClient {
         {
             Some(match self.antigravity_bridges.remove(root) {
                 Some(existing) => existing,
-                None => antigravity::AntigravitySubagentBridge::new(
-                    app_data_dir,
-                    root.to_owned(),
-                    turn.mirrored_subagent_ids().await,
-                ),
+                None => {
+                    let mut bridge = antigravity::AntigravitySubagentBridge::new(
+                        app_data_dir,
+                        root.to_owned(),
+                        turn.mirrored_subagent_ids().await,
+                    );
+                    bridge.seed_existing_terminal_children();
+                    bridge
+                }
             })
         } else {
             None
@@ -2220,10 +2224,10 @@ impl AcpClient {
                     let final_poll = bridge.poll();
                     turn.update_antigravity_children(final_poll.active_children);
                     for (source, update) in final_poll.updates {
-                        turn.update_native(root, &source, &update).await?;
+                        apply_native_session_update(turn, root, &source, &update).await?;
                     }
                     for (source, update) in bridge.settle_alive_as_idle() {
-                        turn.update_native(root, &source, &update).await?;
+                        apply_native_session_update(turn, root, &source, &update).await?;
                     }
                     turn.update_antigravity_children(Vec::new());
                     self.antigravity_bridges.insert(root.to_owned(), bridge);
@@ -2369,7 +2373,8 @@ impl AcpClient {
                                     if let Some(inactivity) = &mut inactivity {
                                         inactivity.observe_update(source == root, &update);
                                     }
-                                    turn.update_native(root, &source, &update).await?;
+                                    apply_native_session_update(turn, root, &source, &update)
+                                        .await?;
                                 }
                                 continue;
                             }
@@ -2386,10 +2391,12 @@ impl AcpClient {
                                 let final_poll = bridge.poll();
                                 turn.update_antigravity_children(final_poll.active_children);
                                 for (source, update) in final_poll.updates {
-                                    turn.update_native(root, &source, &update).await?;
+                                    apply_native_session_update(turn, root, &source, &update)
+                                        .await?;
                                 }
                                 for (source, update) in bridge.settle_alive_as_idle() {
-                                    turn.update_native(root, &source, &update).await?;
+                                    apply_native_session_update(turn, root, &source, &update)
+                                        .await?;
                                 }
                                 turn.update_antigravity_children(Vec::new());
                                 self.antigravity_bridges.insert(root.to_owned(), bridge);
@@ -2433,7 +2440,7 @@ impl AcpClient {
                             if let Some(inactivity) = &mut inactivity {
                                 inactivity.observe_update(source == root, &update);
                             }
-                            turn.update_native(root, &source, &update).await?;
+                            apply_native_session_update(turn, root, &source, &update).await?;
                         }
                     }
                     continue;
@@ -2734,7 +2741,7 @@ impl AcpClient {
                                     if let Some(inactivity) = &mut inactivity {
                                         inactivity.observe_update(src == *root, &synth);
                                     }
-                                    turn.update_native(root, &src, &synth).await?;
+                                    apply_native_session_update(turn, root, &src, &synth).await?;
                                 }
                             }
                             let accepted_session = session == *root
@@ -2786,7 +2793,7 @@ impl AcpClient {
                                 .await
                                 .map_err(super::kernel_error)?;
                             }
-                            turn.update_native(root, session, &update).await?;
+                            apply_native_session_update(turn, root, session, &update).await?;
                         }
                         SessionUpdates::Replay(replay, expected) => {
                             replay.update(expected, session, &update, v2)?;
@@ -3898,6 +3905,28 @@ impl AcpClient {
         }
         if let Err(error) = self.child.terminate(Duration::from_millis(500)).await {
             tracing::debug!(%error, "external agent process cleanup");
+        }
+    }
+}
+
+async fn apply_native_session_update(
+    turn: &ExternalTurn,
+    root: &str,
+    source: &str,
+    update: &Value,
+) -> Result<(), AppError> {
+    match turn.update_native(root, source, update).await {
+        Ok(()) => Ok(()),
+        Err(error) if source == root || matches!(error, AppError::Cancelled) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                root_session = root,
+                subagent_session = source,
+                update_kind = update["sessionUpdate"].as_str().unwrap_or("unknown"),
+                error = %error,
+                "ignoring non-fatal Antigravity subagent mirror update error"
+            );
+            Ok(())
         }
     }
 }

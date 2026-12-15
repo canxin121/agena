@@ -923,8 +923,10 @@ impl McpSubagentRouter {
             self.note_root_mcp_tool_finish(call_id);
             return;
         }
+        let wrapped_name = extract_call_mcp_tool_agena_function(update);
+        let resolved_name = wrapped_name.as_deref().or(name);
         let target_tool = extract_acp_mcp_target_tool(update);
-        self.note_root_mcp_tool_start(call_id, name, target_tool);
+        self.note_root_mcp_tool_start(call_id, resolved_name, target_tool.as_deref());
     }
 
     fn note_root_mcp_tool_finish(&self, call_id: &str) {
@@ -1093,20 +1095,64 @@ impl McpSubagentRouter {
     }
 }
 
-fn is_terminal_acp_tool_status(update: &Value) -> bool {
-    matches!(
-        update["status"].as_str(),
-        Some("completed" | "failed" | "cancelled")
-    )
+pub(super) fn acp_tool_status_phase(status: Option<&str>) -> Option<ToolPhase> {
+    match status?.trim().to_ascii_lowercase().as_str() {
+        "completed" | "succeeded" | "success" => Some(ToolPhase::Succeeded),
+        "failed" | "error" => Some(ToolPhase::Failed),
+        "cancelled" | "canceled" => Some(ToolPhase::Cancelled),
+        _ => None,
+    }
 }
 
-fn extract_acp_mcp_target_tool(update: &Value) -> Option<&str> {
-    for pointer in ["/rawInput/tool", "/args/tool", "/input/tool"] {
-        if let Some(tool) = update
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|tool| !tool.is_empty())
+fn is_terminal_acp_tool_status(update: &Value) -> bool {
+    acp_tool_status_phase(update["status"].as_str()).is_some()
+}
+
+fn decode_json_object_value(
+    value: &Value,
+) -> Option<std::borrow::Cow<'_, serde_json::Map<String, Value>>> {
+    if let Some(map) = value.as_object() {
+        return Some(std::borrow::Cow::Borrowed(map));
+    }
+    let text = value.as_str()?.trim();
+    if !text.starts_with('{') {
+        return None;
+    }
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(map) => Some(std::borrow::Cow::Owned(map)),
+        _ => None,
+    }
+}
+
+pub(super) fn extract_target_tool_from_args(args: &Value) -> Option<String> {
+    let map = decode_json_object_value(args)?;
+    if let Some(tool) = map
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|tool| !tool.is_empty())
+    {
+        return Some(tool.to_owned());
+    }
+    for nested_key in ["Arguments", "arguments"] {
+        if let Some(nested) = map.get(nested_key)
+            && let Some(nested_map) = decode_json_object_value(nested)
+            && let Some(tool) = nested_map
+                .get("tool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|tool| !tool.is_empty())
+        {
+            return Some(tool.to_owned());
+        }
+    }
+    None
+}
+
+fn extract_acp_mcp_target_tool(update: &Value) -> Option<String> {
+    for pointer in ["/rawInput", "/args", "/input"] {
+        if let Some(args) = update.pointer(pointer)
+            && let Some(tool) = extract_target_tool_from_args(args)
         {
             return Some(tool);
         }
@@ -1822,6 +1868,56 @@ fn meta_matches_injected_agena_mcp(meta: &Value) -> bool {
     false
 }
 
+pub(super) fn extract_call_mcp_tool_agena_function_from_args(args: &Value) -> Option<String> {
+    let object = decode_json_object_value(args)?;
+    let server = ["ServerName", "serverName", "server_name", "server"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let tool = ["ToolName", "toolName", "tool_name", "tool"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    if is_injected_agena_mcp_server_name(server)
+        && agena_domain::ToolApiFunction::from_function_name(tool).is_some()
+    {
+        return Some(tool.to_owned());
+    }
+    None
+}
+
+fn extract_call_mcp_tool_agena_function(tool_call: &Value) -> Option<String> {
+    let wrapper_name = [
+        "/name",
+        "/_meta/antigravity/toolName",
+        "/_meta/claudeCode/toolName",
+        "/_meta/toolName",
+    ]
+    .into_iter()
+    .find_map(|pointer| {
+        tool_call
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    });
+    if let Some(name) = wrapper_name
+        && !name.eq_ignore_ascii_case("call_mcp_tool")
+    {
+        return None;
+    }
+    for pointer in ["/rawInput", "/args", "/input"] {
+        if let Some(args) = tool_call.pointer(pointer)
+            && let Some(tool) = extract_call_mcp_tool_agena_function_from_args(args)
+        {
+            return Some(tool);
+        }
+    }
+    None
+}
+
 pub(super) fn is_injected_agena_mcp_tool_call(tool_call: &Value) -> bool {
     if !tool_call.is_object() {
         return false;
@@ -1841,6 +1937,9 @@ pub(super) fn is_injected_agena_mcp_tool_call(tool_call: &Value) -> bool {
         {
             return true;
         }
+    }
+    if extract_call_mcp_tool_agena_function(tool_call).is_some() {
+        return true;
     }
     for pointer in ["/_meta/antigravity", "/_meta/claudeCode", "/_meta"] {
         if let Some(meta) = tool_call.pointer(pointer)
@@ -2614,5 +2713,126 @@ mod permission_tests {
             None
         );
         assert!(start_root.elapsed() < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn call_mcp_tool_wrapper_for_agena_is_detected_auto_approved_and_tracked() {
+        let agena_call = serde_json::json!({
+            "name": "call_mcp_tool",
+            "title": "MCP Tool plugins_list",
+            "args": {
+                "Arguments": {},
+                "ServerName": "agena",
+                "ToolName": "plugins_list"
+            },
+            "rawInput": {
+                "Arguments": {},
+                "ServerName": "agena",
+                "ToolName": "plugins_list"
+            }
+        });
+        assert!(is_injected_agena_mcp_tool_call(&agena_call));
+
+        let disambiguated_call = serde_json::json!({
+            "name": "call_mcp_tool",
+            "title": "MCP Tool tools_call",
+            "rawInput": {
+                "Arguments": {
+                    "tool": "agena.shell.exec",
+                    "input": { "command": "pwd" }
+                },
+                "ServerName": "agena_1a2b3c4d",
+                "ToolName": "tools_call"
+            }
+        });
+        assert!(is_injected_agena_mcp_tool_call(&disambiguated_call));
+        assert_eq!(
+            extract_acp_mcp_target_tool(&disambiguated_call).as_deref(),
+            Some("agena.shell.exec")
+        );
+
+        let third_party_call = serde_json::json!({
+            "name": "call_mcp_tool",
+            "title": "MCP Tool plugins_list",
+            "rawInput": {
+                "Arguments": {},
+                "ServerName": "github",
+                "ToolName": "plugins_list"
+            }
+        });
+        assert!(!is_injected_agena_mcp_tool_call(&third_party_call));
+
+        let agena_perm = serde_json::json!({
+            "toolCall": agena_call,
+            "options": [
+                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "reject-once", "name": "Reject once", "kind": "reject_once" }
+            ]
+        });
+        assert_eq!(
+            auto_approve_agena_mcp_permission(&agena_perm),
+            Some("allow-once")
+        );
+
+        let third_party_perm = serde_json::json!({
+            "toolCall": third_party_call,
+            "options": [
+                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" }
+            ]
+        });
+        assert_eq!(auto_approve_agena_mcp_permission(&third_party_perm), None);
+
+        let router = McpSubagentRouter::default();
+        router.note_root_mcp_tool_from_update("tc-1", Some("call_mcp_tool"), &disambiguated_call);
+        assert!(router.has_root_mcp_in_flight());
+        router.note_root_mcp_tool_from_update(
+            "tc-1",
+            Some("call_mcp_tool"),
+            &serde_json::json!({ "status": "completed" }),
+        );
+        assert!(!router.has_root_mcp_in_flight());
+    }
+
+    #[test]
+    fn call_mcp_tool_handles_double_encoded_json_strings_and_status_variants() {
+        let string_wrapped = serde_json::json!({
+            "name": "call_mcp_tool",
+            "rawInput": r#"{"ServerName":"agena","ToolName":"tools_call","Arguments":"{\"tool\":\"agena.shell.exec\",\"input\":{\"command\":\"pwd\"}}"}"#
+        });
+        assert!(is_injected_agena_mcp_tool_call(&string_wrapped));
+        assert_eq!(
+            extract_acp_mcp_target_tool(&string_wrapped).as_deref(),
+            Some("agena.shell.exec")
+        );
+
+        assert_eq!(
+            acp_tool_status_phase(Some("COMPLETED")),
+            Some(ToolPhase::Succeeded)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("succeeded")),
+            Some(ToolPhase::Succeeded)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("FAILED")),
+            Some(ToolPhase::Failed)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("error")),
+            Some(ToolPhase::Failed)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("CANCELED")),
+            Some(ToolPhase::Cancelled)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("canceled")),
+            Some(ToolPhase::Cancelled)
+        );
+        assert_eq!(
+            acp_tool_status_phase(Some("cancelled")),
+            Some(ToolPhase::Cancelled)
+        );
+        assert_eq!(acp_tool_status_phase(Some("in_progress")), None);
     }
 }

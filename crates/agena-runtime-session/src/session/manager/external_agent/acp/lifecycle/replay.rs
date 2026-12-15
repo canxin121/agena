@@ -213,8 +213,11 @@ fn is_non_terminal_subagent_state(state: &Value) -> bool {
     let raw = state
         .as_str()
         .or_else(|| state.get("state").and_then(Value::as_str))
-        .map(str::trim);
-    matches!(raw, Some("running" | "requires_action"))
+        .map(|s| s.trim().to_ascii_lowercase());
+    matches!(
+        raw.as_deref(),
+        Some("running" | "in_progress" | "requires_action" | "alive" | "subagent_state_alive")
+    )
 }
 
 impl Replay {
@@ -1174,12 +1177,8 @@ impl ReplayTool {
                 "content":items, "locations":fields["locations"], "output":fields["rawOutput"],
             }
         }));
-        let phase = match fields["status"].as_str() {
-            Some("completed") => ToolPhase::Succeeded,
-            Some("failed") => ToolPhase::Failed,
-            Some("cancelled") => ToolPhase::Cancelled,
-            _ => ToolPhase::Interrupted,
-        };
+        let phase = super::super::super::acp_tool_status_phase(fields["status"].as_str())
+            .unwrap_or(ToolPhase::Interrupted);
         tool_part(
             projection.agent.clone(),
             format!("acp:{}", self.id),

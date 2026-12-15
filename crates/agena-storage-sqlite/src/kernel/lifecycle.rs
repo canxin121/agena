@@ -373,6 +373,12 @@ async fn configure(
         {
             return Err(invalid("invalid agent identity"));
         }
+        // Mirrored external-agent subagents observe asynchronous disk/ACP
+        // lifecycle updates that may refine an earlier inferred terminal state
+        // (for example, Completed -> Cancelled or attaching a late Failure
+        // reason) without changing agent identity or run start timestamp.
+        let allow_mirrored_terminal_refinement = original.external_agent.is_some()
+            && next.relation_kind == SessionRelationKind::Subagent;
         if let (Some(old), Some(new)) = (&original.agent, value)
             && (old.name != new.name
                 || old.assignment != new.assignment
@@ -382,7 +388,10 @@ async fn configure(
                     && old != new
                     && !(new.status == agena_domain::AgentStatus::Running
                         && new.started_at_ms > old.started_at_ms
-                        && new.finished_at_ms.is_none())))
+                        && new.finished_at_ms.is_none())
+                    && !(allow_mirrored_terminal_refinement
+                        && new.status.is_terminal()
+                        && old.started_at_ms == new.started_at_ms)))
         {
             return Err(KernelError::Conflict(
                 "agent identity and terminal outcome are immutable".into(),
@@ -2003,7 +2012,9 @@ pub(super) async fn apply(
                 changed_reminders: reminders,
             })
         }
-        KernelCommand::Configure { session, change } => configure(connection, *session, change).await?,
+        KernelCommand::Configure { session, change } => {
+            configure(connection, *session, change).await?
+        }
         KernelCommand::RegisterWorkingDirectory {
             session,
             metadata_version,
@@ -2102,7 +2113,9 @@ pub(super) async fn apply(
         KernelCommand::DetachExternalAgent { session, expected } => {
             super::external_agent::detach(connection, *session, expected).await?
         }
-        KernelCommand::Withdraw { session, message } => withdraw(connection, *session, *message).await?,
+        KernelCommand::Withdraw { session, message } => {
+            withdraw(connection, *session, *message).await?
+        }
         KernelCommand::Truncate {
             session,
             message,

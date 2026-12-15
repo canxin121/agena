@@ -91,8 +91,12 @@ type ActiveBackendSlot = Arc<std::sync::RwLock<Option<Backend>>>;
 ///
 /// Reusing the exact same `127.0.0.1:<port>/mcp` URL and `Authorization` header
 /// across warm-reclaimed turns prevents `agy` from seeing a colliding `"agena"`
-/// MCP server config and spawning suffixed duplicates (`agena_<8hex>`), while
-/// per-turn revocation clears `active` so idle requests receive `401 Unauthorized`.
+/// MCP server config and spawning suffixed duplicates (`agena_<8hex>`).
+///
+/// Between turns `active` is cleared so `SwitchableBackend` refuses any
+/// `call_tool` invocation ("The Agena turn has ended."), while protocol-level
+/// keepalives (`ping`, `tools/list`, Streamable HTTP SSE reconnects) keep
+/// succeeding instead of tripping a fatal `401 Unauthorized` on the client.
 pub(super) struct PersistentHttp {
     descriptor: Value,
     active: ActiveBackendSlot,
@@ -121,8 +125,8 @@ impl PersistentHttp {
             Router::new()
                 .route_service("/mcp", service)
                 .layer(middleware::from_fn_with_state(
-                    (shutdown.clone(), active.clone(), authorization, origin),
-                    authorize_persistent,
+                    (shutdown.clone(), authorization, origin),
+                    authorize,
                 ));
         let server_shutdown = shutdown.clone();
         let server = tokio::spawn(async move {
@@ -412,37 +416,6 @@ impl Bridge {
     }
 }
 
-async fn authorize_persistent(
-    State((shutdown, active, authorization, origin)): State<(
-        CancellationToken,
-        ActiveBackendSlot,
-        String,
-        String,
-    )>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let has_active_turn = active.read().unwrap_or_else(|e| e.into_inner()).is_some();
-    if shutdown.is_cancelled()
-        || !has_active_turn
-        || request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .map(|value| value.as_bytes())
-            != Some(authorization.as_bytes())
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if request
-        .headers()
-        .get(header::ORIGIN)
-        .is_some_and(|value| value.as_bytes() != origin.as_bytes())
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    next.run(request).await
-}
-
 async fn authorize(
     State((closing, authorization, origin)): State<(CancellationToken, String, String)>,
     request: Request,
@@ -603,6 +576,30 @@ impl Backend {
 }
 
 impl ExternalTurn {
+    async fn begin_routed_child_mcp_tool(
+        &self,
+        child_native_id: &str,
+        name: String,
+        input: Value,
+    ) -> Result<Option<super::transcript::subagents::ChildMcpToolTarget>, AppError> {
+        match self
+            .begin_child_mcp_tool(child_native_id, name.clone(), input)
+            .await
+        {
+            Ok(target) => Ok(target),
+            Err(AppError::Cancelled) => Err(AppError::Cancelled),
+            Err(error) => {
+                tracing::warn!(
+                    subagent_session = child_native_id,
+                    tool = %name,
+                    error = %error,
+                    "failed to mirror MCP tool call onto child session; falling back to root session"
+                );
+                Ok(None)
+            }
+        }
+    }
+
     async fn record_protocol_response(
         &self,
         name: String,
@@ -611,7 +608,7 @@ impl ExternalTurn {
     ) -> Result<(), AppError> {
         if let Some(child_native_id) = self.resolve_subagent_mcp_target(&name, None).await
             && let Some(target) = self
-                .begin_child_mcp_tool(&child_native_id, name.clone(), input.clone())
+                .begin_routed_child_mcp_tool(&child_native_id, name.clone(), input.clone())
                 .await?
         {
             return super::super::tool_api::complete_protocol_response(target.tool, Ok(response))
@@ -627,7 +624,9 @@ impl ExternalTurn {
         input: Value,
         cancel: &CancellationToken,
     ) -> Result<(ToolHandle, ToolResult), AppError> {
-        let (_, tool, result) = self.invoke_tool_scoped(invocation, input, cancel, false).await?;
+        let (_, tool, result) = self
+            .invoke_tool_scoped(invocation, input, cancel, false)
+            .await?;
         Ok((tool, result))
     }
 
@@ -646,8 +645,12 @@ impl ExternalTurn {
                 .resolve_subagent_mcp_target("tools_call", Some(&invocation.name))
                 .await
             {
-                self.begin_child_mcp_tool(&child_native_id, invocation.name.clone(), input.clone())
-                    .await?
+                self.begin_routed_child_mcp_tool(
+                    &child_native_id,
+                    invocation.name.clone(),
+                    input.clone(),
+                )
+                .await?
             } else {
                 None
             }
@@ -779,5 +782,62 @@ impl ExternalTurn {
         };
         response.content.extend(images);
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn persistent_http_allows_idle_protocol_handshake_and_rejects_idle_tool_calls() {
+        let server = PersistentHttp::start()
+            .await
+            .expect("start persistent http");
+        let url = server.descriptor["url"].as_str().expect("url").to_owned();
+        let auth = server.descriptor["headers"][0]["value"]
+            .as_str()
+            .expect("auth")
+            .to_owned();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("reqwest client");
+
+        // Unauthorized request must still be rejected with 401.
+        let unauth = client
+            .post(&url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#)
+            .send()
+            .await
+            .expect("unauth request");
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authorized initialize while idle (active == None) must NOT return 401.
+        let init = client
+            .post(&url)
+            .header(header::AUTHORIZATION, &auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#)
+            .send()
+            .await
+            .expect("init request");
+        assert_eq!(init.status(), StatusCode::OK);
+
+        // Direct SwitchableBackend call_tool while detached refuses execution cleanly.
+        let backend = SwitchableBackend(server.active.clone());
+        let result = backend
+            .call_tool(CallToolParams {
+                name: "plugins_list".into(),
+                arguments: Some(json!({})),
+            })
+            .await
+            .expect("idle call_tool returns error payload");
+        assert!(result.is_error);
+
+        server.close().await;
     }
 }

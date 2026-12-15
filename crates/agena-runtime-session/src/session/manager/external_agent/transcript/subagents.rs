@@ -68,7 +68,20 @@ impl ChildMirrors {
         native_id: &str,
         state: &mut ExternalAgentState,
     ) -> Result<(Option<SessionId>, bool), AppError> {
-        if native_id == root {
+        let mut visiting = BTreeSet::new();
+        self.ensure_session_inner(turn, root, native_id, state, &mut visiting)
+            .await
+    }
+
+    async fn ensure_session_inner(
+        &mut self,
+        turn: &ExternalTurn,
+        root: &str,
+        native_id: &str,
+        state: &mut ExternalAgentState,
+        visiting: &mut BTreeSet<String>,
+    ) -> Result<(Option<SessionId>, bool), AppError> {
+        if native_id == root || !visiting.insert(native_id.to_owned()) {
             return Ok((None, false));
         }
         let Some(child) = state.details.subagents.get(native_id).cloned() else {
@@ -107,15 +120,18 @@ impl ChildMirrors {
             return Ok((Some(sid), false));
         }
 
-        let parent_session_id =
-            if child.parent_id != root && state.details.subagents.contains_key(&child.parent_id) {
-                Box::pin(self.ensure_session(turn, root, &child.parent_id, state))
-                    .await?
-                    .0
-                    .unwrap_or(turn.control.session)
-            } else {
-                turn.control.session
-            };
+        let parent_session_id = if child.parent_id != root
+            && child.parent_id != native_id
+            && !visiting.contains(&child.parent_id)
+            && state.details.subagents.contains_key(&child.parent_id)
+        {
+            Box::pin(self.ensure_session_inner(turn, root, &child.parent_id, state, visiting))
+                .await?
+                .0
+                .unwrap_or(turn.control.session)
+        } else {
+            turn.control.session
+        };
 
         let parent_meta = read_with_busy_retry(parent_session_id, "acp_subagent_parent", || {
             turn.manager.kernel().reader.metadata(parent_session_id)
@@ -124,45 +140,61 @@ impl ChildMirrors {
 
         let now_ms = unix_now_ms();
         let name = subagent_display_name(native_id, &child);
-        let agent_config = build_agent_config(native_id, &child, now_ms);
+        let mut agent_config = build_agent_config(native_id, &child, now_ms);
         // Mirrored ACP subagent sessions are persisted with both
         // `SessionRelationKind::Subagent` and `external_agent: Some(...)` so
         // prompt submission, execution, and lifecycle status APIs enforce
         // read-only mirror semantics (`continue_conversation: false`).
-        let configuration = SessionConfiguration {
+        let mut configuration = SessionConfiguration {
             parent_session_id: Some(parent_session_id),
             relation_kind: SessionRelationKind::Subagent,
             external_agent: Some(turn.agent.clone()),
             agent: Some(agent_config.clone()),
             ..Default::default()
         };
-        let command = RequestId::new();
-        let created = persist(|| async {
-            match parent_meta.workspace_id {
-                Some(workspace_id) => {
-                    turn.manager
-                        .kernel()
-                        .sessions
-                        .create_configured(
-                            command,
-                            workspace_id,
-                            name.clone(),
-                            configuration.clone(),
-                        )
-                        .await
-                }
-                None => {
-                    turn.manager
-                        .kernel()
-                        .sessions
-                        .create_global(command, name.clone(), configuration.clone())
-                        .await
-                }
+        let create_attempt = |configuration: SessionConfiguration| {
+            let command = RequestId::new();
+            let name = name.clone();
+            let workspace_id = parent_meta.workspace_id;
+            async move {
+                persist(|| async {
+                    match workspace_id {
+                        Some(workspace_id) => {
+                            turn.manager
+                                .kernel()
+                                .sessions
+                                .create_configured(
+                                    command,
+                                    workspace_id,
+                                    name.clone(),
+                                    configuration.clone(),
+                                )
+                                .await
+                        }
+                        None => {
+                            turn.manager
+                                .kernel()
+                                .sessions
+                                .create_global(command, name.clone(), configuration.clone())
+                                .await
+                        }
+                    }
+                })
+                .await
             }
-        })
-        .await
-        .map_err(kernel_error)?
-        .value;
+        };
+        let created = match create_attempt(configuration.clone()).await {
+            Ok(receipt) => receipt.value,
+            Err(error) if error.to_string().contains("UNIQUE constraint failed") => {
+                agent_config.name = disambiguated_subagent_identity_name(native_id);
+                configuration.agent = Some(agent_config.clone());
+                create_attempt(configuration)
+                    .await
+                    .map_err(kernel_error)?
+                    .value
+            }
+            Err(error) => return Err(kernel_error(error)),
+        };
 
         let child_session_id = created.id;
         if turn.manager.is_acp_scope() {
@@ -232,15 +264,27 @@ impl ChildMirrors {
                 agent: Some(Some(next_agent.clone())),
                 ..Default::default()
             };
-            persist(|| {
+            match persist(|| {
                 turn.manager
                     .kernel()
                     .sessions
                     .configure(command, mirror.session_id, change.clone())
             })
             .await
-            .map_err(kernel_error)?;
-            mirror.agent_config = next_agent;
+            {
+                Ok(_) => {
+                    mirror.agent_config = next_agent;
+                }
+                Err(agena_storage::kernel::KernelError::Conflict(reason)) => {
+                    tracing::warn!(
+                        session_id = mirror.session_id.get(),
+                        native_id,
+                        reason = %reason,
+                        "skipping conflicting mirrored subagent configuration update"
+                    );
+                }
+                Err(error) => return Err(kernel_error(error)),
+            }
         }
 
         if next_status.is_terminal() {
@@ -389,12 +433,9 @@ impl ChildMirrors {
         let Some(slot) = run.tools.get_mut(&key) else {
             return Ok(state_changed);
         };
-        let phase = match update["status"].as_str() {
-            Some("completed") => Some(ToolPhase::Succeeded),
-            Some("failed") => Some(ToolPhase::Failed),
-            Some("cancelled") => Some(ToolPhase::Cancelled),
-            _ => None,
-        };
+        let phase = crate::session::manager::external_agent::acp_tool_status_phase(
+            update["status"].as_str(),
+        );
         if let Some(phase) = phase {
             if let Some(tool) = slot.take() {
                 tool.finish_for_session(turn, target_session, &state.details, phase, false)
@@ -774,16 +815,17 @@ fn subagent_display_name(native_id: &str, child: &ExternalAgentSubagent) -> Stri
 }
 
 fn subagent_identity_name(native_id: &str) -> String {
-    let mut slug = String::with_capacity(native_id.len().min(64));
+    if native_id.len() > 64 {
+        return disambiguated_subagent_identity_name(native_id);
+    }
+    let mut slug = String::with_capacity(native_id.len());
     for byte in native_id.bytes() {
         let ch = match byte {
             b'a'..=b'z' | b'0'..=b'9' => byte as char,
             b'A'..=b'Z' => (byte + 32) as char,
             _ => '_',
         };
-        if slug.len() < 64 {
-            slug.push(ch);
-        }
+        slug.push(ch);
     }
     let trimmed = slug.trim_matches('_');
     if trimmed.is_empty()
@@ -799,6 +841,36 @@ fn subagent_identity_name(native_id: &str) -> String {
         prefixed
     } else {
         trimmed.to_owned()
+    }
+}
+
+fn disambiguated_subagent_identity_name(native_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    hash.update(native_id.as_bytes());
+    let digest = hex::encode(hash.finalize());
+    let suffix = &digest[..8];
+
+    let mut slug = String::with_capacity(55);
+    for byte in native_id.bytes() {
+        let ch = match byte {
+            b'a'..=b'z' | b'0'..=b'9' => byte as char,
+            b'A'..=b'Z' => (byte + 32) as char,
+            _ => '_',
+        };
+        if slug.len() < 55 {
+            slug.push(ch);
+        }
+    }
+    let trimmed = slug.trim_matches('_');
+    if trimmed.is_empty()
+        || matches!(trimmed, "parent" | "self")
+        || trimmed.bytes().all(|b| b.is_ascii_digit())
+    {
+        format!("acp_{suffix}")
+    } else {
+        format!("{trimmed}_{suffix}")
     }
 }
 
@@ -856,12 +928,28 @@ fn reconcile_agent_config(
 
 fn map_subagent_status(state: Option<&str>) -> AgentStatus {
     match state.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("running" | "in_progress" | "requires_action") | None => AgentStatus::Running,
-        Some("idle" | "completed" | "complete" | "done" | "end_turn" | "succeeded") => {
-            AgentStatus::Completed
-        }
-        Some("failed" | "error") => AgentStatus::Failed,
-        Some("cancelled" | "canceled" | "stopped") => AgentStatus::Cancelled,
+        Some("running" | "in_progress" | "requires_action" | "alive" | "subagent_state_alive")
+        | None => AgentStatus::Running,
+        Some(
+            "idle"
+            | "completed"
+            | "complete"
+            | "done"
+            | "end_turn"
+            | "succeeded"
+            | "subagent_state_completed"
+            | "subagent_state_idle",
+        ) => AgentStatus::Completed,
+        Some("failed" | "error" | "subagent_state_failed") => AgentStatus::Failed,
+        Some(
+            "cancelled"
+            | "canceled"
+            | "stopped"
+            | "aborted"
+            | "subagent_state_cancelled"
+            | "subagent_state_canceled"
+            | "subagent_state_stopped",
+        ) => AgentStatus::Cancelled,
         Some("timed_out" | "timeout") => AgentStatus::TimedOut,
         Some("interrupted") => AgentStatus::Interrupted,
         Some(_) => AgentStatus::Running,
@@ -992,5 +1080,22 @@ mod tests {
         assert_eq!(rewoken.finished_at_ms, None);
         assert_eq!(rewoken.failure, None);
         assert_eq!(rewoken.started_at_ms, Some(6_000));
+    }
+
+    #[test]
+    fn subagent_identity_names_avoid_prefix_truncation_and_punctuation_collisions() {
+        let long_a = format!("{}_alpha", "a".repeat(64));
+        let long_b = format!("{}_beta", "a".repeat(64));
+        let name_a = subagent_identity_name(&long_a);
+        let name_b = subagent_identity_name(&long_b);
+        assert_ne!(name_a, name_b);
+        assert!(name_a.len() <= 64);
+        assert!(name_b.len() <= 64);
+
+        let dash = disambiguated_subagent_identity_name("child-1");
+        let under = disambiguated_subagent_identity_name("child_1");
+        assert_ne!(dash, under);
+        assert!(dash.len() <= 64);
+        assert!(under.len() <= 64);
     }
 }

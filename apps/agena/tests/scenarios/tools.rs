@@ -534,3 +534,57 @@ async fn fs_read_and_upload_treat_typescript_source_files_as_text_not_video() ->
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_undeclared_function_call_is_answered_by_the_help_gate() -> TestResult {
+    fixture()
+        .seed_file("workspace/gated.txt", b"gated-marker".to_vec())
+        .run(|case| async move {
+            let model = case.model();
+            // Models sometimes emit an execution tool name as its own function
+            // call instead of routing through `tools_call`. The runtime must
+            // answer with an ordinary tool result and keep the turn usable;
+            // it must not fail the whole execution.
+            let direct = model
+                .expect(RequestMatch::user_text("direct-undeclared-marker"))
+                .reply(Reply::function_call(
+                    "direct_read",
+                    "fs.read",
+                    json!({"file_path":"gated.txt"}),
+                ));
+            model
+                .expect(RequestMatch::tool_output("direct_read"))
+                .after(&direct)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("direct_read")
+                        .expect("matched tool output");
+                    ensure!(
+                        text.contains("tool.help_required"),
+                        "direct call was not answered by the help gate: {text}"
+                    );
+                    ensure!(
+                        text.contains("has not been read in the current context"),
+                        "rejection did not explain the missing help: {text}"
+                    );
+                    ensure!(
+                        text.contains("Tool: fs.read") && text.contains("file_path"),
+                        "rejection did not carry the live tool contract: {text}"
+                    );
+                    ensure!(
+                        !text.contains("gated-marker"),
+                        "the untaught tool executed anyway: {text}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("direct-undeclared-recovered"));
+            let user = case.user().new_session().await?;
+            workspace_permission(&user, "deny").await?;
+            let run = user.send("direct-undeclared-marker").await?;
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+            result.assert_assistant_text("direct-undeclared-recovered")?;
+            Ok(())
+        })
+        .await
+}

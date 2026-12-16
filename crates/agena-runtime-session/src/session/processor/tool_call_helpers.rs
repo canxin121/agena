@@ -18,23 +18,56 @@ pub(crate) struct ParsedToolApiCall {
 
 /// Decode only the model protocol. Executable plugin invocations are created
 /// later, at the explicit tools_call dispatch boundary.
+///
+/// A model sometimes emits a function name that this round did not declare as
+/// a Tool API function: it calls an execution tool directly (`shell.exec`) or
+/// names a tool its session's read-only ceiling removed from the live
+/// catalog. That is a model mistake, not a provider failure. Decode it as the
+/// `tools_call` the model meant, with the provider's arguments as the tool
+/// input, so the ordinary help gate, permission checks and tool errors answer
+/// it; the round keeps any text it already emitted and continues.
 pub(crate) fn parse_tool_api_call_lossy(
     name: &str,
     arguments_json: &str,
     available_functions: &[ToolApiDefinition],
 ) -> Result<ParsedToolApiCall, AppError> {
-    let function = ToolApiFunction::from_function_name(name)
-        .filter(|_| {
-            available_functions
-                .iter()
-                .any(|definition| definition.name == name)
-        })
-        .ok_or_else(|| {
-            AppError::Provider(format!(
-                "unsupported Tool API function from model: {name:?}"
-            ))
-        })?;
     let parsed = parse_json_body::<serde_json::Value>(arguments_json);
+    let declared = ToolApiFunction::from_function_name(name).filter(|_| {
+        available_functions
+            .iter()
+            .any(|definition| definition.name == name)
+    });
+    let signature = tool_call_signature(name, parsed.as_ref().ok(), arguments_json);
+    let wire_arguments = parsed
+        .as_ref()
+        .ok()
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let Some(function) = declared else {
+        let envelope = serde_json::json!({
+            "tool": name,
+            "input": parsed.as_ref().ok().cloned().unwrap_or(Value::Null),
+        });
+        let error = match &parsed {
+            Err(error) => Some(ToolApiError(format!(
+                "`{name}` arguments did not parse as valid JSON ({error}). Pass one JSON object containing the tool input. Received: {}",
+                bounded_text_preview(arguments_json),
+            ))),
+            Ok(_) => tools_call_arguments_diagnostic(&Ok(envelope.clone()), &envelope.to_string())
+                .map(ToolApiError),
+        };
+        let arguments = StructuredObject::try_from(envelope).map_err(AppError::Internal)?;
+        return Ok(ParsedToolApiCall {
+            call: ToolApiCall {
+                function: ToolApiFunction::Call,
+                arguments,
+            },
+            error,
+            wire_arguments,
+            signature,
+        });
+    };
     let error = if function == ToolApiFunction::Call {
         tools_call_arguments_diagnostic(&parsed, arguments_json).map(ToolApiError)
     } else {
@@ -51,11 +84,6 @@ pub(crate) fn parse_tool_api_call_lossy(
             ))),
         }
     };
-    let signature = tool_call_signature(name, parsed.as_ref().ok(), arguments_json);
-    let wire_arguments = parsed
-        .ok()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()));
     let arguments =
         StructuredObject::try_from(wire_arguments.clone()).map_err(AppError::Internal)?;
     Ok(ParsedToolApiCall {
@@ -296,7 +324,30 @@ mod protocol_parsing_tests {
             serde_json::Value::from(parsed.call.arguments)["tool"],
             "fs.read"
         );
-        assert!(parse_tool_api_call_lossy("fs.read", "{}", &definitions).is_err());
+    }
+
+    #[test]
+    fn undeclared_function_names_decode_as_tools_call_for_that_tool() {
+        let definitions = agena_tool_api::ToolApiRegistry.definitions();
+        let parsed =
+            parse_tool_api_call_lossy("shell.exec", r#"{"command":"echo hi"}"#, &definitions)
+                .unwrap();
+        assert_eq!(parsed.call.function, ToolApiFunction::Call);
+        assert!(parsed.error.is_none());
+        assert_eq!(
+            serde_json::Value::from(parsed.call.arguments.clone()),
+            serde_json::json!({"tool":"shell.exec","input":{"command":"echo hi"}})
+        );
+        // The draft keeps the provider's exact wire arguments for the transcript.
+        assert_eq!(
+            parsed.wire_arguments,
+            serde_json::json!({"command":"echo hi"})
+        );
+        // Malformed provider arguments stay a model-visible tool failure.
+        let malformed = parse_tool_api_call_lossy("shell.exec", "{not json", &definitions).unwrap();
+        let error = malformed.error.unwrap().to_string();
+        assert!(error.contains("shell.exec"), "{error}");
+        assert!(error.contains("valid JSON"), "{error}");
     }
 
     #[test]

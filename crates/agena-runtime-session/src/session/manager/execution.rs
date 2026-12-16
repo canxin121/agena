@@ -4,6 +4,7 @@ use super::*;
 use agena_domain::text::truncate_head_tail_bytes;
 use agena_domain::{PermissionAction, PermissionDecision, Role, ToolInvocation};
 use agena_provider::{CompletionFinishReason, CompletionUsage, ResponsesApiRequestMetadata};
+use agena_storage::kernel::RoundHandle;
 use futures_util::{FutureExt, StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -212,6 +213,16 @@ impl SessionManager {
                         ))
                     }
                 }
+            };
+            // A stop/cancel fences the attempt before the driver observes its
+            // token. Any later mutation on that stale scope is an expected
+            // cancellation race, not a user-visible session conflict.
+            let result = match result {
+                Err(AppError::PersistenceConflict(message)) if run.cancel.is_cancelled() => {
+                    tracing::debug!(session_id=run.session.get(),execution_id=%run.execution,%message,"attempt mutation raced with cancellation");
+                    Err(AppError::Cancelled)
+                }
+                result => result,
             };
             if let Err(error) = &result
                 && !matches!(error, AppError::Cancelled)
@@ -681,9 +692,21 @@ impl SessionManager {
             let mut verification_reminded = false;
             let mut resume_paused_turn = false;
             let mut runaway_guard=super::runaway_guard::RunawayGuard::new();
-            let max_turns=match self.execution_context_with_state(control.session, &state).await?.max_turns{Some(0)=>usize::MAX,Some(max)=>max,None=>DEFAULT_MAX_MODEL_TURNS};let mut provider_calls=0usize;
+            let max_turns=match self.execution_context_with_state(control.session, &state).await?.max_turns{Some(0)=>usize::MAX,Some(max)=>max,None=>DEFAULT_MAX_MODEL_TURNS};let mut provider_calls=0usize;let mut graceful_final=false;let mut graceful_final_used=false;
             'turns: loop {
-            while provider_calls<max_turns {
+            while provider_calls<max_turns || !graceful_final_used {
+                if provider_calls >= max_turns && !graceful_final_used {
+                    let budget_error=AppError::ModelTurnBudgetExhausted{max_turns};
+                    if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,Some(budget_error.public_message().to_owned())).await?{
+                        provider_calls=0;
+                        graceful_final_used=false;
+                        continue 'turns;
+                    }
+                    graceful_final_used = true;
+                    graceful_final = true;
+                    let notice_id = RequestId::new();
+                    persist(|| attempt.notice(notice_id, "The model-turn limit has been reached. Do not call tools; summarize the work completed so far and return the final response now.".to_owned())).await.map_err(kernel_error)?;
+                }
                 if control.cancel.is_cancelled(){return Err(AppError::Cancelled);}
                 // A server-tool continuation must end at the paused assistant
                 // turn, so defer new deliveries and model changes until it resumes.
@@ -713,16 +736,11 @@ impl SessionManager {
                             kind: kind.into(),
                             session_id: Some(control.session.get()),
                             title: title.into(),
-                            message: reason,
+                            message: reason.clone(),
                             payload: serde_json::Value::Null,
                         };
                         executor.plugin_manager().broadcast_notification(input).await;
-                        let finish = RequestId::new();
-                        persist(|| attempt.finish(finish, ExecutionPhase::Succeeded))
-                            .await
-                            .map_err(kernel_error)?;
-                        completed = true;
-                        return Ok(());
+                        return Err(AppError::AgentBudgetExceeded(reason));
                     }
                 }
                 let effective_compaction = effective_compaction_policy(&options, &state);
@@ -748,7 +766,7 @@ impl SessionManager {
                     }
                     Err(error)=>return Err(kernel_error(error)),
                 };
-                let bindings=if state.providers.agena_tool_mode(&options.model)?.is_disabled(){Vec::new()}else{agena_tool_api::ToolApiRegistry.definitions()};
+                let bindings=if graceful_final||state.providers.agena_tool_mode(&options.model)?.is_disabled(){Vec::new()}else{agena_tool_api::ToolApiRegistry.definitions()};
                 let tools_enabled=!bindings.is_empty();
                 let status=read_with_busy_retry(control.session,"prompt_window_status",||self.kernel().reader.prompt_window_status(control.session)).await?;
                 let model_scope = options.model.to_string();
@@ -856,6 +874,7 @@ impl SessionManager {
                     tracing::warn!(session_id=control.session.get(),window_generation=status.generation,?drift,"prompt cache prefix drift detected");
                 }
                 let mut completion=completion_request(&options,system,Vec::new(),bindings);
+                if graceful_final { completion.disable_tools = true; }
                 configure_session_completion(&mut completion, &self.kernel_runtime.instance_id, control.session, control.execution, status.generation);
                 let (round_cancel, preempt_guard) = control.arm_stream_preempt();
                 let request=KernelRoundRequest::new(round,prompt,completion,Some(round_cancel.clone())).map_err(kernel_error)?;
@@ -896,6 +915,7 @@ impl SessionManager {
                 drop(run);
                 if outcome.cancelled && !control.cancel.is_cancelled() && round_cancel.is_cancelled() {
                     provider_calls = provider_calls.saturating_sub(1);
+                    if graceful_final { graceful_final_used = false; }
                     tracing::info!(
                         session_id = control.session.get(),
                         round_id = %round_id,
@@ -940,10 +960,19 @@ impl SessionManager {
                     return Err(AppError::ProviderRoundFailed(Box::new(failure)));
                 }
                 model_error_retries = 0;
+                let forced_final = std::mem::take(&mut graceful_final);
                 resume_paused_turn = outcome.provider_finish_reason == Some(CompletionFinishReason::PauseTurn);
                 if let Some(budget)=&agent_budget
                     && (budget.max_tokens.is_some_and(|max|usage.total_tokens()>=max)||budget.max_cost_microusd.is_some_and(|max|usage.effective_cost_usd()*1_000_000.0>=max as f64)){
                         return Err(AppError::AgentBudgetExceeded("the delegated run reached its token or cost budget".into()));
+                }
+                if forced_final {
+                    let finish=RequestId::new();
+                    match persist(||attempt.finish(finish,ExecutionPhase::Succeeded)).await {
+                        Ok(_)=>{completed=true;return Ok(());}
+                        Err(KernelError::PendingDelivery(execution)) if execution==control.execution=>continue,
+                        Err(error)=>return Err(kernel_error(error)),
+                    }
                 }
                 if !outcome.tools.is_empty(){
                     runaway_guard
@@ -1026,6 +1055,8 @@ impl SessionManager {
             let budget_error=AppError::ModelTurnBudgetExhausted{max_turns};
             if self.stop_hook_followup(&attempt,&control,&state,&mut stop_follow_ups,&mut stop_hook_active,Some(budget_error.public_message().to_owned())).await?{
                 provider_calls=0;
+                graceful_final=false;
+                graceful_final_used=false;
                 continue 'turns;
             }
             return Err(budget_error);
@@ -2188,9 +2219,19 @@ impl SessionManager {
             })
             .await
             .map_err(|error| AppError::Config(error.diagnostic_message().to_owned()))?;
-        let outcome = self
+        let mut outcome = self
             .perform_compaction_inner(attempt, control, options, state, before_tokens)
             .await;
+        if control.cancel.is_cancelled()
+            && matches!(&outcome, Err(AppError::PersistenceConflict(_)))
+        {
+            tracing::debug!(
+                session_id = control.session.get(),
+                execution_id = %control.execution,
+                "compaction mutation raced with cancellation"
+            );
+            outcome = Err(AppError::Cancelled);
+        }
         hooks
             .broadcast_compaction_after(agena_plugin_host::CompactionAfterInput {
                 session_id: control.session.get(),
@@ -2409,18 +2450,27 @@ impl SessionManager {
                 }
             };
             let system_text = frozen_system_text.clone();
-            state
-                .processor
-                .transform_model_messages(
-                    control.session.get(),
-                    context.effective_workspace_root.as_deref(),
-                    prompt.turns_mut(),
-                )
-                .await?;
-            let estimate = prompt
-                .estimate_tokens(Some(system_text.as_str()), &bindings)
-                .map_err(kernel_error)?
-                .saturating_add(compaction_instruction_tokens);
+            let estimated = async {
+                state
+                    .processor
+                    .transform_model_messages(
+                        control.session.get(),
+                        context.effective_workspace_root.as_deref(),
+                        prompt.turns_mut(),
+                    )
+                    .await?;
+                prompt
+                    .estimate_tokens(Some(system_text.as_str()), &bindings)
+                    .map_err(kernel_error)
+            }
+            .await;
+            let estimate = match estimated {
+                Ok(estimate) => estimate.saturating_add(compaction_instruction_tokens),
+                Err(error) => {
+                    close_failed_compaction_round(&round).await;
+                    return Err(error);
+                }
+            };
             if hard_limit.is_none_or(|hard| estimate <= hard) {
                 break (round, prompt, system_text, through, estimate);
             }
@@ -2452,10 +2502,13 @@ impl SessionManager {
         // empty text stream carries the running lifecycle, and is reused for
         // the eventual checkpoint rather than exposed as an assistant answer.
         let open = RequestId::new();
-        let output = persist(|| round.begin_text(open, false))
-            .await
-            .map_err(kernel_error)?
-            .value;
+        let output = match persist(|| round.begin_text(open, false)).await {
+            Ok(receipt) => receipt.value,
+            Err(error) => {
+                close_failed_compaction_round(&round).await;
+                return Err(kernel_error(error));
+            }
+        };
         let mut usage = None;
         let effect=async {
             let mut native_context=None;
@@ -2544,11 +2597,18 @@ impl SessionManager {
         let (summary, compaction) = match effect {
             Ok(Some(value)) => value,
             Ok(None) => {
-                let value = provider
+                let value = match provider
                     .usage
                     .is_some()
                     .then(|| serde_json::to_value(&provider))
-                    .transpose()?;
+                    .transpose()
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        close_failed_compaction_round(&round).await;
+                        return Err(error.into());
+                    }
+                };
                 let finish = RequestId::new();
                 persist(|| round.finish(finish, value.clone(), true))
                     .await
@@ -2570,7 +2630,13 @@ impl SessionManager {
                 if !matches!(error, AppError::Cancelled) {
                     provider.failure = Some(error.failure());
                 }
-                let value = serde_json::to_value(provider)?;
+                let value = match serde_json::to_value(provider) {
+                    Ok(value) => value,
+                    Err(serialize_error) => {
+                        close_failed_compaction_round(&round).await;
+                        return Err(serialize_error.into());
+                    }
+                };
                 persist(|| round.finish(finish, Some(value.clone()), false))
                     .await
                     .map_err(kernel_error)?;
@@ -2582,18 +2648,20 @@ impl SessionManager {
         };
         // The provider result is retained from this point. Storage retries
         // below only persist that result, including its exact native replay.
-        super::results::append_text_chunks(&output, &summary)
-            .await
-            .map_err(kernel_error)?;
+        if let Err(error) = super::results::append_text_chunks(&output, &summary).await {
+            close_failed_compaction_round(&round).await;
+            return Err(kernel_error(error));
+        }
         let native = compaction.is_some();
+        let compaction_bytes = match compaction.as_ref().map(serde_json::to_vec).transpose() {
+            Ok(bytes) => bytes.map(|value| value.len()).unwrap_or_default(),
+            Err(error) => {
+                close_failed_compaction_round(&round).await;
+                return Err(error.into());
+            }
+        };
         let replacement_tokens = crate::estimate_prompt_tokens_from_chars(
-            summary.len().saturating_add(
-                compaction
-                    .as_ref()
-                    .map(|value| serde_json::to_vec(value).map(|v| v.len()))
-                    .transpose()?
-                    .unwrap_or_default(),
-            ),
+            summary.len().saturating_add(compaction_bytes),
         );
         let after_tokens = before_tokens.map(|before| {
             before
@@ -2601,11 +2669,22 @@ impl SessionManager {
                 .saturating_add(replacement_tokens)
         });
         provider.compaction = compaction;
-        let provider = serde_json::to_value(provider)?;
+        let provider = match serde_json::to_value(provider) {
+            Ok(provider) => provider,
+            Err(error) => {
+                close_failed_compaction_round(&round).await;
+                return Err(error.into());
+            }
+        };
         let commit = RequestId::new();
-        persist(|| round.commit_compaction(commit, output.id(), through, Some(provider.clone())))
-            .await
-            .map_err(kernel_error)?;
+        if let Err(error) = persist(|| {
+            round.commit_compaction(commit, output.id(), through, Some(provider.clone()))
+        })
+        .await
+        {
+            close_failed_compaction_round(&round).await;
+            return Err(kernel_error(error));
+        }
         let command = RequestId::new();
         persist(|| {
             attempt.record_compaction(
@@ -2973,6 +3052,16 @@ async fn record_compaction_failure(attempt: &AttemptHandle, policy: &str) -> Res
     .await
     .map_err(kernel_error)?;
     Ok(())
+}
+
+/// A failed compaction must not leave its provider round `running`: the run
+/// loop may continue after an automatic compaction error, and `begin_round`
+/// would then reject the next model round with a session conflict.
+async fn close_failed_compaction_round(round: &RoundHandle) {
+    let command = RequestId::new();
+    if let Err(error) = persist(|| round.finish(command, None, false)).await {
+        tracing::warn!(%error, "could not finish failed compaction round");
+    }
 }
 
 fn validate_local_compaction_summary(

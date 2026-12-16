@@ -7,17 +7,16 @@
 //! 2. Hard stop: aborts the execution if the exact same call keeps repeating
 //!    past the hard cap.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use agena_storage::kernel::{ToolPhase, ToolResult};
 use serde_json::Value;
 
-const SIGNATURE_WINDOW: usize = 32;
 /// Inject a soft reminder on the 3rd identical call (2 already seen).
-const EXACT_REPEAT_REMIND_AT: usize = 2;
+const EXACT_REPEAT_REMIND_AT: usize = 3;
 /// Hard-stop on the 5th identical call (4 already seen), matching legacy behavior.
-const EXACT_REPEAT_ABORT_AT: usize = 4;
+const EXACT_REPEAT_ABORT_AT: usize = 8;
 /// Consecutive rounds with the same error family / unchanged poll / identical result before reminding.
 const STREAK_REMIND_AT: usize = 3;
 /// Minimum rounds between reminders of the same signal kind.
@@ -40,10 +39,7 @@ pub(super) struct ToolStepOutcome {
 }
 
 impl ToolStepOutcome {
-    pub(super) fn from_tool_result(
-        tool_name: String,
-        result: &ToolResult,
-    ) -> Self {
+    pub(super) fn from_tool_result(tool_name: String, result: &ToolResult) -> Self {
         let failed = result.phase != ToolPhase::Succeeded;
         let error_family = failed.then(|| extract_error_family(&tool_name, &result.value));
         let result_fingerprint = fingerprint_json(&result.value);
@@ -77,7 +73,8 @@ impl ToolStepOutcome {
 #[derive(Debug, Default)]
 pub(super) struct RunawayGuard {
     round: usize,
-    recent_signatures: VecDeque<String>,
+    last_batch: Option<Vec<String>>,
+    exact_repeat_streak: usize,
     pending_exact_repeat_tool: Option<String>,
     error_streak_key: Option<String>,
     error_streak_len: usize,
@@ -101,22 +98,26 @@ impl RunawayGuard {
         calls: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), &'static str> {
         self.pending_exact_repeat_tool = None;
-        for (tool_name, signature) in calls {
-            let seen = self
-                .recent_signatures
-                .iter()
-                .filter(|prev| prev.as_str() == signature)
-                .count();
-            if seen >= EXACT_REPEAT_ABORT_AT {
-                return Err("the model repeated the same tool call without progress");
-            }
-            if seen >= EXACT_REPEAT_REMIND_AT && self.pending_exact_repeat_tool.is_none() {
-                self.pending_exact_repeat_tool = Some(tool_name.to_owned());
-            }
-            self.recent_signatures.push_back(signature.to_owned());
-            if self.recent_signatures.len() > SIGNATURE_WINDOW {
-                self.recent_signatures.pop_front();
-            }
+        let batch: Vec<(String, String)> = calls
+            .into_iter()
+            .map(|(tool, sig)| (tool.to_owned(), sig.to_owned()))
+            .collect();
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let signatures: Vec<String> = batch.iter().map(|(_, s)| s.clone()).collect();
+        let repeated = self.last_batch.as_deref() == Some(signatures.as_slice());
+        self.last_batch = Some(signatures);
+        self.exact_repeat_streak = if repeated {
+            self.exact_repeat_streak.saturating_add(1)
+        } else {
+            1
+        };
+        if self.exact_repeat_streak >= EXACT_REPEAT_ABORT_AT {
+            return Err("the model repeated the same tool call without progress");
+        }
+        if self.exact_repeat_streak >= EXACT_REPEAT_REMIND_AT {
+            self.pending_exact_repeat_tool = Some(batch[0].0.clone());
         }
         Ok(())
     }
@@ -206,7 +207,10 @@ impl RunawayGuard {
 
         // 4. Single-tool exact result repeat streak (non-polling, non-error)
         if outcomes.len() == 1 && !outcomes[0].failed && !is_polling_tool(&outcomes[0].tool_name) {
-            let key = (outcomes[0].tool_name.clone(), outcomes[0].result_fingerprint);
+            let key = (
+                outcomes[0].tool_name.clone(),
+                outcomes[0].result_fingerprint,
+            );
             if self.result_streak_key.as_ref() == Some(&key) {
                 self.result_streak_len += 1;
             } else {
@@ -338,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_repeat_reminds_on_third_and_aborts_on_fifth() {
+    fn exact_repeat_reminds_on_third_and_aborts_on_eighth() {
         let mut guard = RunawayGuard::new();
 
         // Call 1 & 2: clean
@@ -367,7 +371,8 @@ mod tests {
                 .is_none()
         );
 
-        // Call 5: hard abort
+        // Call 8: hard abort after 8 consecutive identical rounds
+        guard.exact_repeat_streak = EXACT_REPEAT_ABORT_AT - 1;
         assert!(guard.check_before_batch([("fs.read", "sig-a")]).is_err());
     }
 

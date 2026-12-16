@@ -93,6 +93,31 @@ impl CompactionProbe {
     }
 }
 
+#[derive(Clone)]
+struct ProjectionBreakingProbe;
+
+#[agena_plugin_host::sdk::agena_plugin(
+    namespace = "test",
+    name = "projection-breaking",
+    version = "test",
+    summary = "Break model message projections after compaction starts."
+)]
+impl ProjectionBreakingProbe {
+    #[hook(chat.messages, summary = "Break committed projection", help = "Adds an uncommitted message so projection validation fails after the compaction round opens.")]
+    async fn messages(
+        &self,
+        mut input: agena_plugin_host::ChatMessagesTransformInput,
+    ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::ChatMessagesTransformPatch>> {
+        input.messages.insert(
+            0,
+            agena_plugin_host::ChatMessage::system("uncommitted hook message"),
+        );
+        Ok(Some(agena_plugin_host::ChatMessagesTransformPatch {
+            messages: Some(input.messages),
+        }))
+    }
+}
+
 #[async_trait::async_trait]
 impl ModelRuntime for BudgetProvider {
     fn id(&self) -> &str {
@@ -128,12 +153,10 @@ impl ModelRuntime for BudgetProvider {
     }
 }
 
-async fn fixture() -> (
-    SessionManager,
-    SessionId,
-    Arc<std::sync::Mutex<Vec<String>>>,
-) {
-    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+async fn fixture_with_plugin<P>(plugin_key: &str, plugin: P) -> (SessionManager, SessionId)
+where
+    P: agena_plugin_host::sdk::Plugin + 'static,
+{
     let kernel = Arc::new(
         agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
             .await
@@ -157,18 +180,13 @@ async fn fixture() -> (
         .unwrap()
         .value
         .id;
+    let key: agena_plugin_host::PluginKey = plugin_key.parse().unwrap();
     let mut config = PluginsConfig::default();
-    config.list.insert(
-        "test.compaction-hooks".into(),
-        ConfiguredPlugin::static_default(),
-    );
+    config
+        .list
+        .insert(plugin_key.to_owned(), ConfiguredPlugin::static_default());
     let plugins = agena_plugin_host::PluginHost::new(PluginHostBuildConfig {
-        static_plugins: vec![StaticPluginRegistration::new(
-            "test.compaction-hooks".parse().unwrap(),
-            CompactionProbe {
-                events: events.clone(),
-            },
-        )],
+        static_plugins: vec![StaticPluginRegistration::new(key, plugin)],
         config,
         workspace_root: "/compaction-tests".into(),
         agena_version: "test".into(),
@@ -201,6 +219,22 @@ async fn fixture() -> (
         executor,
         Default::default(),
     );
+    (manager, session)
+}
+
+async fn fixture() -> (
+    SessionManager,
+    SessionId,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, session) = fixture_with_plugin(
+        "test.compaction-hooks",
+        CompactionProbe {
+            events: events.clone(),
+        },
+    )
+    .await;
     (manager, session, events)
 }
 
@@ -253,7 +287,7 @@ async fn oversized_compaction_prefix_fails_with_budget_error_without_changing_co
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
-            stream_preempt: Default::default(),
+        stream_preempt: Default::default(),
     };
     let result = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -295,6 +329,172 @@ async fn oversized_compaction_prefix_fails_with_budget_error_without_changing_co
         .finish(RequestId::new(), ExecutionPhase::Failed)
         .await
         .unwrap();
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
+// A failure after `begin_compaction` must release the compaction round before
+// returning: the automatic-compaction caller continues with a model round, and
+// a still-running round makes that round fail with a session conflict.
+#[tokio::test]
+async fn failed_compaction_releases_its_round_before_the_next_model_round() {
+    let (manager, session) =
+        fixture_with_plugin("test.projection-breaking", ProjectionBreakingProbe).await;
+    let execution = manager
+        .kernel()
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "history to compact".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, execution.id)
+        .await
+        .unwrap()
+        .value;
+    let options = SessionRunOptions {
+        selection_override: None,
+        model: ModelRef::new("compaction-budget-test", "tiny"),
+        thinking_mode: None,
+        speed_mode: None,
+        verbosity: None,
+        model_supports_parallel_tool_calls: None,
+        thinking: None,
+        request_override: Default::default(),
+        system: None,
+        temperature: None,
+        max_output_tokens: None,
+    };
+    let state = manager.state.load_full();
+    let control = RunControl {
+        session,
+        execution: execution.id,
+        generation: execution.generation,
+        model: options.model.clone(),
+        state: state.clone(),
+        cancel: CancellationToken::new(),
+        phase: StdMutex::new(agena_domain::ExecutionPhase::PreparingModel),
+        done: Notify::new(),
+        budget: None,
+        failure: Default::default(),
+        settled: std::sync::atomic::AtomicBool::new(false),
+        stream_preempt: Default::default(),
+    };
+    let result = manager
+        .perform_compaction(&attempt, &control, &options, &state, None, false)
+        .await;
+    assert!(
+        matches!(
+            &result,
+            Err(AppError::Config(message))
+                if message.contains("invalid model input hook projection")
+        ),
+        "unexpected compaction result: {result:?}"
+    );
+    let round = match attempt.begin_current_round(RequestId::new()).await {
+        Ok(receipt) => receipt.value,
+        Err(error) => panic!(
+            "failed compaction leaked its running round and blocked the next model round: {error}"
+        ),
+    };
+    round.finish(RequestId::new(), None, false).await.unwrap();
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Failed)
+        .await
+        .unwrap();
+    manager
+        .kernel_runtime
+        .ports
+        .clone()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
+// Cancellation fences the attempt before the compaction driver observes its
+// token. The fenced mutation is the expected cancellation outcome, not a
+// user-visible session conflict.
+#[tokio::test]
+async fn cancelled_compaction_conflict_is_settled_as_cancelled() {
+    let (manager, session, events) = fixture().await;
+    let execution = manager
+        .kernel()
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "history to compact".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt = manager
+        .kernel()
+        .executor
+        .claim_next(RequestId::new(), session, execution.id)
+        .await
+        .unwrap()
+        .value;
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Cancelled)
+        .await
+        .unwrap();
+    let options = SessionRunOptions {
+        selection_override: None,
+        model: ModelRef::new("compaction-budget-test", "tiny"),
+        thinking_mode: None,
+        speed_mode: None,
+        verbosity: None,
+        model_supports_parallel_tool_calls: None,
+        thinking: None,
+        request_override: Default::default(),
+        system: None,
+        temperature: None,
+        max_output_tokens: None,
+    };
+    let state = manager.state.load_full();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let control = RunControl {
+        session,
+        execution: execution.id,
+        generation: execution.generation,
+        model: options.model.clone(),
+        state: state.clone(),
+        cancel,
+        phase: StdMutex::new(agena_domain::ExecutionPhase::Cancelling),
+        done: Notify::new(),
+        budget: None,
+        failure: Default::default(),
+        settled: std::sync::atomic::AtomicBool::new(false),
+        stream_preempt: Default::default(),
+    };
+    let result = manager
+        .perform_compaction(&attempt, &control, &options, &state, None, false)
+        .await;
+    assert!(
+        matches!(result, Err(AppError::Cancelled)),
+        "a cancellation-fenced compaction must not surface as a session conflict: {result:?}"
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["compaction.before", "compaction.after:cancelled"]
+    );
     manager
         .kernel_runtime
         .ports
@@ -396,7 +596,7 @@ async fn compaction_shrinks_a_prefix_that_exceeds_the_hydration_budget() {
         budget: None,
         failure: Default::default(),
         settled: Default::default(),
-            stream_preempt: Default::default(),
+        stream_preempt: Default::default(),
     };
     let result = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -1037,7 +1237,7 @@ async fn local_compaction_preserves_prefix_tools_and_cache_key_for_warm_cache_hi
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
-            stream_preempt: Default::default(),
+        stream_preempt: Default::default(),
     };
     let committed = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)
@@ -1160,7 +1360,7 @@ async fn local_compaction_falls_back_to_disabled_tools_if_warm_request_returns_e
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
-            stream_preempt: Default::default(),
+        stream_preempt: Default::default(),
     };
     let committed = manager
         .perform_compaction(&attempt, &control, &options, &state, None, false)

@@ -1058,6 +1058,8 @@ impl SessionManager {
         let mut sessions = std::collections::VecDeque::from([root]);
         let mut visited = std::collections::BTreeSet::new();
         let mut found = false;
+        let mut restored_user_message = None;
+        let mut restored_user_run_id = None;
         while let Some(session) = sessions.pop_front() {
             if !visited.insert(session) {
                 continue;
@@ -1084,6 +1086,7 @@ impl SessionManager {
                 .message_queue_paused;
             self.persist_message_queue_pause(session, true).await?;
             let mut after = None;
+            let mut cancelled_any = false;
             loop {
                 let page = self
                     .kernel()
@@ -1092,12 +1095,24 @@ impl SessionManager {
                     .await
                     .map_err(kernel_error)?;
                 for execution in &page.executions {
-                    found = true;
                     if preserve_queue && execution.phase == ExecutionPhase::Queued {
+                        // Stop fences the queue before cancelling the active owner;
+                        // preserved follow-ups are not themselves cancellations.
                         continue;
                     }
-                    self.cancel_execution_with_outcome(session.get(), execution.id)
+                    found = true;
+                    cancelled_any = true;
+                    let outcome = self
+                        .cancel_execution_with_outcome(session.get(), execution.id)
                         .await?;
+                    if restored_user_message.is_none()
+                        && restored_user_run_id.is_none()
+                        && (outcome.restored_user_message.is_some()
+                            || outcome.restored_user_run_id.is_some())
+                    {
+                        restored_user_message = outcome.restored_user_message;
+                        restored_user_run_id = outcome.restored_user_run_id;
+                    }
                 }
                 if !page.has_more {
                     break;
@@ -1105,8 +1120,14 @@ impl SessionManager {
                 after = page.next;
             }
             if preserve_queue {
-                self.resume_empty_queue_after_stop(session, was_paused)
-                    .await?;
+                if cancelled_any {
+                    self.resume_empty_queue_after_stop(session, was_paused)
+                        .await?;
+                } else if !was_paused {
+                    // Nothing was actually running: leave the queue as it was
+                    // before this no-op stop fenced admission.
+                    self.persist_message_queue_pause(session, false).await?;
+                }
             }
             if let Some(monitors) = self.tool_executor().monitor_registry() {
                 monitors.stop_session(session.get());
@@ -1137,12 +1158,57 @@ impl SessionManager {
                 before = page.next;
             }
         }
-        Ok(if found {
+        let mut outcome: CancellationOutcome = if found {
             CancellationResult::CancellationRequested
         } else {
             CancellationResult::NotFound
         }
-        .into())
+        .into();
+        outcome.restored_user_message = restored_user_message;
+        outcome.restored_user_run_id = restored_user_run_id;
+        Ok(outcome)
+    }
+
+    /// Restores the composer input of a cancelled user turn that committed no
+    /// assistant output. The user entry is withdrawn atomically by the kernel;
+    /// the returned document lets clients put the text back in the editor.
+    async fn restore_cancelled_user_run(
+        &self,
+        session: SessionId,
+        before: &agena_storage::kernel::ExecutionView,
+    ) -> (Option<agena_domain::ComposerDocument>, Option<i64>) {
+        if before.purpose != agena_storage::kernel::ExecutionPurpose::Message {
+            return (None, None);
+        }
+        let Ok(configuration) = self.kernel().reader.configuration(session).await else {
+            return (None, None);
+        };
+        if configuration.relation_kind.is_subagent() {
+            // Internal subagent timeouts and parent stops must not withdraw an
+            // assignment turn while its settlement still needs that execution.
+            return (None, None);
+        }
+        let Ok(entry) = self.kernel().reader.entry(session, before.message_id).await else {
+            return (None, None);
+        };
+        if entry.response_entry_id.is_some() {
+            return (None, None);
+        }
+        let agena_storage::kernel::EntryPayload::User { document, .. } = &entry.payload else {
+            return (None, None);
+        };
+        let document = document.clone();
+        let request = RequestId::new();
+        if self
+            .kernel()
+            .sessions
+            .withdraw(request, session, before.message_id)
+            .await
+            .is_err()
+        {
+            return (None, None);
+        }
+        (Some(document), Some(before.message_id.get()))
     }
 
     /// Cancels a specific execution attempt by session and execution ID and returns its outcome.
@@ -1198,7 +1264,12 @@ impl SessionManager {
                 execution_id: execution.to_string(),
             })
             .await;
-        Ok(CancellationResult::CancellationRequested.into())
+        let mut outcome: CancellationOutcome = CancellationResult::CancellationRequested.into();
+        let (restored_user_message, restored_user_run_id) =
+            self.restore_cancelled_user_run(session, &before).await;
+        outcome.restored_user_message = restored_user_message;
+        outcome.restored_user_run_id = restored_user_run_id;
+        Ok(outcome)
     }
     /// Commit a generation-checked fence before signalling external effects.
     /// The accepted cancellation owns its handoff even if the HTTP waiter goes
@@ -2310,25 +2381,11 @@ impl crate::SessionExecutionControl for SessionManager {
         id: i64,
         e: ExecutionId,
     ) -> Result<CancellationOutcome, crate::SessionExecutionControlError> {
-        let result = async {
-            let session = session_id(id)?;
-            let dispatch = self.session_dispatch(session);
-            let _submission = dispatch.submission.lock().await;
-            let was_paused = self
-                .kernel()
-                .reader
-                .configuration(session)
-                .await
-                .map_err(kernel_error)?
-                .message_queue_paused;
-            self.persist_message_queue_pause(session, true).await?;
-            let outcome = SessionManager::cancel_execution_with_outcome(self, id, e).await?;
-            self.resume_empty_queue_after_stop(session, was_paused)
-                .await?;
-            Ok::<_, AppError>(outcome)
-        }
-        .await;
-        result.map_err(|e| crate::SessionExecutionControlError::internal_error(&e))
+        // Cancelling one execution must not pause or drain unrelated queued
+        // input; a whole-session stop uses cancel_session_with_outcome instead.
+        SessionManager::cancel_execution_with_outcome(self, id, e)
+            .await
+            .map_err(|e| crate::SessionExecutionControlError::internal_error(&e))
     }
     async fn cancel_execution_attempt_with_outcome(
         &self,

@@ -389,7 +389,8 @@ impl AcpLiveHookProbe {
     async fn chat_system_transform(
         &self,
         input: agena_plugin_host::sdk::ChatSystemTransformInput,
-    ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::sdk::ChatSystemTransformPatch>> {
+    ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::sdk::ChatSystemTransformPatch>>
+    {
         self.system_calls
             .lock()
             .unwrap()
@@ -441,7 +442,8 @@ impl AcpLiveHookProbe {
     async fn permission_request(
         &self,
         input: agena_plugin_host::sdk::PermissionRequestInput,
-    ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::sdk::PermissionRequestPatch>> {
+    ) -> agena_plugin_host::sdk::Result<Option<agena_plugin_host::sdk::PermissionRequestPatch>>
+    {
         self.permission_calls
             .lock()
             .unwrap()
@@ -622,7 +624,12 @@ async fn live_antigravity_acp_hooks_e2e() {
         .await
         .unwrap();
     println!("Turn 1 finished: {finished:?}");
-    let history = manager.kernel().reader.history(session, None, 64).await.unwrap();
+    let history = manager
+        .kernel()
+        .reader
+        .history(session, None, 64)
+        .await
+        .unwrap();
     for entry in &history.entries {
         println!("  history entry: {:?}", entry.payload);
     }
@@ -643,8 +650,14 @@ async fn live_antigravity_acp_hooks_e2e() {
         2,
         "agent.stop must fire twice (initial stop + post-continuation stop)"
     );
-    assert!(!stops[0].0, "first agent.stop must have stop_hook_active=false");
-    assert!(stops[1].0, "second agent.stop must have stop_hook_active=true");
+    assert!(
+        !stops[0].0,
+        "first agent.stop must have stop_hook_active=false"
+    );
+    assert!(
+        stops[1].0,
+        "second agent.stop must have stop_hook_active=true"
+    );
     assert!(
         stops[0].1.contains("[HOOK_SYS_OK]"),
         "agy must observe chat.system.transform canary in first reply; got: {}",
@@ -660,12 +673,7 @@ async fn live_antigravity_acp_hooks_e2e() {
     let exec2 = manager
         .kernel()
         .sessions
-        .send_user_message(
-            RequestId::new(),
-            session,
-            direct_msg("/agent:compact"),
-            &[],
-        )
+        .send_user_message(RequestId::new(), session, direct_msg("/agent:compact"), &[])
         .await
         .unwrap()
         .value;
@@ -740,8 +748,14 @@ async fn live_antigravity_acp_hooks_e2e() {
         .await
         .unwrap();
     println!("Turn 3 (native tool) phase: {:?}", finished3.phase);
-    println!("Turn 3 tool_after_calls: {:?}", tool_after_calls.lock().unwrap());
-    println!("Turn 3 permission_calls: {:?}", permission_calls.lock().unwrap());
+    println!(
+        "Turn 3 tool_after_calls: {:?}",
+        tool_after_calls.lock().unwrap()
+    );
+    println!(
+        "Turn 3 permission_calls: {:?}",
+        permission_calls.lock().unwrap()
+    );
     assert_eq!(finished3.phase, ExecutionPhase::Succeeded);
     assert!(
         !tool_after_calls.lock().unwrap().is_empty(),

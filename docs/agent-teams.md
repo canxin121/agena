@@ -74,7 +74,7 @@ Use `agena.agent.spawn` for bounded single-shot delegations. Use `agena.team.*` 
 }
 ```
 
-Supported `on_exceed` actions are `block` (fail further model rounds and new spawns), `pause` (settle cleanly and emit a pause notice), and `throttle_subagents` (keep the lead running while capping concurrent active subagents to `throttled_concurrency_cap`).
+Supported `on_exceed` actions are `block` (fail further model rounds and new spawns), `pause` (emit a pause notice and end the run with the budget failure reason), and `throttle_subagents` (keep the lead running while capping concurrent active subagents to `throttled_concurrency_cap`).
 
 ## Workspace File Checkpoints & Synchronized Rewind
 

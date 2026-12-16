@@ -76,6 +76,7 @@ client_command_actions! {
     Export => "export", "/export";
     Pager => "pager", "/pager";
     Continue => "continue", "/continue";
+    Stop => "stop", "/stop";
     Compact => "compact", "/compact";
     Clear => "clear", "/clear";
     Attach => "attach", "/attach";

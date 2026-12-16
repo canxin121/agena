@@ -64,7 +64,6 @@ export const DEFAULT_CACHE_BUST_THRESHOLD_TOKENS = 50_000
 export const MIN_CACHE_BUST_THRESHOLD_TOKENS = 5_000
 export const MAX_CACHE_BUST_THRESHOLD_TOKENS = 500_000
 export const CACHE_BUST_THRESHOLD_PRESETS = [20_000, 50_000, 100_000, 200_000] as const
-export const STALE_CACHE_IDLE_MS = 5 * 60 * 1000
 export const ACP_NATIVE_COMPACT_COMMAND = '/agent:compact'
 
 const DEFAULT_PREFS: CacheBustGuardPrefs = {
@@ -232,67 +231,6 @@ export function estimateTranscriptTokens(messages: readonly MessageLike[] | unde
     }
   }
   return chars > 0 ? Math.round(chars / 3.5) : 0
-}
-
-export type ComposerCompactionChipState = {
-  visible: boolean
-  reason: 'acp_native_takeover' | 'stale_cache' | null
-  effectiveTokens: number
-  isEstimated: boolean
-}
-
-export function evaluateComposerCompactionChip(input: {
-  isExternalAgent: boolean
-  nativeTakeoverPending: boolean
-  hasCompletedTurn: boolean
-  supportsCompaction: boolean
-  isReadOnly: boolean
-  contextTokens: number | null
-  estimatedContextTokens?: number | null
-  lastCacheReadTokens?: number | null
-  lastActivityAtMs?: number | null
-  nowMs?: number
-  thresholdTokens: number
-}): ComposerCompactionChipState {
-  const hidden: ComposerCompactionChipState = {
-    visible: false,
-    reason: null,
-    effectiveTokens: 0,
-    isEstimated: false,
-  }
-  if (!input.hasCompletedTurn || !input.supportsCompaction || input.isReadOnly) return hidden
-
-  const exactContext = positiveFinite(input.contextTokens)
-  const lastCacheRead = positiveFinite(input.lastCacheReadTokens)
-  const estimatedContext = positiveFinite(input.estimatedContextTokens)
-  const measuredMax = Math.max(exactContext ?? 0, lastCacheRead ?? 0)
-  const effectiveTokens = measuredMax > 0 ? measuredMax : (estimatedContext ?? 0)
-  const isEstimated = measuredMax === 0 && effectiveTokens > 0
-  const threshold = normalizeThresholdTokens(input.thresholdTokens)
-
-  if (input.isExternalAgent) {
-    if (!input.nativeTakeoverPending || effectiveTokens < threshold) return hidden
-    return {
-      visible: true,
-      reason: 'acp_native_takeover',
-      effectiveTokens,
-      isEstimated,
-    }
-  }
-
-  // Regular Agena session: offer non-blocking compaction when returning to a
-  // large conversation after the provider's prompt-cache TTL has likely cooled.
-  const staleThreshold = Math.max(threshold, 80_000)
-  const now = input.nowMs ?? Date.now()
-  const lastAt = positiveFinite(input.lastActivityAtMs)
-  if (effectiveTokens < staleThreshold || lastAt == null) return hidden
-  if (now - lastAt < STALE_CACHE_IDLE_MS) return hidden
-  return {
-    visible: true,
-    reason: 'stale_cache',
-    effectiveTokens,
-    isEstimated,
-  }
 }
 
 export function formatContextSummaryLine(

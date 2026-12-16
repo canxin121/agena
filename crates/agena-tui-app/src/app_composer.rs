@@ -369,17 +369,17 @@ impl App {
             return;
         }
 
-        // Configurable bindings define the composer map. The defaults preserve
-        // the user's stated preference:
-        // Enter / Ctrl+Enter = server admission, Shift+Enter / Ctrl+J = newline.
+        // Configurable bindings define the composer map. The defaults match the
+        // Web client: Enter sends (and queues behind running work), Alt+Enter
+        // steers immediately, Shift+Enter inserts a newline.
         if let Some(action) = self.keybindings.match_action(&key) {
             match action {
                 ComposerAction::Submit => {
-                    self.submit_or_steer();
+                    self.queue_or_submit();
                     return;
                 }
-                ComposerAction::Queue => {
-                    self.queue_or_submit();
+                ComposerAction::Steer => {
+                    self.submit_or_steer();
                     return;
                 }
                 ComposerAction::Newline => {

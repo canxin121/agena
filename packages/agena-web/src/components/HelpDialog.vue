@@ -1,24 +1,8 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, type Component } from 'vue'
+import { computed, onScopeDispose } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import {
-  RiAddLine,
-  RiChat4Line,
-  RiCloseCircleLine,
-  RiFolder6Line,
-  RiGitMergeLine,
-  RiGlobalLine,
-  RiLayoutLeftLine,
-  RiRestartLine,
-  RiMoonLine,
-  RiPaletteLine,
-  RiQuestionLine,
-  RiSettings3Line,
-  RiSunLine,
-  RiTerminalBoxLine,
-  RiText,
-} from '@remixicon/vue'
+import { RiMoonLine, RiPaletteLine, RiRestartLine, RiSunLine } from '@remixicon/vue'
 
 import Dialog from '@/components/ui/Dialog.vue'
 import KeyboardShortcutEditor from '@/components/KeyboardShortcutEditor.vue'
@@ -50,7 +34,7 @@ const transcriptVimEnabled = computed(() =>
   resolveTranscriptVimEnabled(settings.data?.chatTranscriptVim, ui.isMobileDevice),
 )
 
-type ShortcutItem = { keys: string; description: string; icon?: Component; vimOnly?: boolean }
+type ShortcutItem = { keys: string; description: string; vimOnly?: boolean }
 type ShortcutSection = { category: string; items: ShortcutItem[]; vimOnly?: boolean }
 
 const sections = computed((): ShortcutSection[] => {
@@ -59,34 +43,39 @@ const sections = computed((): ShortcutSection[] => {
     {
       category: String(t('help.dialog.sections.navigationCommands')),
       items: [
-        {
-          keys: keysFor('help'),
-          description: String(t('help.dialog.shortcuts.showKeyboardShortcuts')),
-          icon: RiQuestionLine,
-        },
-        {
-          keys: keysFor('sidebar'),
-          description: String(t('help.dialog.shortcuts.toggleSessionSidebar')),
-          icon: RiLayoutLeftLine,
-        },
+        { keys: keysFor('help'), description: String(t('help.dialog.shortcuts.showKeyboardShortcuts')) },
+        { keys: keysFor('sidebar'), description: String(t('help.dialog.shortcuts.toggleSessionSidebar')) },
         { keys: 'F6 / Shift+F6', description: String(t('help.dialog.shortcuts.keyboardRegions')) },
         { keys: 'Tab / Shift+Tab', description: String(t('help.dialog.shortcuts.focusControls')) },
         { keys: '↑ / ↓ · Home / End · Enter', description: String(t('help.dialog.shortcuts.optionNavigation')) },
         { keys: 'PageUp / PageDown · Home / End', description: String(t('help.dialog.shortcuts.scrollRegion')) },
         { keys: '← / → · Home / End · Delete', description: String(t('help.dialog.shortcuts.workspaceTabs')) },
         { keys: 'Shift+F10', description: String(t('help.dialog.shortcuts.tabContextMenu')) },
-        { keys: '↑ / ↓ · ← / → · Home / End · F2', description: String(t('keyboard.treeHint')) },
-        { keys: `${fmt('Alt+Shift+ArrowUp')} / ↓ · Home / End`, description: String(t('keyboard.transcriptHint')) },
-        { keys: 'Shift+↑ / ↓ / ← / →', description: String(t('keyboard.panHint')) },
-        { keys: 'F6', description: String(t('keyboard.previewExitHint')) },
-        { keys: '↑ / ↓ / ← / → · Shift · Home / End', description: String(t('keyboard.resizeHint')) },
+        { keys: '↑ / ↓ · ← / → · F2 · Shift+F10', description: String(t('help.dialog.shortcuts.treeKeyboard')) },
+        { keys: `${fmt('Alt+Shift+ArrowUp')} / ↓ · Home / End`, description: String(t('help.dialog.shortcuts.transcriptMessages')) },
+        { keys: 'Shift + ↑ / ↓ / ← / →', description: String(t('help.dialog.shortcuts.previewPan')) },
+        { keys: 'F6', description: String(t('help.dialog.shortcuts.previewExit')) },
+        { keys: '↑ / ↓ / ← / → · Shift · Home / End', description: String(t('help.dialog.shortcuts.resizePanes')) },
+      ],
+    },
+    {
+      category: String(t('help.dialog.sections.composer')),
+      items: [
+        { keys: 'Enter / Ctrl+Enter', description: String(t('help.dialog.shortcuts.sendMessage')) },
+        { keys: 'Alt+Enter', description: String(t('help.dialog.shortcuts.steerMessage')) },
+        { keys: 'Shift+Enter', description: String(t('help.dialog.shortcuts.insertNewline')) },
+        { keys: 'Ctrl+.', description: String(t('help.dialog.shortcuts.stopRun')) },
+        {
+          keys: vim ? `${keysFor('composer')} / i` : keysFor('composer'),
+          description: String(t('help.dialog.shortcuts.focusChatInput')),
+        },
       ],
     },
     {
       category: String(t('help.dialog.sections.transcriptVim')),
       vimOnly: true,
       items: [
-        { keys: 'i / Esc', description: String(t('help.dialog.shortcuts.vimModes')), icon: RiText },
+        { keys: 'i / Esc', description: String(t('help.dialog.shortcuts.vimModes')) },
         { keys: '[count] h/l · j/k', description: String(t('help.dialog.shortcuts.vimMotions')) },
         { keys: 'Ctrl+K / Ctrl+J', description: String(t('help.dialog.shortcuts.vimMessages')) },
         { keys: 'gg / [count]G / G', description: String(t('help.dialog.shortcuts.vimBounds')) },
@@ -102,10 +91,7 @@ const sections = computed((): ShortcutSection[] => {
       items: [
         { keys: 'v / V / Ctrl+V', description: String(t('help.dialog.shortcuts.vimVisual')) },
         { keys: 'y / yy / Y', description: String(t('help.dialog.shortcuts.vimYank')) },
-        {
-          keys: 'iw / aw · im / am · iM / aM · ip / ap',
-          description: String(t('help.dialog.shortcuts.vimTextObjects')),
-        },
+        { keys: 'iw / aw · im / am · iM / aM · ip / ap', description: String(t('help.dialog.shortcuts.vimTextObjects')) },
         { keys: 'w/b/e · W/B/E · ge/gE', description: String(t('help.dialog.shortcuts.vimWords')) },
         { keys: 'o / gv', description: String(t('help.dialog.shortcuts.vimReselect')) },
         { keys: 'f/F/t/T · ;/,', description: String(t('help.dialog.shortcuts.vimFind')) },
@@ -115,66 +101,21 @@ const sections = computed((): ShortcutSection[] => {
     {
       category: String(t('help.dialog.sections.sessionManagement')),
       items: [
-        {
-          keys: keysFor('new-session'),
-          description: String(t('help.dialog.shortcuts.createNewSession')),
-          icon: RiAddLine,
-        },
-        { keys: fmt('Mod+Enter'), description: String(t('help.dialog.shortcuts.sendMessage')) },
-        {
-          keys: keysFor('composer'),
-          description: String(t('help.dialog.shortcuts.focusChatInput')),
-          icon: RiText,
-        },
-        ...(vim
-          ? [
-              {
-                keys: 'i',
-                description: String(t('help.dialog.shortcuts.focusChatInput')),
-                icon: RiText,
-                vimOnly: true,
-              },
-            ]
-          : []),
-        { keys: `Ctrl+P`, description: String(t('help.dialog.shortcuts.openPlan')), vimOnly: true },
-        {
-          keys: `Ctrl+C`,
-          description: String(t('help.dialog.shortcuts.abortActiveRunDouble')),
-          icon: RiCloseCircleLine,
-          vimOnly: true,
-        },
+        { keys: keysFor('new-session'), description: String(t('help.dialog.shortcuts.createNewSession')) },
+        { keys: 'Ctrl+P', description: String(t('help.dialog.shortcuts.openPlan')), vimOnly: true },
+        { keys: 'Ctrl+C', description: String(t('help.dialog.shortcuts.abortActiveRunDouble')), vimOnly: true },
       ],
     },
     {
       category: String(t('help.dialog.sections.interface')),
       items: [
-        { keys: keysFor('theme'), description: String(t('help.dialog.shortcuts.cycleTheme')), icon: RiPaletteLine },
-        { keys: keysFor('tab-chat'), description: String(t('help.dialog.shortcuts.openChat')), icon: RiChat4Line },
-        {
-          keys: keysFor('tab-files'),
-          description: String(t('help.dialog.shortcuts.openFiles')),
-          icon: RiFolder6Line,
-        },
-        {
-          keys: keysFor('tab-preview'),
-          description: String(t('help.dialog.shortcuts.openPreview')),
-          icon: RiGlobalLine,
-        },
-        {
-          keys: keysFor('tab-terminal'),
-          description: String(t('help.dialog.shortcuts.openTerminal')),
-          icon: RiTerminalBoxLine,
-        },
-        {
-          keys: keysFor('tab-git'),
-          description: String(t('help.dialog.shortcuts.openGitPanel')),
-          icon: RiGitMergeLine,
-        },
-        {
-          keys: keysFor('settings'),
-          description: String(t('help.dialog.shortcuts.openSettings')),
-          icon: RiSettings3Line,
-        },
+        { keys: keysFor('theme'), description: String(t('help.dialog.shortcuts.cycleTheme')) },
+        { keys: keysFor('tab-chat'), description: String(t('help.dialog.shortcuts.openChat')) },
+        { keys: keysFor('tab-files'), description: String(t('help.dialog.shortcuts.openFiles')) },
+        { keys: keysFor('tab-preview'), description: String(t('help.dialog.shortcuts.openPreview')) },
+        { keys: keysFor('tab-terminal'), description: String(t('help.dialog.shortcuts.openTerminal')) },
+        { keys: keysFor('tab-git'), description: String(t('help.dialog.shortcuts.openGitPanel')) },
+        { keys: keysFor('settings'), description: String(t('help.dialog.shortcuts.openSettings')) },
       ],
     },
   ]
@@ -208,6 +149,13 @@ function openShortcutsSettings() {
   ui.isHelpDialogOpen = false
   void router.push(shortcutsSettingsDestination())
 }
+
+const quickActions = [
+  { labelKey: 'help.dialog.quickActions.reloadConfig', icon: RiRestartLine, run: reloadConfiguration },
+  { labelKey: 'help.dialog.quickActions.themeLight', icon: RiSunLine, run: () => setTheme('light') },
+  { labelKey: 'help.dialog.quickActions.themeDark', icon: RiMoonLine, run: () => setTheme('dark') },
+  { labelKey: 'help.dialog.quickActions.themeSystem', icon: RiPaletteLine, run: () => setTheme('system') },
+]
 </script>
 
 <template>
@@ -215,128 +163,76 @@ function openShortcutsSettings() {
     :open="ui.isHelpDialogOpen"
     :title="t('help.dialog.title')"
     :description="t('help.dialog.description')"
-    max-width="max-w-2xl"
+    max-width="max-w-5xl"
     @update:open="(v) => (ui.isHelpDialogOpen = v)"
   >
-    <div class="min-w-0">
-      <div class="space-y-4">
-        <section>
-          <div class="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground mb-2">
+    <div class="min-w-0 space-y-3">
+      <section>
+        <div class="mb-1.5 flex items-center gap-2">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             {{ t('help.dialog.quickActions.title') }}
-          </div>
-          <div class="space-y-1">
-            <button
-              type="button"
-              class="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-secondary/40 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              @click="reloadConfiguration"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <RiRestartLine class="h-4 w-4 text-muted-foreground" />
-                <span class="typography-meta text-foreground/90 truncate">{{
-                  t('help.dialog.quickActions.reloadConfig')
-                }}</span>
-              </div>
-              <kbd
-                class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-muted rounded border border-border/30"
-              >
-                {{ t('help.dialog.quickActions.badge') }}
-              </kbd>
-            </button>
+          </span>
+          <span class="h-px flex-1 bg-border/50" aria-hidden="true" />
+        </div>
+        <div class="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+          <button
+            v-for="action in quickActions"
+            :key="action.labelKey"
+            type="button"
+            class="flex h-8 items-center gap-2 rounded-md border border-border/50 bg-muted/20 px-2.5 text-left text-xs text-foreground/90 transition-colors hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            @click="action.run"
+          >
+            <component :is="action.icon" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span class="truncate">{{ t(action.labelKey) }}</span>
+          </button>
+        </div>
+      </section>
 
+      <template v-if="showKeyboardShortcuts">
+        <div class="space-y-1">
+          <KeyboardShortcutEditor :labels="shortcutLabels" />
+          <div class="flex justify-end">
             <button
               type="button"
-              class="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-secondary/40 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              @click="setTheme('light')"
+              class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              @click="openShortcutsSettings"
             >
-              <div class="flex items-center gap-2 min-w-0">
-                <RiSunLine class="h-4 w-4 text-muted-foreground" />
-                <span class="typography-meta text-foreground/90 truncate">{{
-                  t('help.dialog.quickActions.themeLight')
-                }}</span>
-              </div>
-              <kbd
-                class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-muted rounded border border-border/30"
-              >
-                {{ t('help.dialog.quickActions.badge') }}
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              class="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-secondary/40 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              @click="setTheme('dark')"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <RiMoonLine class="h-4 w-4 text-muted-foreground" />
-                <span class="typography-meta text-foreground/90 truncate">{{
-                  t('help.dialog.quickActions.themeDark')
-                }}</span>
-              </div>
-              <kbd
-                class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-muted rounded border border-border/30"
-              >
-                {{ t('help.dialog.quickActions.badge') }}
-              </kbd>
-            </button>
-
-            <button
-              type="button"
-              class="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-secondary/40 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              @click="setTheme('system')"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <RiPaletteLine class="h-4 w-4 text-muted-foreground" />
-                <span class="typography-meta text-foreground/90 truncate">{{
-                  t('help.dialog.quickActions.themeSystem')
-                }}</span>
-              </div>
-              <kbd
-                class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-muted rounded border border-border/30"
-              >
-                {{ t('help.dialog.quickActions.badge') }}
-              </kbd>
+              {{ t('help.dialog.shortcuts.openSettings') }}
             </button>
           </div>
-        </section>
+        </div>
 
-        <template v-if="showKeyboardShortcuts">
-          <div class="space-y-1.5">
-            <KeyboardShortcutEditor :labels="shortcutLabels" />
-            <div class="flex justify-end">
-              <button
-                type="button"
-                class="rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                @click="openShortcutsSettings"
-              >
-                {{ t('help.dialog.shortcuts.openSettings') }}
-              </button>
+        <div class="gap-x-6 md:columns-2">
+          <section
+            v-for="section in sections"
+            :key="section.category"
+            class="mb-3 break-inside-avoid"
+          >
+            <div class="mb-1 flex items-center gap-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {{ section.category }}
+              </span>
+              <span class="h-px flex-1 bg-border/50" aria-hidden="true" />
             </div>
-          </div>
-
-          <section v-for="section in sections" :key="section.category">
-          <div class="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground mb-2">
-            {{ section.category }}
-          </div>
-          <div class="space-y-1">
-            <div
-              v-for="item in section.items"
-              :key="item.keys + item.description"
-              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1 hover:bg-secondary/40"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <component v-if="item.icon" :is="item.icon" class="h-4 w-4 text-muted-foreground" />
-                <span class="typography-meta text-foreground/90 break-words">{{ item.description }}</span>
-              </div>
-              <kbd
-                class="inline-flex max-w-full items-center gap-1 break-words px-2 py-0.5 text-[11px] font-mono bg-muted rounded border border-border/30"
+            <div class="overflow-hidden rounded-md border border-border/50 divide-y divide-border/40">
+              <div
+                v-for="item in section.items"
+                :key="item.keys + item.description"
+                class="flex items-center justify-between gap-2 px-2 py-[3px] hover:bg-secondary/30"
               >
-                {{ item.keys }}
-              </kbd>
+                <span class="typography-meta min-w-0 flex-1 leading-4 text-foreground/90">
+                  {{ item.description }}
+                </span>
+                <kbd
+                  class="inline-flex max-w-[55%] shrink-0 items-center justify-center break-words rounded border border-border/50 bg-muted/60 px-1.5 py-px text-right font-mono text-[11px] leading-4 text-muted-foreground"
+                >
+                  {{ item.keys }}
+                </kbd>
+              </div>
             </div>
-          </div>
-        </section>
-        </template>
-      </div>
+          </section>
+        </div>
+      </template>
     </div>
   </Dialog>
 </template>

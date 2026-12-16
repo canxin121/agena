@@ -36,7 +36,7 @@ export type ShortcutActionId = (typeof SHORTCUT_ACTIONS)[number]
 export type ShortcutOverrides = Partial<Record<ShortcutActionId, string[]>>
 
 export const DEFAULT_SHORTCUTS: Record<ShortcutActionId, string[]> = {
-  help: ['Ctrl+KeyH', 'Mod+Period', 'Alt+Shift+KeyH'],
+  help: ['Ctrl+KeyH', 'Alt+Shift+KeyH'],
   settings: ['Mod+Comma', 'Alt+Shift+KeyS'],
   sidebar: ['Mod+KeyL', 'Alt+Shift+KeyL'],
   composer: ['Meta+KeyI', 'Alt+Shift+KeyI'],

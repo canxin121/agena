@@ -16,7 +16,6 @@ import {
   RiSpeedUpLine,
   RiSearchLine,
   RiCloseLine,
-  RiCheckLine,
   RiCommandLine,
   RiCornerDownRightLine,
   RiBookOpenLine,
@@ -1269,31 +1268,6 @@ const mobileHeaderSubtitle = computed(() => {
                       <!-- Region 3: Stop & Send Actions -->
                       <div class="flex-none flex items-center gap-1.5">
                         <button
-                          v-if="
-                            ctx.composerCompactionChip.value.visible &&
-                            !ctx.canSteerExternalAgent.value &&
-                            currentPhase === 'idle'
-                          "
-                          type="button"
-                          data-oc-keyboard-tap="blur"
-                          class="inline-flex h-8 max-w-[13rem] items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          :class="
-                            ctx.compactBeforeNextSend.value
-                              ? 'border-primary/50 bg-primary/10 text-primary hover:bg-primary/15'
-                              : 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
-                          "
-                          :title="ctx.composerCompactionChipTooltip.value"
-                          :aria-label="ctx.composerCompactionChipTooltip.value"
-                          :aria-pressed="ctx.compactBeforeNextSend.value"
-                          :disabled="sending || ctx.compactingSession.value"
-                          @mousedown.prevent
-                          @click="ctx.toggleCompactBeforeNextSend"
-                        >
-                          <RiCheckLine v-if="ctx.compactBeforeNextSend.value" class="h-3.5 w-3.5 shrink-0" />
-                          <RiSparklingLine v-else class="h-3.5 w-3.5 shrink-0" />
-                          <span class="truncate">{{ ctx.composerCompactionChipLabel.value }}</span>
-                        </button>
-                        <button
                           v-if="ctx.canSteerExternalAgent.value"
                           type="button"
                           class="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1310,9 +1284,10 @@ const mobileHeaderSubtitle = computed(() => {
                           variant="outline"
                           class="h-8 w-8 text-destructive hover:text-destructive"
                           data-oc-keyboard-tap="blur"
-                          :tooltip="t('chat.page.primary.stopRun')"
+                          :tooltip="t('chat.page.primary.stopRunTooltip')"
                           :is-touch-pointer="ui.isTouchPointer"
                           :aria-label="t('chat.page.primary.stopRun')"
+                          :aria-keyshortcuts="ui.hasHardwareKeyboard ? 'Control+.' : undefined"
                           :disabled="composerStopDisabled"
                           @click="handleComposerStopAction"
                         >

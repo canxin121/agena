@@ -11,7 +11,7 @@ import type { SessionState } from '@/types/chat'
 import type { RequestPerformance } from '@/types/usage'
 import type { CancellationOutcome } from '@/stores/chat/api'
 
-type ToastsStore = { push: (kind: 'success' | 'error', message: string) => void }
+type ToastsStore = { push: (kind: 'success' | 'error' | 'info', message: string) => void }
 
 /**
  * The runtime model metadata is an open key/value record, so the optional
@@ -345,8 +345,12 @@ export function useChatRunUi(opts: {
     try {
       const outcome = await chat.abortSession(sid)
       if (outcome) {
-        await onCancellation?.(outcome, sid)
-        toasts.push('success', i18n.global.t('chat.toasts.abortedRun'))
+        if (outcome.result === 'not_found') {
+          toasts.push('info', i18n.global.t('chat.toasts.noActiveRun'))
+        } else {
+          await onCancellation?.(outcome, sid)
+          toasts.push('success', i18n.global.t('chat.toasts.abortedRun'))
+        }
       } else {
         toasts.push('error', i18n.global.t('chat.toasts.failedToAbortRun'))
       }

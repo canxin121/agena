@@ -149,8 +149,8 @@ impl App {
         parts.push(self.i18n.text_args(
             "runtime-status-keys",
             &agena_tui::fl_args!(
-                "queue" => self.keybindings.queue.len() as i64,
-                "send" => self.keybindings.submit.len() as i64,
+                "queue" => self.keybindings.submit.len() as i64,
+                "send" => self.keybindings.steer.len() as i64,
             ),
         ));
         parts.push(self.i18n.text_args(

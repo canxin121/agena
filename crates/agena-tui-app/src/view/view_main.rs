@@ -673,21 +673,7 @@ impl App {
                 agena_domain::ExecutionPhase::ExecutingTools => "composer-hint-steer-tools",
                 _ => "composer-hint-steer-busy",
             };
-            let mut hint = ui_text::t(&self.i18n, hint_key);
-            let enhanced_keyboard = self
-                .launch
-                .terminal_context
-                .as_ref()
-                .is_some_and(|context| {
-                    context
-                        .capabilities
-                        .keyboard_disambiguation
-                        .is_operational()
-                });
-            if !enhanced_keyboard {
-                hint = hint.replace("Alt+Enter", "Ctrl+S");
-            }
-            parts.push(hint);
+            parts.push(ui_text::t(&self.i18n, hint_key));
         }
         if let Some(execution) = &self.transcript.execution
             && (!execution.queued_messages.is_empty() || execution.queue_paused)

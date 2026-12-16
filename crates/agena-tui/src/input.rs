@@ -39,7 +39,7 @@ impl KeyChord {
 /// Key bindings of the composer.
 pub struct ComposerKeyBindings {
     pub submit: Vec<KeyChord>,
-    pub queue: Vec<KeyChord>,
+    pub steer: Vec<KeyChord>,
     pub newline: Vec<KeyChord>,
     pub edit_queue: Vec<KeyChord>,
     pub cancel_pending: Vec<KeyChord>,
@@ -56,16 +56,15 @@ pub struct ComposerKeyBindings {
 impl Default for ComposerKeyBindings {
     fn default() -> Self {
         Self {
-            submit: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::empty())],
-            queue: vec![
-                KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
+            // Enter sends when idle and queues behind active work when busy.
+            // Alt+Enter is the explicit "send now" action: it steers an active
+            // native or external agent instead of waiting behind the current turn.
+            submit: vec![
+                KeyChord::new(KeyCode::Enter, KeyModifiers::empty()),
                 KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
-                KeyChord::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
             ],
-            newline: vec![
-                KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
-                KeyChord::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
-            ],
+            steer: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::ALT)],
+            newline: vec![KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT)],
             edit_queue: vec![KeyChord::new(KeyCode::Char('p'), KeyModifiers::CONTROL)],
             cancel_pending: vec![KeyChord::new(KeyCode::Char('x'), KeyModifiers::CONTROL)],
             clear_input: vec![KeyChord::new(KeyCode::Char('c'), KeyModifiers::CONTROL)],
@@ -86,9 +85,7 @@ impl ComposerKeyBindings {
         if self.submit.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::Submit);
         }
-        if self.newline.iter().any(|chord| chord.matches(event))
-            || self.matches_legacy_ctrl_char(&self.newline, event, 'j', '\u{000a}')
-        {
+        if self.newline.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::Newline);
         }
         if self.clear_input.iter().any(|chord| chord.matches(event)) {
@@ -133,10 +130,8 @@ impl ComposerKeyBindings {
         if self.focus_items.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::FocusItems);
         }
-        if self.queue.iter().any(|chord| chord.matches(event))
-            || self.matches_legacy_ctrl_char(&self.queue, event, 's', '\u{0013}')
-        {
-            return Some(ComposerAction::Queue);
+        if self.steer.iter().any(|chord| chord.matches(event)) {
+            return Some(ComposerAction::Steer);
         }
         if self.edit_queue.iter().any(|chord| chord.matches(event)) {
             return Some(ComposerAction::EditQueue);
@@ -170,7 +165,7 @@ impl ComposerKeyBindings {
 /// Action bound to a composer key.
 pub enum ComposerAction {
     Submit,
-    Queue,
+    Steer,
     Newline,
     EditQueue,
     CancelPending,
@@ -189,7 +184,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_keybindings_map_enter_to_submit_and_alt_or_ctrl_enter_to_queue() {
+    fn default_keybindings_map_enter_to_send_and_alt_enter_to_steer() {
         let kb = ComposerKeyBindings::default();
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -197,41 +192,47 @@ mod tests {
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
-            Some(ComposerAction::Queue)
+            Some(ComposerAction::Steer)
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
-            Some(ComposerAction::Queue)
+            Some(ComposerAction::Submit)
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
             Some(ComposerAction::Newline)
         );
-        // Universal fallback keys for tmux / mobile SSH / legacy terminals.
+        // Ctrl+S and Ctrl+J are not composer shortcuts; legacy control bytes
+        // for them must not sneak back in either.
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
-            Some(ComposerAction::Queue)
+            None
         );
         assert_eq!(
-            kb.match_action(&KeyEvent::new(KeyCode::Char('\u{0013}'), KeyModifiers::NONE)),
-            Some(ComposerAction::Queue)
+            kb.match_action(&KeyEvent::new(KeyCode::Char('S'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(
+                KeyCode::Char('\u{0013}'),
+                KeyModifiers::NONE
+            )),
+            None
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
-            Some(ComposerAction::Newline)
-        );
-        assert_eq!(
-            kb.match_action(&KeyEvent::new(KeyCode::Char('\u{000a}'), KeyModifiers::NONE)),
-            Some(ComposerAction::Newline)
-        );
-        // CapsLock / Windows ConPTY uppercase Ctrl+<letter> events still match.
-        assert_eq!(
-            kb.match_action(&KeyEvent::new(KeyCode::Char('S'), KeyModifiers::CONTROL)),
-            Some(ComposerAction::Queue)
+            None
         );
         assert_eq!(
             kb.match_action(&KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL)),
-            Some(ComposerAction::Newline)
+            None
+        );
+        assert_eq!(
+            kb.match_action(&KeyEvent::new(
+                KeyCode::Char('\u{000a}'),
+                KeyModifiers::NONE
+            )),
+            None
         );
     }
 }

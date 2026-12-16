@@ -161,6 +161,13 @@ const BUILT_IN_COMMANDS: &[BuiltInCommand] = &[
         summary_key: "command-continue-summary",
     },
     BuiltInCommand {
+        action: "stop",
+        slash: "/stop",
+        aliases: &["cancel-run", "interrupt"],
+        usage: None,
+        summary_key: "command-stop-summary",
+    },
+    BuiltInCommand {
         action: "compact",
         slash: "/compact",
         aliases: &["compress", "summarize"],

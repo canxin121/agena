@@ -841,6 +841,11 @@ pub(super) enum AppMessage {
         generation: u64,
         live: Box<LiveEvent>,
     },
+    /// A direct /stop or Ctrl+. action requested the session run to stop.
+    SessionRunCancelled {
+        session_id: i64,
+        result: UiResult<agena_domain::CancellationOutcome>,
+    },
     /// Only this exact request may acknowledge the exit menu's stop action.
     ExitRunCancelled {
         request_id: uuid::Uuid,

@@ -196,7 +196,7 @@ pub(crate) struct SessionComposerState {
 #[derive(Clone, Copy)]
 pub(crate) enum PendingComposerSubmit {
     Send,
-    Queue,
+    Steer,
 }
 
 pub(crate) struct TranscriptState {

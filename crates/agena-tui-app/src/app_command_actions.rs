@@ -62,6 +62,7 @@ impl App {
             ClientCommandAction::Export => self.handle_export_command(args),
             ClientCommandAction::Pager => self.pending_ui_action = Some(UiAction::PageTranscript),
             ClientCommandAction::Continue => self.continue_current_session(),
+            ClientCommandAction::Stop => self.stop_current_run(),
             ClientCommandAction::Compact => self.compact_current_session(),
             ClientCommandAction::Clear => self.open_clear_mode_picker(),
             ClientCommandAction::Attach => {

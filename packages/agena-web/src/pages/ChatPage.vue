@@ -85,6 +85,8 @@ import { useChatMessageActions } from './chat/useChatMessageActions'
 import { useAcpSessionStatus } from './chat/useAcpSessionStatus'
 import { activityInitiallyExpandedForPart as resolveActivityInitiallyExpanded } from './chat/transcriptExpansion'
 import { isAssistantMessageStreaming, isRunInFlight } from '@/lib/chatRunState'
+import { isImeComposing } from '@/lib/imeKeyboard'
+import { isStopRunShortcut } from './chat/chatShortcuts'
 import { deriveSendRunConfig } from './chat/modelSendDefaults'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
@@ -108,7 +110,6 @@ import {
   ACP_NATIVE_COMPACT_COMMAND,
   acpSupportsNativeCompaction,
   estimateTranscriptTokens,
-  evaluateComposerCompactionChip,
   guardContextMutation,
   guardInPlaceRewind,
   hasCompletedAssistantTurn,
@@ -116,7 +117,6 @@ import {
   waitForSessionCompaction,
   type CacheBustMutationKind,
 } from '@/lib/cacheBustGuard'
-import { formatUsageCount } from '@/lib/usageFormatting'
 import { sessionWasDeleted } from '@/stores/chat/sessionMutationSync'
 import type { JsonObject, JsonValue } from '@/types/json'
 import type { PluginCommandResult } from '@/lib/pluginOperations'
@@ -1396,19 +1396,26 @@ function handleDraftKeydown(e: KeyboardEvent) {
   }
   if (handleComposerWordKeydown(e)) return
   if (handleComposerCursorKeydown(e)) return
-  if (
-    e.key === 'Enter' &&
-    e.altKey &&
-    !e.ctrlKey &&
-    !e.metaKey &&
-    !e.shiftKey &&
-    !commandOpen.value &&
-    !isImeComposing(e) &&
-    canSteerExternalAgent.value
-  ) {
-    e.preventDefault()
-    void steerExternalAgent()
-    return
+  if (e.key === 'Enter' && !isImeComposing(e)) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !commandOpen.value) {
+      // Alt+Enter is the explicit send-now chord: steer an active run, or send
+      // normally when idle. Other cases fall through to the normal send below.
+      e.preventDefault()
+      if (canSteerExternalAgent.value) void steerExternalAgent()
+      else void send()
+      return
+    }
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      // The command palette owns Enter while it is open; otherwise plain Enter
+      // sends when idle and queues behind active work when busy.
+      if (commandOpen.value) {
+        handleDraftKeydownInner(e)
+        if (e.defaultPrevented) return
+      }
+      e.preventDefault()
+      void send()
+      return
+    }
   }
   handleDraftKeydownInner(e)
 }
@@ -1643,6 +1650,7 @@ function isStreamingAssistantMessage(
 }
 
 let commandPointerHandler: ((event: MouseEvent | TouchEvent) => void) | null = null
+let chatStopShortcutHandler: ((event: KeyboardEvent) => void) | null = null
 let chatFocusInHandler: ((event: FocusEvent) => void) | null = null
 let chatPointerUpHandler: ((event: PointerEvent) => void) | null = null
 
@@ -1742,15 +1750,6 @@ const {
 
 const cacheGuardPrefs = useCacheBustGuardPrefs()
 const acpCompactSubmitting = ref(false)
-const compactBeforeNextSend = ref(false)
-const staleCacheClockMs = ref(Date.now())
-let staleCacheTimer: number | null =
-  typeof window !== 'undefined'
-    ? window.setInterval(() => {
-        staleCacheClockMs.value = Date.now()
-      }, 60_000)
-    : null
-
 const sessionHasCompletedTurn = computed(() => hasCompletedAssistantTurn(chat.messages))
 
 const acpNativeLinked = computed(() =>
@@ -1970,84 +1969,8 @@ async function updateAcpDirectoriesGuarded(directories: string[]): Promise<strin
   return result
 }
 
-const lastSessionActivityAtMs = computed<number | null>(() => {
-  let latest = 0
-  for (const msg of chat.messages) {
-    const info = msg?.info as { time?: { completed?: number; created?: number } } | undefined
-    const candidate = Number(info?.time?.completed ?? info?.time?.created ?? 0)
-    if (Number.isFinite(candidate) && candidate > 0) {
-      const ms = candidate < 1e12 ? candidate * 1000 : candidate
-      if (ms > latest) latest = ms
-    }
-  }
-  const sessionUpdated = Number(chat.selectedSession?.time?.updated ?? 0)
-  if (Number.isFinite(sessionUpdated) && sessionUpdated > 0) {
-    const ms = sessionUpdated < 1e12 ? sessionUpdated * 1000 : sessionUpdated
-    if (ms > latest) latest = ms
-  }
-  return latest > 0 ? latest : null
-})
-
-const composerCompactionChip = computed(() => {
-  const isExt = Boolean(externalAgentLabel.value)
-  const exactContext = sessionUsage.value?.tokensValue ?? null
-  const estimatedTokens = isExt && !exactContext ? estimateTranscriptTokens(chat.messages) : null
-  return evaluateComposerCompactionChip({
-    isExternalAgent: isExt,
-    nativeTakeoverPending: Boolean(chat.selectedSessionExecution?.external_agent_native_takeover_pending),
-    hasCompletedTurn: sessionHasCompletedTurn.value,
-    supportsCompaction: canCompactSession.value,
-    isReadOnly: acpSessionStatus.isReadOnly.value,
-    contextTokens: exactContext,
-    estimatedContextTokens: estimatedTokens,
-    lastCacheReadTokens: sessionUsage.value?.lastCacheReadTokens ?? null,
-    lastActivityAtMs: lastSessionActivityAtMs.value,
-    nowMs: staleCacheClockMs.value,
-    thresholdTokens: cacheGuardPrefs.value.thresholdTokens,
-  })
-})
-
-const composerCompactionChipLabel = computed(() => {
-  const chip = composerCompactionChip.value
-  const tokens = `${chip.isEstimated ? '~' : ''}${formatUsageCount(chip.effectiveTokens)}`
-  return compactBeforeNextSend.value
-    ? String(t('chat.cacheGuard.chipArmed', { tokens }))
-    : String(t('chat.cacheGuard.chipIdle', { tokens }))
-})
-
-const composerCompactionChipTooltip = computed(() => {
-  const chip = composerCompactionChip.value
-  if (chip.reason === 'acp_native_takeover') {
-    return compactBeforeNextSend.value
-      ? String(t('chat.cacheGuard.chipTooltipAcpArmed'))
-      : String(t('chat.cacheGuard.chipTooltipAcpIdle'))
-  }
-  return compactBeforeNextSend.value
-    ? String(t('chat.cacheGuard.chipTooltipStaleArmed'))
-    : String(t('chat.cacheGuard.chipTooltipStaleIdle'))
-})
-
-function toggleCompactBeforeNextSend() {
-  compactBeforeNextSend.value = !compactBeforeNextSend.value
-}
-
-watch(
-  () => chat.selectedSessionId,
-  () => {
-    compactBeforeNextSend.value = false
-  },
-)
-
-watch(
-  () => composerCompactionChip.value.visible,
-  (visible) => {
-    if (!visible) compactBeforeNextSend.value = false
-  },
-)
-
 const canSteerExternalAgent = computed(
   () =>
-    Boolean(externalAgentLabel.value) &&
     !acpSessionStatus.isReadOnly.value &&
     showComposerStopAction.value &&
     Boolean(draft.value.trim()) &&
@@ -2112,12 +2035,19 @@ async function steerExternalAgent() {
   const text = draft.value
   sending.value = true
   try {
-    await apiJson(`${sessionApiPath(sid)}/agent-steer`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text }),
-    })
-    if (chat.selectedSessionId === sid && draft.value === text) draft.value = ''
+    if (externalAgentLabel.value) {
+      await apiJson(`${sessionApiPath(sid)}/agent-steer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })
+    } else {
+      await chat.steerMessage(sid, text)
+    }
+    if (chat.selectedSessionId === sid && draft.value === text) {
+      draft.value = ''
+      closeCommandPalette()
+    }
   } catch (error) {
     toasts.push('error', error instanceof Error ? error.message : String(error))
   } finally {
@@ -2608,6 +2538,17 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       await chat.continueSession(sid)
       toasts.push('success', t('chat.toasts.sessionContinuationStarted'))
       return
+    case 'stop':
+      if (!sid) {
+        toasts.push('error', t('chat.toasts.sessionRequiredForCommand', { command: 'stop' }))
+        return
+      }
+      if (!canAbort.value) {
+        toasts.push('info', String(t('chat.toasts.noActiveRun')))
+        return
+      }
+      await abortRun()
+      return
     case 'compact':
       await handleCompactCurrentSession()
       return
@@ -3068,21 +3009,6 @@ async function sendReady(sid: string | null) {
     if (!bot.canSendConversation() || chat.selectedSessionId !== sid) {
       throw new DOMException('Conversation changed before sending', 'AbortError')
     }
-    if (
-      compactBeforeNextSend.value &&
-      composerCompactionChip.value.visible &&
-      !(externalAgentLabel.value && isExternalAgentCommandInvocation(text))
-    ) {
-      compactBeforeNextSend.value = false
-      toasts.push('info', String(t('chat.cacheGuard.compactingBeforeSend')))
-      const compacted = await compactCurrentSessionAndWait(sid)
-      if (!compacted) {
-        throw new Error(String(t('chat.cacheGuard.compactionFailedSendAborted')))
-      }
-      if (!bot.canSendConversation() || chat.selectedSessionId !== sid) {
-        throw new DOMException('Conversation changed before sending', 'AbortError')
-      }
-    }
     const parts: JsonValue[] = []
     if (externalAgentLabel.value) {
       // ACP prompts preserve the position of each reference among text blocks.
@@ -3240,6 +3166,14 @@ onMounted(async () => {
     closeCommandPalette()
   }
   document.addEventListener('pointerdown', commandPointerHandler, true)
+
+  chatStopShortcutHandler = (event: KeyboardEvent) => {
+    if (!isFocusedWorkspacePane.value || event.repeat || !isStopRunShortcut(event) || isImeComposing(event)) return
+    event.preventDefault()
+    if (!canAbort.value) return
+    void abortRun()
+  }
+  window.addEventListener('keydown', chatStopShortcutHandler, true)
 
   chatFocusInHandler = (event: FocusEvent) => {
     const target = event.target as Node | null
@@ -3408,11 +3342,6 @@ const viewCtx = {
   canCompactSession,
   compactingSession,
   handleCompactCurrentSession,
-  composerCompactionChip,
-  compactBeforeNextSend,
-  toggleCompactBeforeNextSend,
-  composerCompactionChipLabel,
-  composerCompactionChipTooltip,
   canForkMessage,
   canRevertMessage,
   revertInPlaceOnly,
@@ -3544,10 +3473,6 @@ const viewCtx = {
 } satisfies ChatPageViewContext
 
 onBeforeUnmount(() => {
-  if (staleCacheTimer !== null) {
-    window.clearInterval(staleCacheTimer)
-    staleCacheTimer = null
-  }
   acpRecoveryController?.abort()
   acpRecoveryController = null
   // Transcript data is owned by the application-level chat store, not by a
@@ -3559,6 +3484,10 @@ onBeforeUnmount(() => {
   if (commandPointerHandler) {
     document.removeEventListener('pointerdown', commandPointerHandler, true)
     commandPointerHandler = null
+  }
+  if (chatStopShortcutHandler) {
+    window.removeEventListener('keydown', chatStopShortcutHandler, true)
+    chatStopShortcutHandler = null
   }
   if (chatFocusInHandler) {
     document.removeEventListener('focusin', chatFocusInHandler, true)

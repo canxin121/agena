@@ -4,7 +4,6 @@ import {
   DEFAULT_CACHE_BUST_THRESHOLD_TOKENS,
   estimateTranscriptTokens,
   evaluateCacheBustRisk,
-  evaluateComposerCompactionChip,
   getCacheBustGuardPrefs,
   guardActiveSessionForSharedConfigChange,
   guardContextMutation,
@@ -13,7 +12,6 @@ import {
   hasCompletedAssistantTurn,
   resetCacheBustGuardPrefsForTest,
   setCacheBustGuardPrefs,
-  STALE_CACHE_IDLE_MS,
   waitForSessionCompaction,
 } from '../src/lib/cacheBustGuard'
 import { chooseAction, clearAppChoiceQueue } from '../src/lib/appChoice'
@@ -116,75 +114,6 @@ describe('ACP compaction capability and transcript helpers', () => {
     ] as never
     expect(hasCompletedAssistantTurn(msgs)).toBe(true)
     expect(estimateTranscriptTokens(msgs)).toBe(400)
-  })
-})
-
-describe('evaluateComposerCompactionChip', () => {
-  test('offers ACP native takeover compaction chip only while takeover is pending and large', () => {
-    const shown = evaluateComposerCompactionChip({
-      isExternalAgent: true,
-      nativeTakeoverPending: true,
-      hasCompletedTurn: true,
-      supportsCompaction: true,
-      isReadOnly: false,
-      contextTokens: 145_000,
-      thresholdTokens: 50_000,
-    })
-    expect(shown.visible).toBe(true)
-    expect(shown.reason).toBe('acp_native_takeover')
-    expect(shown.effectiveTokens).toBe(145_000)
-
-    const afterTakeover = evaluateComposerCompactionChip({
-      isExternalAgent: true,
-      nativeTakeoverPending: false,
-      hasCompletedTurn: true,
-      supportsCompaction: true,
-      isReadOnly: false,
-      contextTokens: 145_000,
-      thresholdTokens: 50_000,
-    })
-    expect(afterTakeover.visible).toBe(false)
-
-    const readOnly = evaluateComposerCompactionChip({
-      isExternalAgent: true,
-      nativeTakeoverPending: true,
-      hasCompletedTurn: true,
-      supportsCompaction: true,
-      isReadOnly: true,
-      contextTokens: 145_000,
-      thresholdTokens: 50_000,
-    })
-    expect(readOnly.visible).toBe(false)
-  })
-
-  test('offers stale-cache compaction chip on large regular sessions idle past TTL', () => {
-    const now = 1_700_000_000_000
-    const fresh = evaluateComposerCompactionChip({
-      isExternalAgent: false,
-      nativeTakeoverPending: false,
-      hasCompletedTurn: true,
-      supportsCompaction: true,
-      isReadOnly: false,
-      contextTokens: 120_000,
-      lastActivityAtMs: now - (STALE_CACHE_IDLE_MS - 10_000),
-      nowMs: now,
-      thresholdTokens: 50_000,
-    })
-    expect(fresh.visible).toBe(false)
-
-    const stale = evaluateComposerCompactionChip({
-      isExternalAgent: false,
-      nativeTakeoverPending: false,
-      hasCompletedTurn: true,
-      supportsCompaction: true,
-      isReadOnly: false,
-      contextTokens: 120_000,
-      lastActivityAtMs: now - (STALE_CACHE_IDLE_MS + 1_000),
-      nowMs: now,
-      thresholdTokens: 50_000,
-    })
-    expect(stale.visible).toBe(true)
-    expect(stale.reason).toBe('stale_cache')
   })
 })
 

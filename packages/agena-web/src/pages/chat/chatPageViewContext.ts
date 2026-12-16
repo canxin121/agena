@@ -13,7 +13,6 @@ import type { RequestPerformance } from '@/types/usage'
 import type { usePlanViewer } from './usePlanViewer'
 import type { QueuedMessagePreview } from './queuedMessages'
 import type { ComposerPickerKind } from './composerPickerTypes'
-import type { ComposerCompactionChipState } from '@/lib/cacheBustGuard'
 
 type DynamicRecord = JsonObject
 
@@ -80,11 +79,6 @@ export type ChatPageViewContext = {
   canCompactSession: ComputedRef<boolean>
   compactingSession: ComputedRef<boolean>
   handleCompactCurrentSession: () => Promise<void>
-  composerCompactionChip: ComputedRef<ComposerCompactionChipState>
-  compactBeforeNextSend: Ref<boolean>
-  toggleCompactBeforeNextSend: () => void
-  composerCompactionChipLabel: ComputedRef<string>
-  composerCompactionChipTooltip: ComputedRef<string>
   canForkMessage: (messageId: string) => boolean
   canRevertMessage: (messageId: string) => boolean
   revertInPlaceOnly: ComputedRef<boolean>

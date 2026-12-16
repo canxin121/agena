@@ -119,6 +119,7 @@ pub enum KeyAction {
     LoadOlderParts,
     EditFoldCount,
     Interrupt,
+    StopRun,
     Help,
     Close,
     Confirm,

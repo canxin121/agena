@@ -11,6 +11,7 @@ pub(super) fn resolve(context: KeyContext, key: KeyEvent) -> Option<A> {
             K::Char('b') if only_ctrl(key) => Some(A::OpenBot),
             K::Char('g') if only_ctrl(key) => Some(A::OpenHub),
             K::Char('c') if only_ctrl(key) => Some(A::Interrupt),
+            K::Char('.') if only_ctrl(key) => Some(A::StopRun),
             K::Char('h') if only_ctrl(key) => Some(A::Help),
             K::Char('\u{0008}') if unmodified(key) => Some(A::Help),
             _ => None,

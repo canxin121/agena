@@ -13,8 +13,8 @@ impl App {
             // Every attachment part is ready, so the whole document goes out
             // as one request now.
             match mode {
-                PendingComposerSubmit::Send => self.submit_or_steer(),
-                PendingComposerSubmit::Queue => self.queue_or_submit(),
+                PendingComposerSubmit::Send => self.queue_or_submit(),
+                PendingComposerSubmit::Steer => self.submit_or_steer(),
             }
         }
     }
@@ -116,9 +116,9 @@ impl App {
             // so wait for them instead of submitting a document without its
             // parts.
             self.defer_composer_submit(if force_queue {
-                PendingComposerSubmit::Queue
-            } else {
                 PendingComposerSubmit::Send
+            } else {
+                PendingComposerSubmit::Steer
             });
             return;
         }
@@ -202,7 +202,7 @@ impl App {
             return;
         }
 
-        self.send_captured_draft(draft, false);
+        self.send_captured_draft(draft, true);
     }
 
     /// Submit an already captured message without taking the current editor.
@@ -230,6 +230,79 @@ impl App {
             }
             Some(session_id) => self.request_submit_message(session_id, draft),
             None => self.create_session(Some(draft)),
+        }
+    }
+
+    /// Stop the current session's running work (and its subagents), keeping
+    /// queued user messages paused for an explicit resume or send-next choice.
+    /// Bound to Ctrl+. and `/stop`, matching the Web client's stop control.
+    pub(crate) fn stop_current_run(&mut self) {
+        if !self.current_route_is_main() {
+            return;
+        }
+        let Some(session_id) = self
+            .transcript
+            .session_id
+            .or_else(|| self.sessions.current_selected_id())
+        else {
+            self.flash_warning(ui_text::t(&self.i18n, "flash-command-requires-session"));
+            return;
+        };
+        let snapshot_has_work = self
+            .transcript
+            .execution
+            .as_ref()
+            .filter(|snapshot| snapshot.session.id == session_id)
+            .is_some_and(|snapshot| {
+                snapshot.session.state.active_execution().is_some()
+                    || matches!(
+                        snapshot.session.state,
+                        agena_api::resource::SessionState::Creating
+                            | agena_api::resource::SessionState::Running { .. }
+                            | agena_api::resource::SessionState::AwaitingInteraction { .. }
+                    )
+            });
+        if !snapshot_has_work && !self.session_is_busy(session_id) {
+            self.flash_info(ui_text::t(&self.i18n, "flash-no-active-run"));
+            return;
+        }
+        let application = self.application.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = application
+                .cancel_run(session_id, None)
+                .await
+                .map_err(crate::UiFailure::from_backend);
+            let _ = tx
+                .send(AppMessage::SessionRunCancelled { session_id, result })
+                .await;
+        });
+    }
+
+    pub(crate) fn handle_session_run_cancelled(
+        &mut self,
+        session_id: i64,
+        result: crate::UiResult<agena_domain::CancellationOutcome>,
+    ) {
+        match result {
+            Ok(outcome) => {
+                let result = outcome.result;
+                self.request_refresh(session_id, true);
+                self.restore_cancelled_input(session_id, outcome);
+                if matches!(result, agena_domain::CancellationResult::NotFound) {
+                    self.flash_info(ui_text::t(&self.i18n, "flash-no-active-run"));
+                } else {
+                    self.flash_info(ui_text::t(&self.i18n, "flash-run-cancelled"));
+                }
+                self.request_message_queue(session_id, true);
+            }
+            Err(error) => {
+                self.flash_warning(format!(
+                    "{}: {}",
+                    ui_text::t(&self.i18n, "flash-cancel-failed"),
+                    error
+                ));
+            }
         }
     }
 

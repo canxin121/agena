@@ -703,20 +703,10 @@ impl Editor {
             } => {
                 self.kill_to_start_of_line(multiline);
             }
-            // Multiline newline insertion (Enter, Shift+Enter, or universal Ctrl+J).
+            // Multiline newline insertion (Enter or Shift+Enter only).
             KeyEvent {
                 code: KeyCode::Enter,
                 modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
-                ..
-            }
-            | KeyEvent {
-                code: KeyCode::Char('j'),
-                modifiers: KeyModifiers::CONTROL,
-                ..
-            }
-            | KeyEvent {
-                code: KeyCode::Char('\u{000a}'),
-                modifiers: KeyModifiers::NONE,
                 ..
             } if multiline => {
                 self.insert_newline();

@@ -15,7 +15,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.browser`](#plugin-agena.browser) | Browser | 22 | 0 | Interact with managed Chrome pages and workspace previews. |
 | [`agena.chatgpt`](#plugin-agena.chatgpt) | OpenAI | 27 | 0 | Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. OpenAI cloud inference, files, knowledge stores, images, audio, realtime voice, batches and agent APIs. Inputs leave this computer; no local execution fallback. |
 | [`agena.claude`](#plugin-agena.claude) | Claude | 15 | 0 | Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback. |
-| [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 43 | Declare the built-in slash commands shared by Agena clients. |
+| [`agena.commands`](#plugin-agena.commands) | Commands | 0 | 44 | Declare the built-in slash commands shared by Agena clients. |
 | [`agena.companion`](#plugin-agena.companion) | Companion | 1 | 0 | Memory settings and reminders. |
 | [`agena.cron`](#plugin-agena.cron) | Scheduled Tasks | 7 | 0 | Create recurring wakeups and manage session schedules. |
 | [`agena.desktop`](#plugin-agena.desktop) | Desktop | 3 | 0 | Inspect and control allowed application windows on Windows, Linux, and macOS with Cua Driver. |
@@ -13391,6 +13391,7 @@ Declare the built-in slash commands shared by Agena clients.
 | `export` | `/export`, `/save` | `/export [path]` | Project, Bot | Export the loaded transcript as markdown and open it in the editor |
 | `pager` | `/pager`, `/view`, `/less` | — | Project, Bot | Open the loaded transcript in a terminal pager |
 | `continue` | `/continue`, `/resume-run` | — | Project, Bot | Continue the current blocked or pending session |
+| `stop` | `/stop`, `/cancel-run`, `/interrupt` | — | Project, Bot | Stop the current session run and keep queued messages paused |
 | `compact` | `/compact`, `/compress`, `/summarize` | — | Project, Bot | Compact the current session context into a summary |
 | `clear` | `/clear`, `/reset` | — | Project, Bot | Start this conversation over without deleting its stored history |
 | `attach` | `/attach`, `/file` | — | Project, Bot | Attach a file through the interactive picker |

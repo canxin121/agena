@@ -225,7 +225,7 @@ impl App {
                     && self.transcript.cursor_is_on_transcript_fold_marker(width)
                     && matches!(
                         composer_action,
-                        Some(ComposerAction::Submit | ComposerAction::Queue)
+                        Some(ComposerAction::Submit | ComposerAction::Steer)
                     )
                     && composer_is_empty =>
             {
@@ -238,7 +238,7 @@ impl App {
                     && (composer_action.is_none()
                         || (matches!(
                             composer_action,
-                            Some(ComposerAction::Submit | ComposerAction::Queue)
+                            Some(ComposerAction::Submit | ComposerAction::Steer)
                         ) && composer_is_empty)) =>
             {
                 self.clear_transcript_pending_command();

@@ -241,6 +241,9 @@ impl App {
                     self.handle_session_event_arrived(session_id, *live);
                 }
             }
+            AppMessage::SessionRunCancelled { session_id, result } => {
+                self.handle_session_run_cancelled(session_id, result)
+            }
             AppMessage::ExitRunCancelled {
                 request_id,
                 target,

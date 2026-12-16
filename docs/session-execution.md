@@ -177,7 +177,9 @@ Agent 提供原生游标时，可在 Web 和 TUI 选择一条用户消息，从�
 
 ### 运行中交互与协议版本
 
-外部 Agent 正在运行时，在 Web 输入文本后点击「插话」，或在 Web、TUI 按 `Alt+Enter`，可把文本交给当前运行。Agena 在 Agent 确认接收后记录这条追加指令。原生接口为 `POST /api/v1/sessions/{session_id}/agent-steer`，请求体为 `{"text":"请同时检查测试"}`。
+Web 与 TUI 使用同一套对话控制：`Enter` 在空闲时发送、运行中则排队；`Alt+Enter` 立即插话（空闲时等同发送），`Shift+Enter` 换行。`Ctrl+.`、停止按钮或 `/stop` 停止当前会话树（含子代理）并保留排队消息为暂停状态，随后可选择继续保持暂停或发送下一条。取消一个尚未产出助手输出的新用户轮次时，原文会恢复到输入框。
+
+原生会话的插话接口为 `POST /api/v1/sessions/{session_id}/steer`，请求体为 `{"document":[{"type":"text","text":"请同时检查测试"}]}`。文本输入在运行中会立即注入当前执行（流式回复会被抢占并在下一轮消费），正在执行工具时则在本步工具结束后生效；包含附件的富文档或超出投递预算时按普通轮次排队。外部 Agent 会话仍使用 `POST /api/v1/sessions/{session_id}/agent-steer`（`{"text":"请同时检查测试"}`），Agena 在 Agent 确认接收后记录这条追加指令；Web 的「插话」按钮与两端的 `Alt+Enter` 对原生和外部 Agent 会话都可用。
 
 ```sh
 agena sessions agent-steer <session-id> '请同时检查测试'

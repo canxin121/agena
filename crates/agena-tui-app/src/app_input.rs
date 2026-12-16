@@ -67,6 +67,15 @@ impl App {
             return;
         }
 
+        // Ctrl+. stops the current session tree without leaving the client,
+        // mirroring the Web stop control and the `/stop` command.
+        if self.current_route_is_main() && global_action == Some(KeyAction::StopRun) {
+            if key.kind == KeyEventKind::Press {
+                self.stop_current_run();
+            }
+            return;
+        }
+
         // Fold hints stay visible while focus is in the Composer. Route their
         // shortcuts back to the selected transcript reply before Composer
         // input handling, while preserving Enter queueing and Ctrl+Enter

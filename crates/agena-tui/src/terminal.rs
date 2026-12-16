@@ -146,8 +146,8 @@ pub mod profile {
     /// Whether the terminal family supports the Kitty keyboard protocol
     /// (`CSI u`, aka keyboard disambiguation / enhancement).
     ///
-    /// The composer's Enter-family bindings (Ctrl+Enter = submit, Shift+Enter /
-    /// Ctrl+J = newline) depend on the terminal reporting modifier+Enter chords
+    /// The composer's Enter-family bindings (Ctrl+Enter = submit, Shift+Enter =
+    /// newline) depend on the terminal reporting modifier+Enter chords
     /// distinctly. Without the protocol, Ctrl+Enter and Shift+Enter are
     /// byte-identical to plain Enter (CR), so those chords can never be
     /// distinguished. Modern terminal emulators ignore the push sequence when

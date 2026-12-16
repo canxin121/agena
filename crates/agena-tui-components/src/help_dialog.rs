@@ -192,51 +192,81 @@ fn help_dialog_lines<TKind, F>(
 where
     F: Fn(&str) -> String,
 {
+    let key_width = help_key_column_width(dialog, width, normalize_text);
     let mut lines = Vec::new();
     for section in &dialog.sections {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
         let title = truncate_display_text(&normalize_text(&section.title), (width as usize).max(1));
-        lines.push(Line::from(Span::styled(
+        let title_width = UnicodeWidthStr::width(title.as_str());
+        let rule_width = (width as usize).saturating_sub(title_width + 1);
+        let mut header = vec![Span::styled(
             title,
-            Style::default().add_modifier(Modifier::BOLD),
-        )));
+            Style::default()
+                .fg(theme::accent_color())
+                .add_modifier(Modifier::BOLD),
+        )];
+        if rule_width > 1 {
+            header.push(Span::raw(" "));
+            header.push(Span::styled(
+                "─".repeat(rule_width.saturating_sub(1)),
+                theme::muted_style(),
+            ));
+        }
+        lines.push(Line::from(header));
         for entry in &section.entries {
-            lines.extend(help_entry_lines(entry, width, normalize_text));
+            lines.extend(help_entry_lines(entry, width, key_width, normalize_text));
         }
     }
 
-    if !dialog.tips.is_empty() {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        for tip in &dialog.tips {
-            let tip = normalize_text(tip);
-            lines.extend(
-                textwrap::wrap(&tip, (width as usize).saturating_sub(2).max(1))
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, text)| {
-                        Line::from(vec![
-                            Span::styled(
-                                if index == 0 { "! " } else { "  " },
-                                Style::default()
-                                    .fg(theme::warning_color())
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                            Span::styled(text.into_owned(), theme::muted_style()),
-                        ])
-                    }),
-            );
-        }
+    for tip in &dialog.tips {
+        let tip = normalize_text(tip);
+        lines.extend(
+            textwrap::wrap(&tip, (width as usize).saturating_sub(2).max(1))
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    Line::from(vec![
+                        Span::styled(
+                            if index == 0 { "! " } else { "  " },
+                            Style::default()
+                                .fg(theme::warning_color())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(text.into_owned(), theme::muted_style()),
+                    ])
+                }),
+        );
     }
     lines
+}
+
+/// Shared key-column width for every section in one help dialog: as wide as the
+/// widest key label, clamped so descriptions still get usable room. This keeps
+/// the key/description columns aligned while avoiding the large fixed gap that
+/// made short key cards look sparse.
+fn help_key_column_width<TKind, F>(
+    dialog: &HelpDialogState<TKind>,
+    width: u16,
+    normalize_text: &F,
+) -> usize
+where
+    F: Fn(&str) -> String,
+{
+    let content_width = (width as usize).max(1);
+    let max_width = 32.min(content_width.saturating_sub(2).saturating_div(3).max(12));
+    let widest = dialog
+        .sections
+        .iter()
+        .flat_map(|section| section.entries.iter())
+        .map(|entry| UnicodeWidthStr::width(normalize_text(&entry.keys).as_str()))
+        .max()
+        .unwrap_or(0);
+    widest.clamp(12, max_width.max(12))
 }
 
 fn help_entry_lines<F>(
     entry: &HelpDialogEntry,
     width: u16,
+    key_width: usize,
     normalize_text: &F,
 ) -> Vec<Line<'static>>
 where
@@ -251,10 +281,10 @@ where
 
     if content_width >= 54 {
         let leading_width = 2;
-        let key_width = 32_usize.min(
+        let key_width = key_width.min(
             content_width
                 .saturating_sub(leading_width)
-                .saturating_div(3)
+                .saturating_sub(12)
                 .max(12),
         );
         let key = truncate_display_text(&keys, key_width);
@@ -268,24 +298,27 @@ where
             .enumerate()
             .map(|(index, text)| {
                 let text = text.into_owned();
-                Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(
-                        if index == 0 {
+                if index == 0 {
+                    Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(
                             format!(
                                 "{key}{}",
                                 " ".repeat(
                                     key_width.saturating_sub(UnicodeWidthStr::width(key.as_str()))
                                 )
-                            )
-                        } else {
-                            " ".repeat(key_width)
-                        },
-                        key_style,
-                    ),
-                    Span::raw("  "),
-                    Span::raw(text),
-                ])
+                            ),
+                            key_style,
+                        ),
+                        Span::raw("  "),
+                        Span::raw(text),
+                    ])
+                } else {
+                    Line::from(vec![
+                        Span::raw(" ".repeat(leading_width + key_width + 2)),
+                        Span::raw(text),
+                    ])
+                }
             })
             .collect();
     }

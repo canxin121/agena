@@ -2158,6 +2158,19 @@ const useChatStoreDefinition = defineStore('chat', () => {
     await sendMessage(sessionId, { text })
   }
 
+  /** Steer an active native run with plain text instead of queueing a turn. */
+  async function steerMessage(sessionId: string, text: string) {
+    const sid = (sessionId || '').trim()
+    const content = text.trim()
+    if (!sid || !content) return null
+    const generation = transcriptCacheGeneration
+    const state = await chatApi.steerSession(sid, [{ type: 'text', text: content }])
+    if (generation !== transcriptCacheGeneration || sessionWasDeleted(sid)) return state
+    applyExecutionResource(state, generation)
+    reconcileExecutionAfterWrite(sid)
+    return state
+  }
+
   async function continueSession(sessionId: string) {
     const sid = (sessionId || '').trim()
     if (!sid) return
@@ -2806,6 +2819,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
     updateMessageQueue,
     sendText,
     sendMessage,
+    steerMessage,
     hasMcpAppContext,
     setMcpAppContext,
     continueSession,

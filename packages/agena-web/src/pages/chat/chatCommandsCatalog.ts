@@ -39,6 +39,7 @@ export const CLIENT_COMMAND_ACTIONS = [
   'export',
   'pager',
   'continue',
+  'stop',
   'compact',
   'clear',
   'attach',

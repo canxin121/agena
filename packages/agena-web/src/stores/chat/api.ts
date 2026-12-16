@@ -1275,6 +1275,18 @@ export async function sendMessage(sessionId: string, payload: SendMessagePayload
   return state
 }
 
+/** POST /api/v1/sessions/{id}/steer — inject mid-run steering input into a native session. */
+export async function steerSession(sessionId: string, document: JsonValue[]): Promise<AgenaExecutionState> {
+  const scope = sessionRoutingScope()
+  const state = await apiJson<AgenaExecutionState>(`${sessionApiPath(sessionId)}/steer`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ document: Array.isArray(document) ? document : [] }),
+  })
+  reconcileSessionMutation(sessionId, 'execution', scope)
+  return state
+}
+
 /** PUT /selection: empty objects restore inheritance; empty modes clear one override. */
 export function buildSessionSelectionRequest(options: RunOptionsPayload): JsonObject {
   const body = buildRunRequestBody(options)

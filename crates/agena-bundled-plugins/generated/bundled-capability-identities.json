@@ -4,7 +4,7 @@
   "counts": {
     "plugins": 31,
     "tools": 238,
-    "bundled_commands": 52
+    "bundled_commands": 53
   },
   "plugins": [
     {
@@ -3433,6 +3433,14 @@
       "name": "status",
       "content_sha256": "bd576141edce218f0cab4657cfb1949fa77c2ae224d18985b19ad8ce780971ca",
       "aliases": []
+    },
+    {
+      "name": "stop",
+      "content_sha256": "0762b7129dbf25f5192843caadaa5cf6aa7b81df59ea863dc3a8466b9db1bf19",
+      "aliases": [
+        "cancel-run",
+        "interrupt"
+      ]
     },
     {
       "name": "sync_chats",

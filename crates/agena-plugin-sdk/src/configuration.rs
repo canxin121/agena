@@ -209,9 +209,9 @@ pub struct TimeoutsConfig {
     pub tool_hook: Option<DurationSpec>,
     /// `tool.invoke` timeout (default 5min).
     pub tool_invoke: Option<DurationSpec>,
-    /// `chat.*` timeout (default 5s).
+    /// `chat.*` timeout (default 30s).
     pub chat: Option<DurationSpec>,
-    /// `shell.env` / `shell.before` / `config.resolved` (default 2s).
+    /// `shell.env` / `shell.before` / `config.resolved` (default 10s).
     pub fast: Option<DurationSpec>,
 }
 

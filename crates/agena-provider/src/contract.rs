@@ -379,7 +379,7 @@ pub struct GitlabProviderConfig {
 impl Default for ProviderHttpClientConfig {
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(120),
+            timeout: Duration::from_secs(300),
             connect_timeout: Duration::from_secs(15),
         }
     }

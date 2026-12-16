@@ -69,7 +69,8 @@ impl ProviderRequestHeaderHook for ChatHeaderPolicy {
     {
         let provider = provider_id.to_owned();
         Box::pin(async move {
-            let output = self
+            let original = headers.clone();
+            match self
                 .plugins
                 .dispatch_chat_headers_cancellable(
                     ChatHeadersInput {
@@ -80,13 +81,17 @@ impl ProviderRequestHeaderHook for ChatHeaderPolicy {
                     cancellation,
                 )
                 .await
-                .map_err(|error| {
-                    ProviderError::Config(format!(
-                        "chat.headers hook: {}",
-                        error.diagnostic_message()
-                    ))
-                })?;
-            Ok(output.headers)
+            {
+                Ok(output) => Ok(output.headers),
+                Err(error) => {
+                    tracing::warn!(
+                        session_id = self.session_id,
+                        diagnostic = %error.diagnostic_message(),
+                        "chat.headers hook failed; keeping original headers"
+                    );
+                    Ok(original)
+                }
+            }
         })
     }
 }
@@ -341,15 +346,24 @@ impl SessionProcessor {
         {
             return Ok(());
         }
-        let updated = self
+        match self
             .plugins
             .dispatch_chat_system_transform(ChatSystemTransformInput {
                 session_id,
                 current_system: system.clone(),
             })
             .await
-            .map_err(|error| invalid_projection(error.diagnostic_message()))?;
-        *system = updated.current_system;
+        {
+            Ok(updated) => *system = updated.current_system,
+            Err(error) => {
+                tracing::warn!(
+                    session_id,
+                    diagnostic = %error.diagnostic_message(),
+                    "chat.system.transform hook failed; keeping original system prompt"
+                );
+                return Ok(());
+            }
+        };
         retain_builtin_prompts(system, fragments);
         if system.len() > MAX_HOOK_PROJECTION_BYTES {
             return Err(invalid_projection("system prompt exceeds hook byte budget"));
@@ -382,15 +396,26 @@ impl SessionProcessor {
         for turn in turns.iter() {
             let message = to_chat_message(turn)?;
             let updated = if message_hook {
-                self.plugins
+                let original = message.clone();
+                match self
+                    .plugins
                     .dispatch_chat_message(ChatMessageInput {
                         session_id,
                         direction: ChatDirection::ToProvider,
                         message,
                     })
                     .await
-                    .map_err(|error| invalid_projection(error.diagnostic_message()))?
-                    .message
+                {
+                    Ok(updated) => updated.message,
+                    Err(error) => {
+                        tracing::warn!(
+                            session_id,
+                            diagnostic = %error.diagnostic_message(),
+                            "chat.message hook failed; keeping original message"
+                        );
+                        original
+                    }
+                }
             } else {
                 message
             };
@@ -400,7 +425,8 @@ impl SessionProcessor {
         }
 
         if messages_hook {
-            messages = self
+            let original = messages.clone();
+            messages = match self
                 .plugins
                 .dispatch_chat_messages_transform(ChatMessagesTransformInput {
                     session_id,
@@ -408,8 +434,17 @@ impl SessionProcessor {
                     messages,
                 })
                 .await
-                .map_err(|error| invalid_projection(error.diagnostic_message()))?
-                .messages;
+            {
+                Ok(updated) => updated.messages,
+                Err(error) => {
+                    tracing::warn!(
+                        session_id,
+                        diagnostic = %error.diagnostic_message(),
+                        "chat.messages.transform hook failed; keeping original messages"
+                    );
+                    original
+                }
+            };
         }
         let size = serde_json::to_vec(&messages)
             .map_err(invalid_projection)?

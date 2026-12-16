@@ -58,9 +58,22 @@ pub(crate) async fn execute_with_cache(
             "bundled worker request exceeds 256 MiB",
         ));
     }
-    let (_scratch, command) = agena_process::worker::command(native::ARGUMENT, &policy)
-        .map_err(|error| PluginError::internal_error(&error))?;
     let cancellation = completion.as_ref().map(|call| call.cancellation_token());
+    if cancellation
+        .as_ref()
+        .is_some_and(agena_process::sandbox_http::WorkerCancellation::is_cancelled)
+    {
+        return Err(PluginError::from_kind(
+            PluginErrorKind::Cancelled,
+            "managed process cancelled before start",
+        ));
+    }
+    let (_scratch, command) = tokio::task::spawn_blocking(move || {
+        agena_process::worker::command(native::ARGUMENT, &policy)
+    })
+    .await
+    .map_err(|error| PluginError::internal_error(&error))?
+    .map_err(|error| PluginError::internal_error(&error))?;
     let output = agena_process::output_with_input_cancellable(
         command,
         &request,

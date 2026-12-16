@@ -907,7 +907,7 @@ impl PluginHost {
                 &plugin,
                 method::HOOK_TOOL_RENDER,
                 params,
-                self.timeouts.fast_or(Duration::from_secs(2)),
+                self.timeouts.fast_or(Duration::from_secs(10)),
             )
             .await
             .map_err(transport_to_plugin_error)?;
@@ -1262,7 +1262,7 @@ impl PluginHost {
         input: ShellEnvInput,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<ShellEnvPatch, PluginError> {
-        let timeout = self.timeouts.fast_or(Duration::from_secs(2));
+        let timeout = self.timeouts.fast_or(Duration::from_secs(10));
         let mut set = std::collections::BTreeMap::new();
         let mut unset = Vec::new();
         for plugin in self.hook_plugins(input.session_id) {
@@ -1308,7 +1308,7 @@ impl PluginHost {
         &self,
         input: ChatMessageInput,
     ) -> Result<ChatMessageInput, PluginError> {
-        let timeout = self.timeouts.chat_or(Duration::from_secs(5));
+        let timeout = self.timeouts.chat_or(Duration::from_secs(30));
         let session_id = Some(input.session_id);
         let mut runs = Vec::new();
         let result = self
@@ -1347,7 +1347,7 @@ impl PluginHost {
         input: ChatParamsInput,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<ChatParamsInput, PluginError> {
-        let timeout = self.timeouts.chat_or(Duration::from_secs(5));
+        let timeout = self.timeouts.chat_or(Duration::from_secs(30));
         let session_id = input.session_id;
         let mut runs = Vec::new();
         let result = await_transport_with_cancellation(
@@ -1385,7 +1385,7 @@ impl PluginHost {
         input: ChatHeadersInput,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<ChatHeadersInput, PluginError> {
-        let timeout = self.timeouts.chat_or(Duration::from_secs(5));
+        let timeout = self.timeouts.chat_or(Duration::from_secs(30));
         let session_id = Some(input.session_id);
         let mut runs = Vec::new();
         let result = await_transport_with_cancellation(
@@ -1427,7 +1427,7 @@ impl PluginHost {
         &self,
         input: ChatSystemTransformInput,
     ) -> Result<ChatSystemTransformInput, PluginError> {
-        let timeout = self.timeouts.chat_or(Duration::from_secs(5));
+        let timeout = self.timeouts.chat_or(Duration::from_secs(30));
         let session_id = Some(input.session_id);
         let mut runs = Vec::new();
         let result = dispatcher::chain_patch_in_context::<
@@ -1537,7 +1537,7 @@ impl PluginHost {
         &self,
         input: CommandBeforeInput,
     ) -> Result<CommandBeforeOutcome, PluginError> {
-        let timeout = self.timeouts.fast_or(Duration::from_secs(2));
+        let timeout = self.timeouts.fast_or(Duration::from_secs(10));
         let session_id = input.session_id;
         let mut current = input;
         for plugin in self.hook_plugins(session_id) {
@@ -1627,7 +1627,7 @@ impl PluginHost {
         &self,
         input: ProviderListInput,
     ) -> Result<ProviderListPatch, PluginError> {
-        let timeout = self.timeouts.fast_or(Duration::from_secs(2));
+        let timeout = self.timeouts.fast_or(Duration::from_secs(10));
         let mut add = Vec::new();
         let mut remove = Vec::new();
         for plugin in &self.plugins {
@@ -1677,7 +1677,7 @@ impl PluginHost {
     /// Dispatches `config` hooks so plugins can inspect or patch runtime
     /// configuration payloads.
     pub async fn dispatch_config(&self, input: ConfigInput) -> Result<ConfigInput, PluginError> {
-        let timeout = self.timeouts.fast_or(Duration::from_secs(2));
+        let timeout = self.timeouts.fast_or(Duration::from_secs(10));
         let mut runs = Vec::new();
         let result = self
             .chain_patch_with_default_context::<ConfigInput, ConfigPatch, _>(
@@ -2090,7 +2090,7 @@ impl PluginHost {
         session_id: Option<i64>,
         workspace_root: Option<String>,
     ) -> Result<ToolDefinitionInput, PluginError> {
-        let timeout = self.timeouts.fast_or(Duration::from_secs(2));
+        let timeout = self.timeouts.fast_or(Duration::from_secs(10));
         let mut runs = Vec::new();
         let result =
             dispatcher::chain_patch_in_context::<ToolDefinitionInput, ToolDefinitionPatch, _, _>(
@@ -2437,7 +2437,7 @@ impl PluginHost {
         &self,
         input: ChatMessagesTransformInput,
     ) -> Result<ChatMessagesTransformInput, PluginError> {
-        let timeout = self.timeouts.chat_or(Duration::from_secs(10));
+        let timeout = self.timeouts.chat_or(Duration::from_secs(60));
         let session_id = Some(input.session_id);
         let mut runs = Vec::new();
         let result = dispatcher::chain_patch_in_context::<

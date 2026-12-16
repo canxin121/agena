@@ -988,7 +988,7 @@ impl PluginHost {
             config
                 .host
                 .timeouts
-                .chat_or(std::time::Duration::from_secs(10)),
+                .chat_or(std::time::Duration::from_secs(60)),
         )?;
         let host = Arc::new(PluginHost {
             sandbox_enabled,

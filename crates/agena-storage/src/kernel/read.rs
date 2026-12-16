@@ -13,8 +13,10 @@ use serde::{Serialize, Serializer, ser};
 use super::{KernelError, Result, SessionId};
 use agena_domain::{BlobId, ContentId};
 
-/// Global modeled memory ceiling (256 MiB) across all retained `ReadView` allocations.
-pub const READ_VIEW_BYTES: usize = 256 * 1024 * 1024;
+/// Global modeled memory ceiling (512 MiB) across all retained `ReadView` allocations.
+/// Each active provider round reserves a 32 MiB projection, so this ceiling must
+/// leave room for a parent turn alongside its concurrently active subagents.
+pub const READ_VIEW_BYTES: usize = 512 * 1024 * 1024;
 /// Per-session modeled memory ceiling (192 MiB) for retained `ReadView` allocations.
 pub const SESSION_READ_VIEW_BYTES: usize = 192 * 1024 * 1024;
 /// Per-workspace or shared-listing modeled memory ceiling (16 MiB).

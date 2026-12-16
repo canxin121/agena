@@ -247,7 +247,10 @@ async fn pool(
     let pool = SqlitePoolOptions::new()
         .min_connections(1)
         .max_connections(max)
-        .acquire_timeout(Duration::from_secs(3));
+        // A parent plus its active subagents can issue bursts of writes through
+        // the single writer connection. Give queued writers enough headroom to
+        // finish instead of failing the operation with a 3s checkout timeout.
+        .acquire_timeout(Duration::from_secs(30));
     let pool = match owner {
         Some(owner) => pool.after_connect(move |_, _| {
             let owner = owner.clone();

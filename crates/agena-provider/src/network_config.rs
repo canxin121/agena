@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Default provider request/read inactivity timeout in seconds.
-pub const DEFAULT_PROVIDER_REQUEST_TIMEOUT_SECS: u64 = 120;
+pub const DEFAULT_PROVIDER_REQUEST_TIMEOUT_SECS: u64 = 300;
 /// Default provider connect timeout in seconds.
 pub const DEFAULT_PROVIDER_CONNECT_TIMEOUT_SECS: u64 = 15;
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RiResetLeftLine } from '@remixicon/vue'
 
 import ProviderModelCatalogPicker from '@/components/settings/ProviderModelCatalogPicker.vue'
@@ -8,6 +8,7 @@ import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import OptionPicker from '@/components/ui/OptionPicker.vue'
 import { settingsText as st } from '@/i18n/settingsText'
+import { effectiveProviderToolMode } from '@/lib/providerToolMode'
 import { sortedThinkingModeNames } from '@/lib/thinkingModeOrdering'
 import {
   EDITABLE_CATALOG_FIELD_KEYS,
@@ -42,6 +43,7 @@ const props = defineProps<{
   modelJson: string
   modelJsonDirty: boolean
   catalogPickerQuery: string
+  toolCallingSupport?: unknown
 }>()
 
 const emit = defineEmits<{
@@ -58,6 +60,13 @@ const emit = defineEmits<{
 
 const catalogPickerOpen = ref(false)
 const editingFieldDrafts = ref<Record<string, string>>({})
+
+watch(
+  () => [props.adapterId, props.modelId, props.catalogDefaults],
+  () => {
+    editingFieldDrafts.value = {}
+  },
+)
 
 const modelToolModeOptions = computed(() => [
   {
@@ -216,8 +225,8 @@ const modelFieldGroups = computed(() =>
 const hasCatalogDefinitionOverrides = computed(() =>
   Boolean(
     props.modelValue &&
-      props.catalogDefaults &&
-      MODEL_CATALOG_DEFINITION_KEYS.some((key) => rawModelPathValue(props.modelValue, key) !== undefined),
+    props.catalogDefaults &&
+    MODEL_CATALOG_DEFINITION_KEYS.some((key) => rawModelPathValue(props.modelValue, key) !== undefined),
   ),
 )
 
@@ -252,8 +261,11 @@ function modelCapabilityValue(key: 'features' | 'input'): { supported: string[];
 function modelFieldValue(key: string): string {
   if (key === 'model_id') return props.modelId
   if (key === 'agena_tools.mode') {
-    const mode = String(modelPathValue(key) || '')
-    return mode === 'disabled' ? 'disabled' : 'provider_protocol'
+    const explicit = modelPathValue(key)
+    if (explicit === 'disabled' || explicit === 'provider_protocol') return explicit
+    const catalogMode = rawModelPathValue(props.catalogDefaults, key)
+    if (catalogMode === 'disabled' || catalogMode === 'provider_protocol') return catalogMode
+    return effectiveProviderToolMode(props.modelValue, props.toolCallingSupport)
   }
   if (key === 'compaction.auto') {
     const value = modelPathValue(key)
@@ -266,14 +278,23 @@ function modelFieldValue(key: string): string {
   }
   if (key === 'thinking_modes') {
     const value = effectiveModelPathValue(key)
-    if (!Array.isArray(value) || value.length === 0) return st('None')
-    return sortedThinkingModeNames(value).join(', ')
+    if (Array.isArray(value)) {
+      const names = value.map((entry) => String(entry?.preset || entry?.display_name || '')).filter(Boolean)
+      return names.length ? names.join(', ') : st('None')
+    }
+    if (!value || typeof value !== 'object') return st('None')
+    const object = value as Record<string, unknown>
+    const names = sortedThinkingModeNames(object)
+    if (names.length > 0) return names.join(', ')
+    return typeof object.default === 'string' && object.default ? object.default : st('None')
   }
   if (key === 'speed_modes') {
     const value = effectiveModelPathValue(key)
     if (!value || typeof value !== 'object' || Array.isArray(value)) return st('None')
-    const names = Object.keys(value)
-    return names.length ? names.join(', ') : st('None')
+    const object = value as Record<string, unknown>
+    const names = Object.keys(object).filter((name) => name !== 'default')
+    if (names.length > 0) return names.join(', ')
+    return typeof object.default === 'string' && object.default ? object.default : st('None')
   }
   const value = effectiveModelPathValue(key)
   if (value == null) return ''
@@ -295,8 +316,14 @@ function clearEditingFieldDraft(key: string) {
 
 function onModelFieldInput(field: ModelField, rawValue: string | number) {
   const text = String(rawValue)
-  if (field.kind === 'csv' || field.kind === 'number') {
+  if (field.kind === 'csv') {
     editingFieldDrafts.value = { ...editingFieldDrafts.value, [field.key]: text }
+    return
+  }
+  if (field.kind === 'number') {
+    editingFieldDrafts.value = { ...editingFieldDrafts.value, [field.key]: text }
+    if (!text.trim() && modelFieldSource(field.key) !== null) return
+    setModelFieldValue(field.key, text)
     return
   }
   setModelFieldValue(field.key, rawValue)
@@ -305,8 +332,10 @@ function onModelFieldInput(field: ModelField, rawValue: string | number) {
 function onModelFieldBlur(field: ModelField) {
   if (!Object.prototype.hasOwnProperty.call(editingFieldDrafts.value, field.key)) return
   const text = editingFieldDrafts.value[field.key]
-  setModelFieldValue(field.key, text)
-  if (!props.modelError) clearEditingFieldDraft(field.key)
+  if (field.kind === 'csv' || !text.trim()) {
+    setModelFieldValue(field.key, text)
+  }
+  if (!props.modelError || !text.trim()) clearEditingFieldDraft(field.key)
 }
 
 function modelFieldBooleanValue(key: string): boolean {
@@ -371,8 +400,7 @@ function setModelFieldValue(key: string, value: string | number | boolean) {
   const next = cloneModelPath(props.modelValue, key)
   if (key === 'agena_tools.mode') {
     const mode = String(value) === 'disabled' ? 'disabled' : 'provider_protocol'
-    if (mode === 'disabled') next.agena_tools = { mode: 'disabled' }
-    else delete next.agena_tools
+    setModelPath(next, key, mode)
   } else if (key === 'compaction.auto') {
     const selected = String(value)
     if (selected === 'true') setModelPath(next, key, true)
@@ -386,16 +414,18 @@ function setModelFieldValue(key: string, value: string | number | boolean) {
       deleteModelPath(next, key)
     } else {
       const parsed = Number(trimmed)
-      if (!Number.isInteger(parsed) || parsed < 0) {
+      if (key === 'compaction.threshold_percent') {
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+          emit('update:modelError', st('{label} must be an integer between 1 and 100.', { label: field.label }))
+          return
+        }
+      } else if (key === 'compaction.threshold_tokens') {
+        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+          emit('update:modelError', st('{label} must be a positive integer.', { label: field.label }))
+          return
+        }
+      } else if (!Number.isSafeInteger(parsed) || parsed < 0) {
         emit('update:modelError', st('{label} must be an unsigned integer.', { label: field.label }))
-        return
-      }
-      if (key === 'compaction.threshold_percent' && (parsed < 1 || parsed > 100)) {
-        emit('update:modelError', st('{label} must be an integer between 1 and 100.', { label: field.label }))
-        return
-      }
-      if ((key === 'compaction.threshold_tokens' || key === 'compaction.reserved_tokens') && parsed < 1) {
-        emit('update:modelError', st('{label} must be a positive integer.', { label: field.label }))
         return
       }
       setModelPath(next, key, parsed)
@@ -446,6 +476,14 @@ function handleSelectCatalog(catalog: CatalogPickerModel) {
   catalogPickerOpen.value = false
   editingFieldDrafts.value = {}
   emit('apply-catalog', catalog)
+}
+
+function handleCatalogAction(action: 'reset-all-catalog' | 'copy-catalog' | 'clear-catalog') {
+  catalogPickerOpen.value = false
+  editingFieldDrafts.value = {}
+  if (action === 'reset-all-catalog') emit('reset-all-catalog')
+  else if (action === 'copy-catalog') emit('copy-catalog')
+  else emit('clear-catalog')
 }
 </script>
 
@@ -502,7 +540,7 @@ function handleSelectCatalog(catalog: CatalogPickerModel) {
               variant="ghost"
               size="sm"
               :disabled="applying"
-              @click.stop="emit('reset-all-catalog')"
+              @click.stop="handleCatalogAction('reset-all-catalog')"
               >{{ $st('Reset overrides to catalog') }}</Button
             >
             <Button
@@ -510,7 +548,7 @@ function handleSelectCatalog(catalog: CatalogPickerModel) {
               variant="ghost"
               size="sm"
               :disabled="applying"
-              @click.stop="emit('copy-catalog')"
+              @click.stop="handleCatalogAction('copy-catalog')"
               >{{ $st('Copy to custom') }}</Button
             >
             <Button
@@ -518,7 +556,7 @@ function handleSelectCatalog(catalog: CatalogPickerModel) {
               variant="ghost"
               size="sm"
               :disabled="applying"
-              @click.stop="emit('clear-catalog')"
+              @click.stop="handleCatalogAction('clear-catalog')"
               >{{ $st('Use suggested match') }}</Button
             >
             <Button

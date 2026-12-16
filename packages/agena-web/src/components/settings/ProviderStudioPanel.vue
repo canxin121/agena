@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import {
   RiAddLine,
-  RiCheckLine,
   RiCloudLine,
   RiDeleteBinLine,
   RiEditLine,
@@ -11,7 +10,6 @@ import {
   RiPlugLine,
   RiRefreshLine,
   RiSettings3Line,
-  RiSparklingLine,
 } from '@remixicon/vue'
 
 import PluginContractEditor from './PluginContractEditor.vue'
@@ -19,7 +17,6 @@ import ProviderStudioModelEditor from './ProviderStudioModelEditor.vue'
 import SettingsCard from './SettingsCard.vue'
 import SettingsDisclosureRow from './SettingsDisclosureRow.vue'
 import SettingsSaveBar from './SettingsSaveBar.vue'
-import SettingsToggle from './SettingsToggle.vue'
 import type { CatalogPickerModel } from '@/components/settings/providerModelCatalogTypes'
 import Button from '@/components/ui/Button.vue'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -90,15 +87,6 @@ import {
   type ProviderAdapterModelsResponse,
 } from '@/components/settings/providerStudioModelLists'
 import {
-  DEFAULT_PROTOCOL_PATHS,
-  adapterDescriptor,
-  previewAdapterRequestUrl,
-  providerQuickPresets,
-  sortAdapterIds,
-  suggestProviderIdFromUrl,
-  type ProviderQuickPreset,
-} from './providerStudioPresets'
-import {
   adapterUserAgentView,
   providerDraftValidation,
   validationAdapterId,
@@ -110,7 +98,6 @@ import { useSettingsDraftGuard } from './useSettingsDraftGuard'
 type AdapterModels = ProviderAdapterModelsRecord<ProviderModel>
 
 type AdapterRow = AdapterModels & {
-  descriptor: ReturnType<typeof adapterDescriptor>
   userAgent: ReturnType<typeof adapterUserAgentView>
   validation?: ProviderDraftValidation
 }
@@ -169,10 +156,7 @@ const stashedVaultCredential = ref<{
   redacted_inline_api_key: boolean
 } | null>(null)
 const stashedEnvVar = ref('')
-const providerIdManuallyEdited = ref(false)
-const lastSuggestedProviderId = ref('')
-const activePresetId = ref('')
-const advancedOpen = ref(false)
+const expandedAdapterIds = ref<Set<string>>(new Set())
 
 // Inline model editor state
 const modelConfigValues = ref<Record<string, LooseRecord>>({})
@@ -205,7 +189,6 @@ let modelEditorGeneration = 0
 let catalogMatchGeneration = 0
 let catalogApplyGeneration = 0
 
-const presets = computed(() => providerQuickPresets())
 const isNewProvider = computed(() => Boolean(draft.value && !String(draft.value.source_provider_id || '').trim()))
 const authMethod = computed(() => authMethods.value.find((method) => method.id === draft.value?.auth.method))
 const authMethodInfo = computed(() => (authMethod.value ? localizeAuthMethod(authMethod.value, st) : null))
@@ -342,15 +325,11 @@ const savedCredentialOptions = computed(() =>
 )
 
 const endpointBaseUrlLocked = computed(
-  () => authMethod.value?.dialect?.lock_base_url === true || draft.value?.dialect?.lock_base_url === true,
+  () => draft.value?.dialect?.lock_base_url ?? authMethod.value?.dialect?.lock_base_url,
 )
 
 const endpointBaseUrlDefault = computed(
-  () => authMethod.value?.dialect?.default_base_url || draft.value?.dialect?.default_base_url || '',
-)
-
-const effectiveBaseUrl = computed(
-  () => (endpointBaseUrlLocked.value && endpointBaseUrlDefault.value) || draft.value?.endpoint.base_url || '',
+  () => draft.value?.dialect?.default_base_url ?? authMethod.value?.dialect?.default_base_url ?? undefined,
 )
 
 const supportedAdapterIds = computed(() => new Set(compatibleAdapterIds(authMethod.value)))
@@ -392,13 +371,13 @@ const providerDirty = computed(() => {
 const adapterRows = computed<AdapterRow[]>(() => {
   const byId = new Map(adapterModels.value.map((adapter) => [adapter.adapter_id, adapter]))
   const adapterDrafts = draft.value?.adapters ?? {}
-  const orderedIds = sortAdapterIds([
+  const ids = new Set([
     ...supportedAdapterIds.value,
     ...configuredAdapterIds.value,
     ...byId.keys(),
     ...Object.keys(adapterDrafts),
   ])
-  return orderedIds.map((adapterId) => {
+  return [...ids].map((adapterId) => {
     const existing = byId.get(adapterId)
     const staged = adapterDrafts[adapterId]
     const validation = adapterValidation.value
@@ -408,101 +387,42 @@ const adapterRows = computed<AdapterRow[]>(() => {
       resolved_base_url: existing?.resolved_base_url,
       failure: existing?.failure,
       models: existing?.models || [],
-      descriptor: adapterDescriptor(adapterId),
       userAgent: adapterUserAgentView(adapterId, staged?.configured_user_agent, staged?.user_agent_edit),
       validation: validation && validationAdapterId(validation) === adapterId ? validation : undefined,
     }
   })
 })
 
-const enabledAdapterRows = computed(() => adapterRows.value.filter((adapter) => adapter.enabled))
-
-const httpAdapterRows = computed(() => adapterRows.value.filter((adapter) => adapter.userAgent !== null))
-
-const hasAdvancedValidationError = computed(() =>
-  adapterRows.value.some((adapter) => adapter.validation?.field === 'user_agent'),
-)
-
-const resolvedEndpointPreviews = computed(() => {
-  if (!draft.value) return []
-  const base = effectiveBaseUrl.value
-  if (!base.trim()) return []
-  return enabledAdapterRows.value
-    .map((adapter) => ({
-      adapterId: adapter.adapter_id,
-      label: adapter.descriptor.label,
-      url: previewAdapterRequestUrl(base, draft.value!.endpoint.protocol_paths, adapter.adapter_id),
-    }))
-    .filter((entry): entry is { adapterId: string; label: string; url: string } => Boolean(entry.url))
-})
-
 const manualModelAdapterOptions = computed(() =>
-  adapterRows.value
-    .filter(
-      (adapter) =>
-        selectedAdapterIds.value.has(adapter.adapter_id) && supportedAdapterIds.value.has(adapter.adapter_id),
-    )
-    .map((adapter) => ({
-      value: adapter.adapter_id,
-      label: adapter.descriptor.label,
-      description: adapter.adapter_id,
-    })),
-)
-
-const authReadyForDiscovery = computed(() => {
-  if (!authMethod.value || !draft.value) return false
-  if (isApiKeyMethod.value) {
-    if (apiKeySourceMode.value === 'env') {
-      return Boolean(apiKeyEnvVar.value.trim()) && !apiKeyEnvVarInvalid.value
-    }
-    return apiKeyEdited.value ? Boolean(pendingApiKey.value.trim()) : hasStoredApiKey.value
-  }
-  if (authMethod.value.requires_credential) return Boolean(draft.value.auth.credential_id)
-  return true
-})
-
-const hasListingEndpointOrId = computed(() =>
-  Boolean(draft.value?.provider_id.trim() || effectiveBaseUrl.value.trim() || endpointBaseUrlDefault.value.trim()),
+  [...selectedAdapterIds.value]
+    .filter((adapterId) => supportedAdapterIds.value.has(adapterId))
+    .map((adapterId) => ({
+      value: adapterId,
+      label: adapterId,
+      description: adapterModels.value.find((adapter) => adapter.adapter_id === adapterId)?.resolved_base_url || '',
+    }))
+    .sort((left, right) => left.label.localeCompare(right.label)),
 )
 
 const canListDraftModels = computed(
   () =>
+    Boolean(draft.value?.provider_id.trim()) &&
     selectedAdapterIds.value.size > 0 &&
     selectedAdaptersAreSupported() &&
-    authReadyForDiscovery.value &&
-    hasListingEndpointOrId.value,
+    Boolean(
+      authMethod.value &&
+      (!authMethod.value.requires_credential || Boolean(draft.value?.auth.credential_id) || hasPendingApiKey.value),
+    ),
 )
 
-const modelListingHint = computed(() => {
-  if (selectedAdapterIds.value.size === 0) return st('Select at least one API protocol to fetch or add models.')
-  if (!selectedAdaptersAreSupported()) return st('Disable unsupported protocols before fetching models.')
-  if (!authReadyForDiscovery.value) {
-    if (isApiKeyMethod.value) {
-      return apiKeySourceMode.value === 'env'
-        ? st('Enter an environment variable name to fetch models, or add model IDs manually.')
-        : st('Enter an API key to fetch models, or add model IDs manually.')
-    }
-    return st('Complete authentication to fetch models.')
-  }
-  if (!hasListingEndpointOrId.value) return st('Enter a Base URL or Provider ID to fetch models.')
-  return st('Fetch live models from this provider, add model IDs manually, or save without a model list.')
+const modelListingDescription = computed(() => {
+  if (canListDraftModels.value) return st('Fetch current models from the provider using the draft credentials.')
+  return st('Configure the provider and select an adapter to list models.')
 })
 
 const canSaveDraft = computed(
-  () =>
-    Boolean(draft.value) &&
-    Boolean(draft.value?.provider_id.trim()) &&
-    (!isNewProvider.value || selectedAdapterIds.value.size > 0) &&
-    !authFlowActive.value &&
-    !authFlowBusy.value,
+  () => Boolean(draft.value?.provider_id.trim()) && !authFlowActive.value && !authFlowBusy.value,
 )
-
-const saveDisabledHint = computed(() => {
-  if (!draft.value) return ''
-  if (!draft.value.provider_id.trim()) return st('Enter a Provider ID to save.')
-  if (isNewProvider.value && selectedAdapterIds.value.size === 0) return st('Select at least one API protocol to save.')
-  return ''
-})
 
 function markEditorDirty() {
   editorDirty.value = true
@@ -526,21 +446,21 @@ function adapterFailure(adapter: AdapterModels): string {
   return String(adapter.failure?.user?.fallback || adapter.failure?.rendered || adapter.failure?.message || '').trim()
 }
 
-function adapterModelCountSummary(adapter: AdapterRow): string {
-  const selectedCount = adapter.models.filter((model) =>
-    selectedModelKeys.value.has(modelKey(adapter.adapter_id, model.id)),
-  ).length
-  if (adapter.models.length === 0) return st('0 models')
-  if (selectedCount === adapter.models.length) {
-    return st('{count} models', { count: adapter.models.length })
-  }
-  return st('{selected} of {total} models', { selected: selectedCount, total: adapter.models.length })
+function adapterRowSummary(adapter: AdapterModels): string {
+  if (adapterFailure(adapter)) return adapterFailure(adapter)
+  const route = adapter.resolved_base_url ? ` · ${adapter.resolved_base_url}` : ''
+  return st('{count} models{route}', { count: adapter.models.length, route })
 }
 
-function authMethodDisplayName(methodId?: string): string {
-  if (!methodId) return ''
-  const found = authMethods.value.find((item) => item.id === methodId)
-  return found ? localizeAuthMethod(found, st).label : methodId
+function toggleAdapterRow(adapterId: string) {
+  const next = new Set(expandedAdapterIds.value)
+  if (next.has(adapterId)) {
+    if (editingModel.value?.adapterId === adapterId && !closeModelEditor()) return
+    next.delete(adapterId)
+  } else {
+    next.add(adapterId)
+  }
+  expandedAdapterIds.value = next
 }
 
 function providerRowLabel(row: ProviderRow): string {
@@ -551,29 +471,32 @@ function providerRowLabel(row: ProviderRow): string {
 function providerRowSummary(row: ProviderRow): string {
   if (row.isNew) return st('Not saved yet')
   const adapters = row.summary?.adapters || []
-  const enabled = adapters.filter((adapter) => adapter.enabled)
-  const modelTotal = adapters.reduce((total, adapter) => total + (adapter.configured_model_count || 0), 0)
-  const methodLabel = authMethodDisplayName(row.summary?.auth_method)
-  const modelsText = st('{models} models · {enabled} enabled adapters', {
-    models: modelTotal,
-    enabled: enabled.length,
+  const enabled = adapters.filter((adapter) => adapter.enabled).length
+  return st('{models} models · {enabled} enabled adapters', {
+    models: adapters.reduce((total, adapter) => total + (adapter.configured_model_count || 0), 0),
+    enabled,
   })
-  return methodLabel ? `${methodLabel} · ${modelsText}` : modelsText
 }
 
 function providerSearchText(row: ProviderRow): string {
-  if (row.isNew) return `${draft.value?.provider_id || ''} ${st('New provider')}`.toLowerCase()
-  const parts = [row.providerId, row.summary?.auth_method || '', authMethodDisplayName(row.summary?.auth_method)]
-  for (const adapter of row.summary?.adapters || []) {
-    parts.push(adapter.adapter_id, adapterDescriptor(adapter.adapter_id).label)
+  if (row.isNew) {
+    return String(draft.value?.provider_id || '')
+      .trim()
+      .toLowerCase()
   }
-  if (row.providerId === selectedProviderId.value) {
-    for (const adapter of adapterModels.value) {
-      parts.push(adapter.adapter_id)
-      for (const model of adapter.models) parts.push(model.id, model.display_name || '')
-    }
-  }
-  return parts.join(' ').toLowerCase()
+  const adapters = row.summary?.adapters || []
+  const openModels =
+    row.providerId === selectedProviderId.value
+      ? adapterModels.value.flatMap((adapter) => [
+          adapter.adapter_id,
+          ...adapter.models.flatMap((model) => [model.id, model.display_name || '']),
+        ])
+      : []
+  return [row.providerId, ...adapters.map((adapter) => adapter.adapter_id), ...openModels].join('\n').toLowerCase()
+}
+
+function applyProviderSearch(value: string) {
+  providerQuery.value = value.trim()
 }
 
 function resetStartForm() {
@@ -633,6 +556,7 @@ function clearModelStudioState() {
   clearModelJsonSyncTimer()
   listingModels.value = false
   adapterModels.value = []
+  expandedAdapterIds.value = new Set()
   selectedModelKeys.value = new Set()
   modelConfigValues.value = {}
   modelCatalogDefaults.value = null
@@ -702,18 +626,15 @@ function providerDraftForRequest(value: ProviderConfigDraft, includeUserAgentEdi
 function showDraftValidation(reason: unknown): boolean {
   const validation = providerDraftValidation(reason)
   if (!validation) return false
-  adapterValidation.value = validation
   const adapterId = validationAdapterId(validation)
-  if (
-    validation.field === 'user_agent' &&
-    adapterId &&
-    httpAdapterRows.value.some((row) => row.adapter_id === adapterId)
-  ) {
-    advancedOpen.value = true
-    error.value = ''
-  } else {
+  if (!adapterId || !adapterRows.value.some((adapter) => adapter.adapter_id === adapterId)) {
     error.value = validation.message
+    return true
   }
+  adapterValidation.value = validation
+  error.value = ''
+  expandedProviderKey.value = selectedProviderId.value || NEW_PROVIDER_ROW_KEY
+  expandedAdapterIds.value = new Set([...expandedAdapterIds.value, adapterId])
   return true
 }
 
@@ -747,30 +668,13 @@ function updateDraft(patch: Partial<ProviderConfigDraft>) {
 }
 
 function setProviderId(value: string | number) {
-  const next = String(value)
-  providerIdManuallyEdited.value = Boolean(next.trim())
   void authFlow.reset()
-  updateDraft({ provider_id: next })
+  updateDraft({ provider_id: String(value) })
 }
 
 function setBaseUrl(value: string | number) {
   if (!draft.value) return
-  const raw = String(value)
-  const trimmed = raw.trim()
-  const patch: Partial<ProviderConfigDraft> = {
-    endpoint: { ...draft.value.endpoint, base_url: trimmed || null },
-  }
-  if (isNewProvider.value && !providerIdManuallyEdited.value) {
-    const currentId = draft.value.provider_id.trim()
-    if (!currentId || currentId === lastSuggestedProviderId.value) {
-      const suggested = suggestProviderIdFromUrl(trimmed)
-      if (suggested) {
-        patch.provider_id = suggested
-        lastSuggestedProviderId.value = suggested
-      }
-    }
-  }
-  updateDraft(patch)
+  updateDraft({ endpoint: { ...draft.value.endpoint, base_url: String(value).trim() || null } })
 }
 
 function setProtocolPath(protocol: keyof ProviderProtocolPaths, value: string | number) {
@@ -1080,52 +984,6 @@ function disconnectCredential() {
   })
 }
 
-function applyPreset(preset: ProviderQuickPreset) {
-  if (!draft.value || !isNewProvider.value || mutationBusy.value) return
-  activePresetId.value = preset.id
-  void authFlow.reset()
-  credentialActionError.value = ''
-  selectedFlowId.value = ''
-  resetAuthEditorState('vault', '')
-  providerIdManuallyEdited.value = Boolean(preset.providerId)
-  lastSuggestedProviderId.value = ''
-
-  const targetMethod =
-    authMethods.value.find((candidate) => candidate.id === preset.authMethod) ||
-    authMethods.value.find((candidate) => candidate.id === 'core.api_key') ||
-    authMethod.value
-  const methodId = targetMethod?.id || preset.authMethod
-  const schema = targetMethod ? publicAuthConfigSchema(targetMethod.config_schema) : undefined
-  const supported = new Set(compatibleAdapterIds(targetMethod))
-  const chosenAdapters = preset.adapters.filter((id) => supported.has(id))
-  const fallbackAdapters = chosenAdapters.length ? chosenAdapters : [...supported].slice(0, 1)
-
-  draft.value = {
-    ...draft.value,
-    provider_id: preset.providerId,
-    enabled: true,
-    endpoint: {
-      base_url: preset.baseUrl || null,
-      protocol_paths: { ...DEFAULT_PROTOCOL_PATHS, ...(preset.protocolPaths || {}) },
-    },
-    auth: {
-      method: methodId,
-      config: schema ? publicAuthConfig(settingsFormDefaults(schema), schema) : {},
-      credential_id: null,
-      credential_summary: null,
-    },
-    adapters: {},
-  }
-  adapterModels.value = []
-  selectedAdapterIds.value = new Set(fallbackAdapters)
-  selectedModelKeys.value = new Set()
-  syncManualModelAdapter()
-  error.value = ''
-  adapterValidation.value = null
-  markEditorDirty()
-  invalidateModelListing()
-}
-
 async function loadProviders() {
   providers.value = await apiJson<ProviderSummary[]>('/api/v1/providers')
 }
@@ -1174,7 +1032,7 @@ function editingAutomaticMatch(): CatalogPickerModel | null {
 function catalogPickerQuery(): string {
   const editing = editingModel.value
   if (!editing) return ''
-  return editingCatalogMatch()?.model_id || editing.modelId
+  return editingCatalogMatch()?.model_id || editing.modelId.split('/').pop() || editing.modelId
 }
 
 function savedCatalogMatches(): Record<string, CatalogPickerModel> {
@@ -1190,7 +1048,6 @@ function savedCatalogMatches(): Record<string, CatalogPickerModel> {
           ? existing
           : {
               model_id: pinnedId,
-              display_name: model.display_name || undefined,
             }
     }
   }
@@ -1199,23 +1056,23 @@ function savedCatalogMatches(): Record<string, CatalogPickerModel> {
 
 async function refreshCatalogMatches() {
   const generation = ++catalogMatchGeneration
-  const items = adapterModels.value.flatMap((adapter) =>
+  const models = adapterModels.value.flatMap((adapter) =>
     adapter.models.map((model) => ({
       key: modelKey(adapter.adapter_id, model.id),
-      model_id: model.id,
-      pinned_catalog_model_id:
-        typeof model.pinned_catalog_model_id === 'string' && model.pinned_catalog_model_id.trim()
-          ? model.pinned_catalog_model_id.trim()
-          : undefined,
+      id: model.id,
+      catalogId: typeof model.catalog_model_id === 'string' ? model.catalog_model_id.trim() : '',
+      pinnedId: typeof model.pinned_catalog_model_id === 'string' ? model.pinned_catalog_model_id.trim() : '',
     })),
   )
-  const keys = new Set(items.map((item) => item.key))
+  const keys = new Set(models.map((item) => item.key))
+  const savedMatches = savedCatalogMatches()
   manualCatalogSelections.value = {
-    ...savedCatalogMatches(),
+    ...Object.fromEntries(Object.entries(savedMatches).filter(([key]) => !clearedCatalogSelections.value.has(key))),
     ...Object.fromEntries(Object.entries(manualCatalogSelections.value).filter(([key]) => keys.has(key))),
   }
   clearedCatalogSelections.value = new Set([...clearedCatalogSelections.value].filter((key) => keys.has(key)))
-  if (!items.length) {
+  catalogMatchError.value = ''
+  if (!models.length) {
     catalogMatches.value = {}
     catalogMatchesLoading.value = false
     catalogMatchesLoaded.value = true
@@ -1223,41 +1080,58 @@ async function refreshCatalogMatches() {
   }
   catalogMatchesLoading.value = true
   try {
+    const modelIds = [
+      ...new Set(
+        models.flatMap((model) => [
+          model.id,
+          ...(!model.pinnedId && model.catalogId ? [model.catalogId] : []),
+          ...(model.pinnedId ? [model.pinnedId] : []),
+        ]),
+      ),
+    ].filter((id) => id.trim().length > 0)
     const response = await apiJson<{
-      items: Array<{ key: string; match?: CatalogPickerModel | null; pinned?: CatalogPickerModel | null }>
+      items?: Array<{ model_id: string; catalog?: CatalogPickerModel | null }>
     }>('/api/v1/model-catalog/match', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ model_ids: modelIds }),
     })
     if (generation !== catalogMatchGeneration) return
+    const byId = new Map((response?.items || []).map((item) => [item.model_id, item.catalog ?? null]))
     const next: Record<string, CatalogPickerModel> = {}
-    const nextPinned: Record<string, CatalogPickerModel> = {}
-    for (const item of response?.items || []) {
-      if (item.match) next[item.key] = item.match
-      if (item.pinned) nextPinned[item.key] = item.pinned
+    const enrichedPinned: Record<string, CatalogPickerModel> = {}
+    for (const model of models) {
+      const automatic =
+        byId.get(model.id) ?? (!model.pinnedId && model.catalogId ? byId.get(model.catalogId) : null) ?? null
+      if (automatic) next[model.key] = automatic
+      if (model.pinnedId) {
+        const pinnedEntry = byId.get(model.pinnedId)
+        enrichedPinned[model.key] =
+          pinnedEntry && pinnedEntry.model_id === model.pinnedId ? pinnedEntry : { model_id: model.pinnedId }
+      }
     }
     catalogMatches.value = next
-    manualCatalogSelections.value = {
-      ...manualCatalogSelections.value,
-      ...Object.fromEntries(
-        Object.entries(nextPinned).filter(
-          ([key, pinned]) =>
-            !clearedCatalogSelections.value.has(key) &&
-            (!manualCatalogSelections.value[key] || manualCatalogSelections.value[key].model_id === pinned.model_id),
-        ),
-      ),
+    const selections = { ...manualCatalogSelections.value }
+    for (const [key, pinned] of Object.entries(enrichedPinned)) {
+      if (
+        !clearedCatalogSelections.value.has(key) &&
+        (!selections[key] || selections[key].model_id === pinned.model_id)
+      ) {
+        selections[key] = pinned
+      }
     }
+    manualCatalogSelections.value = selections
     catalogMatchesLoaded.value = true
-  } catch {
+  } catch (reason) {
     if (generation !== catalogMatchGeneration) return
     catalogMatchesLoaded.value = false
+    catalogMatchError.value = reason instanceof Error ? reason.message : String(reason)
   } finally {
     if (generation === catalogMatchGeneration) catalogMatchesLoading.value = false
   }
 }
 
-async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPreset) {
+async function loadDraft(providerId?: string) {
   const requestGeneration = ++draftRequestGeneration
   loading.value = true
   error.value = ''
@@ -1269,10 +1143,6 @@ async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPrese
   selectedFlowId.value = ''
   resetAuthEditorState()
   resetStartForm()
-  advancedOpen.value = false
-  providerIdManuallyEdited.value = Boolean(providerId)
-  lastSuggestedProviderId.value = ''
-  activePresetId.value = ''
 
   try {
     const query = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : ''
@@ -1301,35 +1171,21 @@ async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPrese
       nextDraft.auth.config = { ...nextDraft.auth.config, inline_api_key: REDACTED_AUTH_CONFIG_VALUE }
     }
     draft.value = nextDraft
-    selectedProviderId.value = providerId || ''
-    expandedProviderKey.value = providerId || NEW_PROVIDER_ROW_KEY
     resetAuthEditorState(apiKeySourceForDraft(nextDraft.auth), apiKeyEnvVarValue(nextDraft.auth.config))
-
-    if (!providerId) {
-      const preset = initialPreset || presets.value[0]
-      if (preset && authMethods.value.some((candidate) => candidate.id === preset.authMethod)) {
-        applyPreset(preset)
-      } else {
-        const supported = compatibleAdapterIds(authMethod.value)
-        selectedAdapterIds.value = new Set(supported.slice(0, 1))
-        syncManualModelAdapter()
-      }
-      pendingDeletedAdapterIds.value = new Set()
-      pendingDeletedModelKeys.value = new Set()
-      editorDirty.value = false
-      return
-    }
+    selectedProviderId.value = providerId || ''
 
     const summary = providers.value.find((item) => item.provider_id === providerId)
     let configuredAdapters: AdapterModels[] = []
     let configuredModelsError = ''
-    try {
-      const configuredResponse = await apiJson<AdapterModelsResponse>(
-        `/api/v1/providers/${encodeURIComponent(providerId)}/configured-models`,
-      )
-      configuredAdapters = providerAdapterModels(configuredResponse)
-    } catch (reason) {
-      configuredModelsError = reason instanceof Error ? reason.message : String(reason)
+    if (providerId) {
+      try {
+        const configuredResponse = await apiJson<AdapterModelsResponse>(
+          `/api/v1/providers/${encodeURIComponent(providerId)}/configured-models`,
+        )
+        configuredAdapters = providerAdapterModels(configuredResponse)
+      } catch (reason) {
+        configuredModelsError = reason instanceof Error ? reason.message : String(reason)
+      }
     }
     if (requestGeneration !== draftRequestGeneration) return
     const enabled = new Set(
@@ -1353,9 +1209,11 @@ async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPrese
         .flatMap((adapter) => adapter.models.map((model) => modelKey(adapter.adapter_id, model.id))),
     )
     syncManualModelAdapter()
+    expandedAdapterIds.value = new Set([...selectedAdapterIds.value].slice(0, 1))
     pendingDeletedAdapterIds.value = new Set()
     pendingDeletedModelKeys.value = new Set()
     editorDirty.value = false
+    expandedProviderKey.value = providerId || NEW_PROVIDER_ROW_KEY
     if (configuredModelsError) error.value = configuredModelsError
   } catch (reason) {
     if (requestGeneration !== draftRequestGeneration) return
@@ -1370,7 +1228,7 @@ async function loadDraft(providerId?: string, initialPreset?: ProviderQuickPrese
 async function listDraftModels() {
   if (listingModels.value || mutationBusy.value || authFlowActive.value || authFlowBusy.value) return
   if (!draft.value || !canListDraftModels.value) {
-    error.value = modelListingHint.value
+    error.value = modelListingDescription.value
     return
   }
   const requestGeneration = ++modelListingGeneration
@@ -1380,11 +1238,6 @@ async function listDraftModels() {
   credentialActionError.value = ''
   adapterValidation.value = null
   try {
-    if (!draft.value.provider_id.trim()) {
-      const derived = suggestProviderIdFromUrl(effectiveBaseUrl.value) || 'custom-provider'
-      draft.value = { ...draft.value, provider_id: derived }
-      lastSuggestedProviderId.value = derived
-    }
     if (hasPendingApiKey.value) {
       await stagePendingApiKey()
       if (requestGeneration !== modelListingGeneration || !draft.value) return
@@ -1509,11 +1362,7 @@ function setAuthMethod(id: string) {
     },
     adapters,
   })
-  const hadSelectedAdapters = selectedAdapterIds.value.size > 0
-  const surviving = [...selectedAdapterIds.value].filter((adapterId) => supported.has(adapterId))
-  selectedAdapterIds.value = new Set(
-    surviving.length ? surviving : hadSelectedAdapters ? [...supported].slice(0, 1) : [],
-  )
+  selectedAdapterIds.value = new Set([...selectedAdapterIds.value].filter((adapterId) => supported.has(adapterId)))
   selectedModelKeys.value = new Set([...selectedModelKeys.value].filter((key) => supported.has(key.split('\u001f')[0])))
   syncManualModelAdapter()
 }
@@ -1554,10 +1403,6 @@ async function saveDraft() {
   }
   if (!draft.value.provider_id.trim()) {
     error.value = st('Enter a Provider ID to save.')
-    return
-  }
-  if (isNewProvider.value && selectedAdapterIds.value.size === 0) {
-    error.value = st('Select at least one API protocol to save.')
     return
   }
   if (editingModel.value && modelJsonDirty.value) {
@@ -1737,6 +1582,7 @@ function addManualModel() {
     adapterModels.value = [...adapterModels.value, { adapter_id: adapterId, enabled: true, models: [model] }]
   }
   selectedAdapterIds.value = new Set([...selectedAdapterIds.value, adapterId])
+  expandedAdapterIds.value = new Set([...expandedAdapterIds.value, adapterId])
   const key = modelKey(adapterId, modelId)
   selectedModelKeys.value = new Set([...selectedModelKeys.value, key])
   const deleted = new Set(pendingDeletedModelKeys.value)
@@ -1798,7 +1644,28 @@ async function openModelEditor(adapterId: string, model: ProviderModel) {
       ...modelCatalogDefaultsByKey.value,
       [key]: loadedDefaults ? cloneJson(loadedDefaults) : null,
     }
-    modelValue.value = staged ? canonicalizeModelConfig(staged) : canonicalizeModelConfig(response?.value ?? {})
+    const responseValue = canonicalizeModelConfig(response?.value ?? {})
+    const matchedCatalogId = typeof response?.catalog_model_id === 'string' ? response.catalog_model_id.trim() : ''
+    if (matchedCatalogId) {
+      const fallbackEntry: CatalogPickerModel = {
+        model_id: matchedCatalogId,
+        display_name: typeof loadedDefaults?.display_name === 'string' ? loadedDefaults.display_name : undefined,
+        description: typeof loadedDefaults?.description === 'string' ? loadedDefaults.description : undefined,
+        context_window_tokens:
+          typeof loadedDefaults?.context_window_tokens === 'number' ? loadedDefaults.context_window_tokens : undefined,
+        max_output_tokens:
+          typeof loadedDefaults?.max_output_tokens === 'number' ? loadedDefaults.max_output_tokens : undefined,
+      }
+      const pinnedId = typeof responseValue.catalog_model_id === 'string' ? responseValue.catalog_model_id.trim() : ''
+      if (pinnedId === matchedCatalogId && !clearedCatalogSelections.value.has(key)) {
+        if (!manualCatalogSelections.value[key]) {
+          manualCatalogSelections.value = { ...manualCatalogSelections.value, [key]: fallbackEntry }
+        }
+      } else if (!catalogMatches.value[key]) {
+        catalogMatches.value = { ...catalogMatches.value, [key]: fallbackEntry }
+      }
+    }
+    modelValue.value = staged ? canonicalizeModelConfig(staged) : responseValue
     setModelJsonText(JSON.stringify(modelValue.value, null, 2))
   } catch (reason) {
     if (requestGeneration !== modelEditorGeneration) return
@@ -1825,6 +1692,7 @@ function closeModelEditor(discardPending = false) {
   modelCatalogDefaults.value = null
   setModelJsonText('')
   modelError.value = ''
+  catalogMatchError.value = ''
   return true
 }
 
@@ -1914,16 +1782,21 @@ async function applyCatalogTemplate(catalog: CatalogPickerModel) {
   catalogMatchError.value = ''
   modelError.value = ''
   try {
-    const response = await apiJson<ProviderStudioModelDraftResponse>('/api/v1/provider-studio/draft/model/catalog', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        provider_id: draft.value?.provider_id || '',
-        model_id: editing.modelId,
-        catalog_model_id: catalog.model_id,
-        model_value: current,
-      }),
-    })
+    const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
+    const response = await apiJson<ProviderStudioModelDraftResponse>(
+      '/api/v1/provider-studio/draft/model/catalog-template',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          provider_id: providerId,
+          model_id: editing.modelId,
+          catalog_model_id: catalog.model_id,
+          model_value: current,
+          clear: false,
+        }),
+      },
+    )
     if (editorGeneration !== modelEditorGeneration || applyGeneration !== catalogApplyGeneration) return
     const next = canonicalizeModelConfig(response?.value ?? {})
     const nextDefaults =
@@ -1970,16 +1843,20 @@ async function clearCatalogTemplate() {
   catalogMatchError.value = ''
   modelError.value = ''
   try {
-    const response = await apiJson<ProviderStudioModelDraftResponse>('/api/v1/provider-studio/draft/model/catalog', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        provider_id: draft.value?.provider_id || '',
-        model_id: editing.modelId,
-        model_value: current,
-        clear: true,
-      }),
-    })
+    const providerId = String(draft.value?.source_provider_id || draft.value?.provider_id || '').trim() || undefined
+    const response = await apiJson<ProviderStudioModelDraftResponse>(
+      '/api/v1/provider-studio/draft/model/catalog-template',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          provider_id: providerId,
+          model_id: editing.modelId,
+          model_value: current,
+          clear: true,
+        }),
+      },
+    )
     if (editorGeneration !== modelEditorGeneration || applyGeneration !== catalogApplyGeneration) return
     const next = canonicalizeModelConfig(response?.value ?? {})
     const nextDefaults =
@@ -2014,8 +1891,15 @@ async function clearCatalogTemplate() {
 
 function copyCatalogToCustom() {
   const editing = editingModel.value
-  if (!editing || !modelValue.value || !modelCatalogDefaults.value) return
-  const next = cloneJson(modelValue.value)
+  if (!editing || !modelValue.value || !modelCatalogDefaults.value || catalogApplying.value) return
+  let base: LooseRecord
+  try {
+    base = modelJsonDirty.value ? syncModelValueFromJson() : modelValue.value
+  } catch (reason) {
+    modelError.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  const next = cloneJson(base)
   for (const key of MODEL_CATALOG_DEFINITION_KEYS) {
     if (rawModelPathValue(next, key) === undefined) {
       const catalogVal = rawModelPathValue(modelCatalogDefaults.value, key)
@@ -2024,12 +1908,18 @@ function copyCatalogToCustom() {
   }
   delete next.catalog_model_id
   const routeKey = modelKey(editing.adapterId, editing.modelId)
+  const hadManualSelection = Boolean(manualCatalogSelections.value[routeKey])
   modelValue.value = next
-  modelCatalogDefaults.value = null
-  modelCatalogDefaultsByKey.value = { ...modelCatalogDefaultsByKey.value, [routeKey]: null }
+  if (hadManualSelection || !catalogMatches.value[routeKey]) {
+    modelCatalogDefaults.value = null
+    modelCatalogDefaultsByKey.value = { ...modelCatalogDefaultsByKey.value, [routeKey]: null }
+  }
   setModelJsonText(JSON.stringify(next, null, 2))
   selectModelRoute(editing.adapterId, editing.modelId)
   stageCurrentModelValue(next, true)
+  const nextCleared = new Set(clearedCatalogSelections.value)
+  nextCleared.add(routeKey)
+  clearedCatalogSelections.value = nextCleared
   const nextManual = { ...manualCatalogSelections.value }
   delete nextManual[routeKey]
   manualCatalogSelections.value = nextManual
@@ -2038,8 +1928,15 @@ function copyCatalogToCustom() {
 
 function resetAllCatalogOverrides() {
   const editing = editingModel.value
-  if (!editing || !modelValue.value || !modelCatalogDefaults.value) return
-  const next = cloneJson(modelValue.value)
+  if (!editing || !modelValue.value || !modelCatalogDefaults.value || catalogApplying.value) return
+  let base: LooseRecord
+  try {
+    base = modelJsonDirty.value ? syncModelValueFromJson() : modelValue.value
+  } catch (reason) {
+    modelError.value = reason instanceof Error ? reason.message : String(reason)
+    return
+  }
+  const next = cloneJson(base)
   for (const key of MODEL_CATALOG_DEFINITION_KEYS) delete next[key]
   modelValue.value = next
   setModelJsonText(JSON.stringify(next, null, 2))
@@ -2066,6 +1963,12 @@ async function deleteModel(adapterId: string, modelId: string) {
   const nextDefaultsByKey = { ...modelCatalogDefaultsByKey.value }
   delete nextDefaultsByKey[key]
   modelCatalogDefaultsByKey.value = nextDefaultsByKey
+  const nextSelections = { ...manualCatalogSelections.value }
+  delete nextSelections[key]
+  manualCatalogSelections.value = nextSelections
+  const nextCleared = new Set(clearedCatalogSelections.value)
+  nextCleared.delete(key)
+  clearedCatalogSelections.value = nextCleared
   if (configuredModelKeys.value.has(key)) {
     const deleted = new Set(pendingDeletedModelKeys.value)
     deleted.add(key)
@@ -2075,15 +1978,26 @@ async function deleteModel(adapterId: string, modelId: string) {
     closeModelEditor(true)
   }
   markEditorDirty()
+  toasts.push('success', st('Model removal staged; save the Provider to apply it'))
 }
 
 async function deleteAdapter(adapterId: string) {
   if (!draft.value || mutationBusy.value || listingModels.value || saving.value) return
   if (!(await confirmAction(st('Delete adapter {adapterId}?', { adapterId })))) return
+  if (configuredAdapterIds.value.has(adapterId)) {
+    const deleted = new Set(pendingDeletedAdapterIds.value)
+    deleted.add(adapterId)
+    pendingDeletedAdapterIds.value = deleted
+  }
+  if (editingModel.value?.adapterId === adapterId) closeModelEditor(true)
+  stageAdapterUserAgent(adapterId)
   adapterModels.value = adapterModels.value.filter((adapter) => adapter.adapter_id !== adapterId)
   const nextSelectedAdapters = new Set(selectedAdapterIds.value)
   nextSelectedAdapters.delete(adapterId)
   selectedAdapterIds.value = nextSelectedAdapters
+  const nextExpandedAdapters = new Set(expandedAdapterIds.value)
+  nextExpandedAdapters.delete(adapterId)
+  expandedAdapterIds.value = nextExpandedAdapters
   selectedModelKeys.value = new Set([...selectedModelKeys.value].filter((key) => !key.startsWith(`${adapterId}\u001f`)))
   modelConfigValues.value = Object.fromEntries(
     Object.entries(modelConfigValues.value).filter(([key]) => !key.startsWith(`${adapterId}\u001f`)),
@@ -2091,14 +2005,15 @@ async function deleteAdapter(adapterId: string) {
   modelCatalogDefaultsByKey.value = Object.fromEntries(
     Object.entries(modelCatalogDefaultsByKey.value).filter(([key]) => !key.startsWith(`${adapterId}\u001f`)),
   )
-  if (configuredAdapterIds.value.has(adapterId)) {
-    const deleted = new Set(pendingDeletedAdapterIds.value)
-    deleted.add(adapterId)
-    pendingDeletedAdapterIds.value = deleted
-  }
-  if (editingModel.value?.adapterId === adapterId) closeModelEditor(true)
+  manualCatalogSelections.value = Object.fromEntries(
+    Object.entries(manualCatalogSelections.value).filter(([key]) => !key.startsWith(`${adapterId}\u001f`)),
+  )
+  clearedCatalogSelections.value = new Set(
+    [...clearedCatalogSelections.value].filter((key) => !key.startsWith(`${adapterId}\u001f`)),
+  )
   syncManualModelAdapter()
   markEditorDirty()
+  toasts.push('success', st('Adapter removal staged; save the Provider to apply it'))
 }
 
 async function openProviderRow(row: ProviderRow) {
@@ -2193,11 +2108,11 @@ async function refreshActiveProvider() {
   }
 }
 
-async function createProvider(preset?: ProviderQuickPreset) {
+async function createProvider() {
   if (mutationBusy.value || loading.value) return
   if (providerDirty.value && !(await confirmAction(st('Discard unsaved provider changes and create a new provider?'))))
     return
-  await loadDraft(undefined, preset)
+  await loadDraft()
 }
 
 watch(
@@ -2251,6 +2166,7 @@ onBeforeUnmount(() => {
         class="settings-toolbar-search min-w-0 flex-1"
         :placeholder="$st('Search providers by ID, adapter, or configured model')"
         :input-aria-label="$st('Search providers')"
+        @search="applyProviderSearch"
       />
       <span class="shrink-0 text-xs text-muted-foreground">
         {{
@@ -2270,70 +2186,35 @@ onBeforeUnmount(() => {
       >
         <RiRefreshLine class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
       </IconButton>
-      <Button size="sm" :disabled="loading || mutationBusy" @click="createProvider()">
-        <RiAddLine class="mr-1.5 h-4 w-4" />
+      <Button size="sm" :disabled="loading || mutationBusy" @click="createProvider">
+        <RiAddLine class="mr-2 h-4 w-4" />
         {{ $st('New provider') }}
       </Button>
     </div>
 
     <div
-      v-if="error && !expandedProviderKey"
-      class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+      v-if="error"
+      class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
       role="alert"
     >
       {{ error }}
     </div>
 
     <div
-      v-if="loading && !draft && providerRows.length === 0"
-      class="rounded-xl border border-border/60 p-6 text-center text-sm text-muted-foreground"
+      v-if="loading && !draft"
+      class="rounded-xl border border-border/60 p-5 text-sm text-muted-foreground"
       role="status"
     >
       {{ $st('Loading provider draft…') }}
     </div>
 
-    <div
-      v-else-if="providerRows.length === 0 && !loading"
-      class="grid gap-4 rounded-xl border border-dashed border-border/70 bg-card/20 p-6 text-center"
-    >
-      <div class="space-y-1.5">
-        <RiCloudLine class="mx-auto h-8 w-8 text-muted-foreground/60" />
-        <h2 class="text-base font-semibold">{{ $st('Configure a model provider') }}</h2>
-        <p class="mx-auto max-w-md text-xs leading-relaxed text-muted-foreground">
-          {{
-            $st(
-              'Connect an OpenAI-compatible API, Anthropic, Google Gemini, Ollama, or OAuth provider. Choose a preset or start with a custom endpoint.',
-            )
-          }}
-        </p>
-      </div>
-      <div class="flex flex-wrap justify-center gap-2">
-        <Button
-          v-for="preset in presets"
-          :key="preset.id"
-          :variant="preset.id === 'custom-openai' ? 'default' : 'outline'"
-          size="sm"
-          @click="createProvider(preset)"
-        >
-          {{ preset.label }}
-        </Button>
-      </div>
-    </div>
-
-    <div
-      v-else-if="filteredProviderRows.length === 0"
-      class="rounded-xl border border-border/60 p-5 text-center text-xs text-muted-foreground"
-    >
-      {{ $st('No providers match this search.') }}
-    </div>
-
-    <div v-else class="grid min-w-0 gap-2">
+    <div class="grid min-w-0 gap-2">
       <SettingsDisclosureRow
         v-for="row in filteredProviderRows"
         :key="row.key"
         :data-provider-row="row.key"
         class="min-w-0 rounded-lg bg-card/30"
-        body-class="p-3 lg:p-4"
+        body-class="p-2.5"
         :disabled="loading || mutationBusy"
         :open="expandedProviderKey === row.key"
         :label="providerRowLabel(row)"
@@ -2352,7 +2233,7 @@ onBeforeUnmount(() => {
           <span
             v-if="row.summary?.availability?.state === 'unavailable'"
             :title="row.summary.availability.reason"
-            class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
           >
             <RiErrorWarningLine class="h-3 w-3" aria-hidden="true" />
             {{ $st('Unavailable') }}
@@ -2391,23 +2272,11 @@ onBeforeUnmount(() => {
           </IconButton>
         </template>
 
-        <div
-          v-if="loading && !draft"
-          class="rounded-lg border border-border/60 p-5 text-center text-sm text-muted-foreground"
-          role="status"
+        <fieldset
+          v-if="draft && expandedProviderKey === row.key"
+          :disabled="loading || mutationBusy"
+          class="settings-stack"
         >
-          {{ $st('Loading provider draft…') }}
-        </div>
-
-        <div v-else-if="draft && expandedProviderKey === row.key" class="settings-stack">
-          <div
-            v-if="error"
-            class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            role="alert"
-          >
-            {{ error }}
-          </div>
-
           <p
             v-if="row.summary?.availability?.state === 'unavailable'"
             class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
@@ -2416,564 +2285,755 @@ onBeforeUnmount(() => {
             {{ row.summary.availability.reason }}
           </p>
 
-          <!-- Quick-start presets for new providers -->
-          <div
-            v-if="isNewProvider"
-            class="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2"
+          <SettingsCard
+            :title="$st('Provider configuration')"
+            :description="$st('Set the provider identifier and connection time limits.')"
+            :icon="RiSettings3Line"
           >
-            <span class="mr-1 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-              <RiSparklingLine class="h-3.5 w-3.5" aria-hidden="true" />
-              {{ $st('Quick presets') }}
-            </span>
-            <button
-              v-for="preset in presets"
-              :key="preset.id"
-              type="button"
-              :disabled="mutationBusy"
-              class="rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
-              :class="
-                activePresetId === preset.id
-                  ? 'border-primary/40 bg-primary/15 text-primary'
-                  : 'border-border/70 bg-background/70 text-muted-foreground hover:border-border hover:text-foreground'
-              "
-              @click="applyPreset(preset)"
-            >
-              {{ preset.label }}
-            </button>
-          </div>
-
-          <fieldset :disabled="mutationBusy" class="settings-stack min-w-0">
-            <!-- Section 1: Connection & API protocol -->
-            <SettingsCard
-              :title="$st('Connection and protocol')"
-              :description="$st('Set the provider name, API endpoint, and compatible wire protocol.')"
-              :icon="RiCloudLine"
-            >
-              <template #actions>
-                <div class="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>{{ draft.enabled ? $st('Enabled') : $st('Disabled') }}</span>
-                  <SettingsToggle
-                    :model-value="draft.enabled"
-                    :label="$st('Enabled')"
-                    :disabled="mutationBusy"
-                    @update:model-value="updateDraft({ enabled: $event })"
+            <div class="settings-control-grid">
+              <label class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Provider ID') }}</span>
+                <Input
+                  :model-value="draft.provider_id"
+                  class="font-mono"
+                  placeholder="openai"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  @update:model-value="setProviderId"
+                />
+              </label>
+              <label class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Base URL') }}</span>
+                <Input
+                  :model-value="(endpointBaseUrlLocked && endpointBaseUrlDefault) || draft.endpoint.base_url || ''"
+                  :placeholder="endpointBaseUrlDefault"
+                  :disabled="endpointBaseUrlLocked"
+                  type="url"
+                  class="font-mono"
+                  dir="ltr"
+                  autocomplete="off"
+                  :spellcheck="false"
+                  @update:model-value="setBaseUrl"
+                />
+              </label>
+              <label class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Request timeout (seconds)') }}</span>
+                <Input
+                  :model-value="draft.network.request_timeout_secs"
+                  type="number"
+                  min="0"
+                  @update:model-value="setNetworkTimeout('request_timeout_secs', $event)"
+                />
+              </label>
+              <label class="grid min-w-0 gap-1.5">
+                <span class="text-xs text-muted-foreground">{{ $st('Connect timeout (seconds)') }}</span>
+                <Input
+                  :model-value="draft.network.connect_timeout_secs"
+                  type="number"
+                  min="0"
+                  @update:model-value="setNetworkTimeout('connect_timeout_secs', $event)"
+                />
+              </label>
+            </div>
+            <label class="mt-3 flex w-fit items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                :checked="draft.enabled"
+                @change="updateDraft({ enabled: ($event.target as HTMLInputElement).checked })"
+              />
+              {{ $st('Enabled') }}
+            </label>
+            <details class="mt-3 rounded-lg border border-border/60 p-3">
+              <summary class="cursor-pointer text-xs font-medium">{{ $st('Protocol paths') }}</summary>
+              <div class="settings-control-grid mt-3">
+                <label v-for="protocol in protocolPaths" :key="protocol" class="grid min-w-0 gap-1.5">
+                  <span class="font-mono text-xs text-muted-foreground">{{ protocol }}</span>
+                  <Input
+                    :model-value="draft.endpoint.protocol_paths[protocol]"
+                    class="font-mono"
+                    dir="ltr"
+                    @update:model-value="setProtocolPath(protocol, $event)"
                   />
+                </label>
+              </div>
+            </details>
+          </SettingsCard>
+
+          <!-- Section 2: Authentication -->
+          <SettingsCard :title="$st('Authentication')" :icon="RiKey2Line">
+            <div class="grid min-w-0 gap-4">
+              <div class="grid min-w-0 gap-1.5">
+                <span class="text-xs font-medium text-foreground">{{ $st('Authentication method') }}</span>
+                <OptionPicker
+                  :model-value="draft.auth.method"
+                  :options="authMethodOptions"
+                  :include-empty="false"
+                  :title="$st('Authentication method')"
+                  :disabled="authMethodOptions.length === 0"
+                  @update:model-value="setAuthMethod"
+                />
+                <p v-if="authMethodInfo?.description" class="text-xs text-muted-foreground">
+                  {{ authMethodInfo.description }}
+                </p>
+                <p v-if="authMethodsError || !authMethod" class="text-xs text-destructive" role="alert">
+                  {{ authMethodsError || $st('This authentication method is unavailable.') }}
+                </p>
+              </div>
+
+              <!-- Streamlined API Key UI (core.api_key & builtin.cline) -->
+              <template v-if="isApiKeyMethod">
+                <div class="grid min-w-0 gap-1.5">
+                  <span class="text-xs text-muted-foreground">{{ $st('Key source') }}</span>
+                  <SegmentedControl class="grid-cols-2 sm:max-w-md" :aria-label="$st('Key source')">
+                    <SegmentedButton
+                      size="sm"
+                      :active="apiKeySourceMode === 'vault'"
+                      @click="setApiKeySourceMode('vault')"
+                    >
+                      {{ $st('API Key') }}
+                    </SegmentedButton>
+                    <SegmentedButton size="sm" :active="apiKeySourceMode === 'env'" @click="setApiKeySourceMode('env')">
+                      {{ $st('Environment variable') }}
+                    </SegmentedButton>
+                  </SegmentedControl>
+                </div>
+
+                <div v-if="apiKeySourceMode === 'vault'" class="grid min-w-0 gap-1.5">
+                  <label :for="apiKeyInputId" class="text-xs text-muted-foreground">
+                    {{ $st('API Key') }}
+                  </label>
+                  <Input
+                    :id="apiKeyInputId"
+                    :model-value="displayedApiKey"
+                    type="text"
+                    autocomplete="off"
+                    dir="ltr"
+                    :spellcheck="false"
+                    class="font-mono"
+                    :placeholder="$st('Paste your API key')"
+                    @focus="onApiKeyFocus"
+                    @update:model-value="setPendingApiKey"
+                  />
+                  <p class="text-xs text-muted-foreground">
+                    {{ $st('Stored encrypted in the credential vault and saved automatically with the provider.') }}
+                  </p>
+                  <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
+                    {{ credentialActionError || credentialsError }}
+                  </p>
+                </div>
+
+                <div v-else class="grid min-w-0 gap-1.5">
+                  <label :for="envVarInputId" class="text-xs text-muted-foreground">
+                    {{ $st('Environment variable') }}
+                  </label>
+                  <Input
+                    :id="envVarInputId"
+                    :model-value="apiKeyEnvVar"
+                    class="font-mono"
+                    dir="ltr"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :placeholder="apiKeyEnvVarPlaceholder"
+                    @update:model-value="setApiKeyEnvVar"
+                  />
+                  <p class="text-xs text-muted-foreground">
+                    {{
+                      $st(
+                        'Reads the API key from this environment variable at runtime without saving the secret in config.',
+                      )
+                    }}
+                  </p>
+                  <p
+                    v-if="apiKeyEnvVarInvalid"
+                    class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+                    role="status"
+                  >
+                    {{
+                      $st(
+                        'Enter the environment variable name rather than the secret itself. Switch to API Key to paste a key directly.',
+                      )
+                    }}
+                  </p>
                 </div>
               </template>
-              <div class="grid min-w-0 gap-4">
-                <div class="grid min-w-0 gap-3 sm:grid-cols-2">
-                  <label class="grid min-w-0 gap-1.5">
-                    <span class="text-xs font-medium text-foreground">{{ $st('Provider ID') }}</span>
-                    <Input
-                      :model-value="draft.provider_id"
-                      class="font-mono"
-                      placeholder="my-provider"
-                      autocomplete="off"
-                      :spellcheck="false"
-                      @update:model-value="setProviderId"
-                    />
-                    <span class="text-[11px] text-muted-foreground">
-                      {{ $st('Identifier used in model references (for example, deepseek/deepseek-chat).') }}
-                    </span>
-                  </label>
-                  <label class="grid min-w-0 gap-1.5">
-                    <span class="text-xs font-medium text-foreground">{{ $st('Base URL') }}</span>
-                    <Input
-                      :model-value="effectiveBaseUrl"
-                      :placeholder="endpointBaseUrlDefault || 'https://api.openai.com/v1'"
-                      :disabled="endpointBaseUrlLocked"
-                      type="url"
-                      class="font-mono"
-                      dir="ltr"
-                      autocomplete="off"
-                      :spellcheck="false"
-                      @update:model-value="setBaseUrl"
-                    />
-                    <span class="text-[11px] text-muted-foreground">
-                      {{
-                        endpointBaseUrlLocked
-                          ? $st('Endpoint is fixed by this authentication method.')
-                          : $st('Accepts either the root origin or a URL ending in /v1.')
-                      }}
-                    </span>
-                  </label>
+
+              <!-- OAuth / Cloud / Plugin-contributed / No-auth methods -->
+              <template v-else>
+                <PluginContractEditor
+                  v-if="hasAuthConfigFields && localizedConfigSchema"
+                  :key="draft.auth.method"
+                  :node="localizedConfigSchema.root"
+                  :model-value="draft.auth.config"
+                  :disabled="mutationBusy"
+                  inline-optional
+                  @update:model-value="setAuthConfig"
+                />
+
+                <div
+                  v-if="draft.auth.credential_id || authMethod?.requires_credential || savedCredentialOptions.length"
+                  class="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3"
+                >
+                  <div
+                    v-if="draft.auth.credential_id || authMethod?.requires_credential"
+                    class="flex flex-wrap items-start justify-between gap-2"
+                  >
+                    <div class="min-w-0 space-y-1">
+                      <p class="break-words text-sm font-medium">
+                        {{
+                          credentialSummary
+                            ? credentialLabel(credentialSummary)
+                            : draft.auth.credential_id || $st('Sign-in required')
+                        }}
+                      </p>
+                      <p v-if="credentialSummary" class="break-words text-xs text-muted-foreground">
+                        {{
+                          [credentialSummary.kind_label, credentialSummary.enterprise_host, credentialSummary.detail]
+                            .filter(Boolean)
+                            .join(' · ')
+                        }}
+                      </p>
+                      <p v-if="credentialExpiry" class="text-xs text-muted-foreground">
+                        {{ $st('Expires {time}', { time: credentialExpiry }) }}
+                      </p>
+                      <p v-if="isStagedCredential" class="text-xs text-muted-foreground">
+                        {{ $st('Save the provider to use this credential.') }}
+                      </p>
+                    </div>
+                    <div v-if="draft.auth.credential_id" class="flex flex-wrap gap-2">
+                      <Button
+                        v-if="authMethod?.supports_refresh && currentCredential?.refresh_supported !== false"
+                        variant="outline"
+                        size="sm"
+                        :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                        @click="refreshCredential"
+                      >
+                        {{ $st('Refresh credential') }}
+                      </Button>
+                      <Button
+                        v-if="selectedLoginFlow && !authFlowActive && !authFlowBusy && !reauthenticating"
+                        variant="outline"
+                        size="sm"
+                        :disabled="mutationBusy"
+                        @click="reauthenticating = true"
+                      >
+                        {{ $st('Re-authenticate') }}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                        @click="disconnectCredential"
+                      >
+                        {{ $st('Disconnect') }}
+                      </Button>
+                    </div>
+                  </div>
+                  <OptionPicker
+                    v-if="savedCredentialOptions.length"
+                    model-value=""
+                    :options="savedCredentialOptions"
+                    :include-empty="false"
+                    :placeholder="$st('Use a saved credential')"
+                    :title="$st('Use a saved credential')"
+                    :disabled="authFlowActive || authFlowBusy || mutationBusy"
+                    @update:model-value="chooseCredential"
+                  />
+                  <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
+                    {{ credentialActionError || credentialsError }}
+                  </p>
                 </div>
 
                 <div
-                  v-if="resolvedEndpointPreviews.length"
-                  class="flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                  v-if="authFlowError || authStep?.kind === 'failed'"
+                  class="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+                  role="alert"
                 >
-                  <span class="font-medium">{{ $st('Resolved endpoint') }}:</span>
-                  <code
-                    v-for="preview in resolvedEndpointPreviews"
-                    :key="preview.adapterId"
-                    class="break-all rounded bg-background/80 px-1.5 py-0.5 font-mono text-foreground"
-                  >
-                    {{ preview.url }}
-                  </code>
+                  {{ authFlowError || (authStep?.kind === 'failed' ? authStep.message : '') }}
                 </div>
 
-                <!-- API Protocol / Adapter cards -->
-                <div class="grid min-w-0 gap-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-xs font-medium text-foreground">{{ $st('API protocol') }}</span>
-                    <span class="text-[11px] text-muted-foreground">
-                      {{ $st('Select one or more protocols supported by this endpoint.') }}
-                    </span>
+                <div
+                  v-if="authFlowActive || authFlowBusy"
+                  class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
+                  :aria-busy="authFlowBusy"
+                >
+                  <template v-if="authStep?.kind === 'prompt_form'">
+                    <div class="space-y-1">
+                      <p class="text-sm font-medium">{{ authStep.title }}</p>
+                      <p v-if="authStep.description" class="text-xs text-muted-foreground">
+                        {{ authStep.description }}
+                      </p>
+                    </div>
+                    <PluginContractEditor
+                      :key="authFlowState?.stepNumber"
+                      :node="authStep.schema.root"
+                      :model-value="authPromptValues"
+                      :disabled="authFlowBusy"
+                      inline-optional
+                      hide-root-title
+                      @update:model-value="authPromptValues = $event"
+                    />
+                  </template>
+                  <div v-if="browserStep" class="grid min-w-0 gap-2">
+                    <div class="space-y-1">
+                      <p class="text-sm font-medium">{{ $st('Browser authorization is pending') }}</p>
+                      <p
+                        v-if="browserStep.instructions || browserStep.callback_mode === 'manual_paste'"
+                        class="text-xs text-muted-foreground"
+                      >
+                        {{
+                          browserStep.instructions ||
+                          $st(
+                            'Open the authorization link, finish signing in, then paste the complete callback URL here.',
+                          )
+                        }}
+                      </p>
+                    </div>
+                    <a
+                      v-if="authorizeLink"
+                      :href="authorizeLink"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="w-fit text-sm text-primary underline underline-offset-2"
+                      >{{ $st('Open authorization page') }}</a
+                    >
+                    <p v-else class="text-xs text-destructive" role="alert">
+                      {{ $st('The service returned an invalid authorization URL.') }}
+                    </p>
+                    <label
+                      v-if="browserStep.callback_mode === 'manual_paste' && authStep?.kind === 'open_browser'"
+                      class="grid min-w-0 gap-1.5"
+                    >
+                      <span class="text-xs text-muted-foreground">{{ $st('Callback URL or authorization code') }}</span>
+                      <Input
+                        :model-value="authCallbackInput"
+                        type="password"
+                        autocomplete="off"
+                        spellcheck="false"
+                        :disabled="authFlowBusy"
+                        @update:model-value="authCallbackInput = String($event)"
+                        @keydown.enter.prevent="authFlow.submitCallback"
+                      />
+                    </label>
                   </div>
-                  <div class="grid min-w-0 gap-2 sm:grid-cols-2">
-                    <button
-                      v-for="adapter in adapterRows"
-                      :key="adapter.adapter_id"
-                      type="button"
+                  <div v-if="deviceStep" class="grid min-w-0 gap-2">
+                    <p class="text-sm font-medium">{{ $st('Device authorization is pending') }}</p>
+                    <a
+                      v-if="verificationLink"
+                      :href="verificationLink"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="w-fit text-sm text-primary underline underline-offset-2"
+                      >{{ $st('Open verification page') }}</a
+                    >
+                    <p v-else class="text-xs text-destructive" role="alert">
+                      {{ $st('The service returned an invalid authorization URL.') }}
+                    </p>
+                    <p class="text-xs text-muted-foreground">
+                      {{ $st('Code:') }}
+                      <code class="select-all font-mono text-sm text-foreground">{{ deviceStep.user_code }}</code>
+                    </p>
+                  </div>
+                  <p
+                    v-if="authStep?.kind === 'pending' || (!authStep && authFlowBusy)"
+                    class="text-xs text-muted-foreground"
+                    role="status"
+                  >
+                    {{ authStep?.kind === 'pending' ? authStep.message || $st('Waiting…') : $st('Working…') }}
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <Button
+                      v-if="authStep?.kind === 'prompt_form'"
+                      size="sm"
+                      :disabled="authFlowBusy"
+                      @click="authFlow.submitPrompt"
+                    >
+                      {{ $st('Continue auth') }}
+                    </Button>
+                    <Button
+                      v-if="authStep?.kind === 'open_browser' && browserStep?.callback_mode === 'manual_paste'"
+                      size="sm"
+                      :disabled="authFlowBusy || !authCallbackInput.trim()"
+                      @click="authFlow.submitCallback"
+                    >
+                      {{ $st('Complete sign-in') }}
+                    </Button>
+                    <Button variant="ghost" size="sm" @click="cancelAuth">
+                      {{ $st('Cancel sign-in') }}
+                    </Button>
+                  </div>
+                </div>
+                <div
+                  v-else-if="showGeneralLoginFlow && selectedLoginFlow"
+                  class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
+                >
+                  <div v-if="loginFlowOptions.length > 1" class="grid min-w-0 gap-1.5">
+                    <span class="text-xs text-muted-foreground">{{ $st('Sign-in method') }}</span>
+                    <OptionPicker
+                      :model-value="selectedLoginFlow.id"
+                      :options="loginFlowOptions"
+                      :include-empty="false"
+                      :title="$st('Auth login method')"
+                      @update:model-value="selectedFlowId = $event"
+                    />
+                  </div>
+                  <p v-if="selectedLoginFlow.description" class="text-xs text-muted-foreground">
+                    {{ selectedLoginFlow.description }}
+                  </p>
+                  <PluginContractEditor
+                    v-if="localizedLoginFlowSchema"
+                    :key="selectedLoginFlow.id"
+                    :node="localizedLoginFlowSchema.root"
+                    :model-value="startFormValues"
+                    inline-optional
+                    hide-root-title
+                    @update:model-value="startFormValues = $event"
+                  />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" :disabled="mutationBusy" @click="startAuth">
+                      {{ loginFlowActionLabel }}
+                    </Button>
+                    <Button
+                      v-if="reauthenticating && draft.auth.credential_id"
+                      size="sm"
+                      variant="ghost"
+                      :disabled="mutationBusy"
+                      @click="reauthenticating = false"
+                    >
+                      {{ $st('Cancel') }}
+                    </Button>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </SettingsCard>
+
+          <SettingsCard
+            :title="$st('Models and adapters')"
+            :description="
+              modelListingDescription + ' ' + $st('Selected routes are persisted when you save the Provider.')
+            "
+            :icon="RiPlugLine"
+            :count="selectedModelKeys.size"
+          >
+            <template #actions>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="mutationBusy || listingModels || !canListDraftModels || authFlowActive || authFlowBusy"
+                @click="listDraftModels"
+              >
+                <RiRefreshLine class="mr-1.5 h-4 w-4" :class="listingModels ? 'animate-spin' : ''" />
+                {{ $st('List provider models') }}
+              </Button>
+            </template>
+            <div class="grid min-w-0 gap-3">
+              <SearchInput
+                v-if="adapterRows.some((adapter) => adapter.models.length)"
+                v-model="modelQuery"
+                :placeholder="$st('Search models by name or ID')"
+                :input-aria-label="$st('Search provider models')"
+              />
+              <div v-if="adapterRows.length === 0 && !listingModels" class="text-xs text-muted-foreground">
+                {{ $st('No adapter models loaded. Select an adapter and list live models.') }}
+              </div>
+              <SettingsDisclosureRow
+                v-for="adapter in adapterRows"
+                :key="adapter.adapter_id"
+                :data-adapter-row="adapter.adapter_id"
+                class="min-w-0 rounded-lg"
+                body-class="p-1.5 sm:p-3"
+                :disabled="mutationBusy || listingModels"
+                :open="expandedAdapterIds.has(adapter.adapter_id)"
+                :label="adapter.adapter_id"
+                :summary="adapterRowSummary(adapter)"
+                :tone="
+                  adapter.validation || adapterFailure(adapter)
+                    ? 'error'
+                    : selectedAdapterIds.has(adapter.adapter_id)
+                      ? 'default'
+                      : 'disabled'
+                "
+                nested
+                @toggle="toggleAdapterRow(adapter.adapter_id)"
+              >
+                <template #leading>
+                  <RiPlugLine class="h-4 w-4 shrink-0 text-muted-foreground" />
+                </template>
+                <template #badges>
+                  <span
+                    v-if="!supportedAdapterIds.has(adapter.adapter_id)"
+                    class="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                  >
+                    {{ $st('unsupported') }}
+                  </span>
+                  <span
+                    v-else-if="selectedAdapterIds.has(adapter.adapter_id)"
+                    class="rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300"
+                  >
+                    {{ $st('Enabled') }}
+                  </span>
+                </template>
+                <template #actions>
+                  <label
+                    class="mr-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[10px] text-muted-foreground hover:bg-muted/40"
+                    :title="selectedAdapterIds.has(adapter.adapter_id) ? $st('Disable adapter') : $st('Enable adapter')"
+                  >
+                    <input
+                      type="checkbox"
                       :data-adapter-toggle="adapter.adapter_id"
-                      :aria-pressed="adapter.enabled"
+                      :checked="selectedAdapterIds.has(adapter.adapter_id)"
                       :disabled="
                         mutationBusy ||
                         listingModels ||
-                        (!supportedAdapterIds.has(adapter.adapter_id) && !adapter.enabled)
+                        (!supportedAdapterIds.has(adapter.adapter_id) && !selectedAdapterIds.has(adapter.adapter_id))
                       "
-                      class="flex min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                      :class="
-                        adapter.enabled
-                          ? 'border-primary/40 bg-primary/10'
-                          : 'border-border/70 bg-background/40 hover:bg-muted/30'
-                      "
-                      @click="toggleAdapter(adapter.adapter_id)"
-                    >
-                      <span
-                        class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors"
-                        :class="
-                          adapter.enabled
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-muted-foreground/40 bg-background'
-                        "
-                      >
-                        <RiCheckLine v-if="adapter.enabled" class="h-3 w-3" />
-                      </span>
-                      <span class="min-w-0 flex-1 space-y-0.5">
-                        <span class="flex flex-wrap items-center gap-1.5">
-                          <span class="text-xs font-medium text-foreground">{{ adapter.descriptor.label }}</span>
-                          <code class="rounded bg-muted/70 px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
-                            {{ adapter.descriptor.badge }}
-                          </code>
-                          <span
-                            v-if="!supportedAdapterIds.has(adapter.adapter_id)"
-                            class="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-                          >
-                            {{ $st('unsupported') }}
-                          </span>
-                        </span>
-                        <span
-                          v-if="adapter.descriptor.description"
-                          class="block text-[11px] leading-snug text-muted-foreground"
-                        >
-                          {{ adapter.descriptor.description }}
-                        </span>
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </SettingsCard>
-
-            <!-- Section 2: Authentication -->
-            <SettingsCard :title="$st('Authentication')" :icon="RiKey2Line">
-              <div class="grid min-w-0 gap-4">
-                <div class="grid min-w-0 gap-1.5">
-                  <span class="text-xs font-medium text-foreground">{{ $st('Authentication method') }}</span>
-                  <OptionPicker
-                    :model-value="draft.auth.method"
-                    :options="authMethodOptions"
-                    :include-empty="false"
-                    :title="$st('Authentication method')"
-                    :disabled="authMethodOptions.length === 0"
-                    @update:model-value="setAuthMethod"
-                  />
-                  <p v-if="authMethodInfo?.description" class="text-xs text-muted-foreground">
-                    {{ authMethodInfo.description }}
-                  </p>
-                  <p v-if="authMethodsError || !authMethod" class="text-xs text-destructive" role="alert">
-                    {{ authMethodsError || $st('This authentication method is unavailable.') }}
-                  </p>
-                </div>
-
-                <!-- Streamlined API Key UI (core.api_key & builtin.cline) -->
-                <template v-if="isApiKeyMethod">
-                  <div class="grid min-w-0 gap-1.5">
-                    <span class="text-xs text-muted-foreground">{{ $st('Key source') }}</span>
-                    <SegmentedControl class="grid-cols-2 sm:max-w-md" :aria-label="$st('Key source')">
-                      <SegmentedButton
-                        size="sm"
-                        :active="apiKeySourceMode === 'vault'"
-                        @click="setApiKeySourceMode('vault')"
-                      >
-                        {{ $st('API Key') }}
-                      </SegmentedButton>
-                      <SegmentedButton
-                        size="sm"
-                        :active="apiKeySourceMode === 'env'"
-                        @click="setApiKeySourceMode('env')"
-                      >
-                        {{ $st('Environment variable') }}
-                      </SegmentedButton>
-                    </SegmentedControl>
-                  </div>
-
-                  <div v-if="apiKeySourceMode === 'vault'" class="grid min-w-0 gap-1.5">
-                    <label :for="apiKeyInputId" class="text-xs text-muted-foreground">
-                      {{ $st('API Key') }}
-                    </label>
-                    <Input
-                      :id="apiKeyInputId"
-                      :model-value="displayedApiKey"
-                      type="text"
-                      autocomplete="off"
-                      dir="ltr"
-                      :spellcheck="false"
-                      class="font-mono"
-                      :placeholder="$st('Paste your API key')"
-                      @focus="onApiKeyFocus"
-                      @update:model-value="setPendingApiKey"
+                      @change="toggleAdapter(adapter.adapter_id)"
                     />
-                    <p class="text-xs text-muted-foreground">
-                      {{ $st('Stored encrypted in the credential vault and saved automatically with the provider.') }}
-                    </p>
-                    <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
-                      {{ credentialActionError || credentialsError }}
-                    </p>
-                  </div>
-
-                  <div v-else class="grid min-w-0 gap-1.5">
-                    <label :for="envVarInputId" class="text-xs text-muted-foreground">
-                      {{ $st('Environment variable') }}
-                    </label>
-                    <Input
-                      :id="envVarInputId"
-                      :model-value="apiKeyEnvVar"
-                      class="font-mono"
-                      dir="ltr"
-                      autocomplete="off"
-                      spellcheck="false"
-                      :placeholder="apiKeyEnvVarPlaceholder"
-                      @update:model-value="setApiKeyEnvVar"
-                    />
-                    <p class="text-xs text-muted-foreground">
-                      {{
-                        $st(
-                          'Reads the API key from this environment variable at runtime without saving the secret in config.',
-                        )
-                      }}
-                    </p>
-                    <p
-                      v-if="apiKeyEnvVarInvalid"
-                      class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-                      role="status"
-                    >
-                      {{
-                        $st(
-                          'Enter the environment variable name rather than the secret itself. Switch to API Key to paste a key directly.',
-                        )
-                      }}
-                    </p>
-                  </div>
-                </template>
-
-                <!-- OAuth / Cloud / Plugin-contributed / No-auth methods -->
-                <template v-else>
-                  <PluginContractEditor
-                    v-if="hasAuthConfigFields && localizedConfigSchema"
-                    :key="draft.auth.method"
-                    :node="localizedConfigSchema.root"
-                    :model-value="draft.auth.config"
+                    <span>{{ selectedAdapterIds.has(adapter.adapter_id) ? $st('On') : $st('Off') }}</span>
+                  </label>
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    :tooltip="$st('Delete adapter')"
+                    :aria-label="$st('Delete adapter')"
                     :disabled="mutationBusy"
-                    inline-optional
-                    @update:model-value="setAuthConfig"
-                  />
-
-                  <div
-                    v-if="draft.auth.credential_id || authMethod?.requires_credential || savedCredentialOptions.length"
-                    class="grid min-w-0 gap-2 rounded-lg border border-border/60 p-3"
+                    @click="deleteAdapter(adapter.adapter_id)"
                   >
-                    <div
-                      v-if="draft.auth.credential_id || authMethod?.requires_credential"
-                      class="flex flex-wrap items-start justify-between gap-2"
-                    >
-                      <div class="min-w-0 space-y-1">
-                        <p class="break-words text-sm font-medium">
-                          {{
-                            credentialSummary
-                              ? credentialLabel(credentialSummary)
-                              : draft.auth.credential_id || $st('Sign-in required')
-                          }}
-                        </p>
-                        <p v-if="credentialSummary" class="break-words text-xs text-muted-foreground">
-                          {{
-                            [credentialSummary.kind_label, credentialSummary.enterprise_host, credentialSummary.detail]
-                              .filter(Boolean)
-                              .join(' · ')
-                          }}
-                        </p>
-                        <p v-if="credentialExpiry" class="text-xs text-muted-foreground">
-                          {{ $st('Expires {time}', { time: credentialExpiry }) }}
-                        </p>
-                        <p v-if="isStagedCredential" class="text-xs text-muted-foreground">
-                          {{ $st('Save the provider to use this credential.') }}
-                        </p>
-                      </div>
-                      <div v-if="draft.auth.credential_id" class="flex flex-wrap gap-2">
-                        <Button
-                          v-if="authMethod?.supports_refresh && currentCredential?.refresh_supported !== false"
-                          variant="outline"
-                          size="sm"
-                          :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                          @click="refreshCredential"
-                        >
-                          {{ $st('Refresh credential') }}
-                        </Button>
-                        <Button
-                          v-if="selectedLoginFlow && !authFlowActive && !authFlowBusy && !reauthenticating"
-                          variant="outline"
-                          size="sm"
-                          :disabled="mutationBusy"
-                          @click="reauthenticating = true"
-                        >
-                          {{ $st('Re-authenticate') }}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                          @click="disconnectCredential"
-                        >
-                          {{ $st('Disconnect') }}
-                        </Button>
-                      </div>
-                    </div>
-                    <OptionPicker
-                      v-if="savedCredentialOptions.length"
-                      model-value=""
-                      :options="savedCredentialOptions"
-                      :include-empty="false"
-                      :placeholder="$st('Use a saved credential')"
-                      :title="$st('Use a saved credential')"
-                      :disabled="authFlowActive || authFlowBusy || mutationBusy"
-                      @update:model-value="chooseCredential"
-                    />
-                    <p v-if="credentialActionError || credentialsError" class="text-xs text-destructive" role="alert">
-                      {{ credentialActionError || credentialsError }}
-                    </p>
-                  </div>
-
-                  <div
-                    v-if="authFlowError || authStep?.kind === 'failed'"
-                    class="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-                    role="alert"
-                  >
-                    {{ authFlowError || (authStep?.kind === 'failed' ? authStep.message : '') }}
-                  </div>
-
-                  <div
-                    v-if="authFlowActive || authFlowBusy"
-                    class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
-                    :aria-busy="authFlowBusy"
-                  >
-                    <template v-if="authStep?.kind === 'prompt_form'">
-                      <div class="space-y-1">
-                        <p class="text-sm font-medium">{{ authStep.title }}</p>
-                        <p v-if="authStep.description" class="text-xs text-muted-foreground">
-                          {{ authStep.description }}
-                        </p>
-                      </div>
-                      <PluginContractEditor
-                        :key="authFlowState?.stepNumber"
-                        :node="authStep.schema.root"
-                        :model-value="authPromptValues"
-                        :disabled="authFlowBusy"
-                        inline-optional
-                        hide-root-title
-                        @update:model-value="authPromptValues = $event"
-                      />
-                    </template>
-                    <div v-if="browserStep" class="grid min-w-0 gap-2">
-                      <div class="space-y-1">
-                        <p class="text-sm font-medium">{{ $st('Browser authorization is pending') }}</p>
-                        <p
-                          v-if="browserStep.instructions || browserStep.callback_mode === 'manual_paste'"
-                          class="text-xs text-muted-foreground"
-                        >
-                          {{
-                            browserStep.instructions ||
-                            $st(
-                              'Open the authorization link, finish signing in, then paste the complete callback URL here.',
-                            )
-                          }}
-                        </p>
-                      </div>
-                      <a
-                        v-if="authorizeLink"
-                        :href="authorizeLink"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="w-fit text-sm text-primary underline underline-offset-2"
-                        >{{ $st('Open authorization page') }}</a
-                      >
-                      <p v-else class="text-xs text-destructive" role="alert">
-                        {{ $st('The service returned an invalid authorization URL.') }}
-                      </p>
-                      <label
-                        v-if="browserStep.callback_mode === 'manual_paste' && authStep?.kind === 'open_browser'"
-                        class="grid min-w-0 gap-1.5"
-                      >
-                        <span class="text-xs text-muted-foreground">{{
-                          $st('Callback URL or authorization code')
-                        }}</span>
-                        <Input
-                          :model-value="authCallbackInput"
-                          type="password"
-                          autocomplete="off"
-                          spellcheck="false"
-                          :disabled="authFlowBusy"
-                          @update:model-value="authCallbackInput = String($event)"
-                          @keydown.enter.prevent="authFlow.submitCallback"
-                        />
-                      </label>
-                    </div>
-                    <div v-if="deviceStep" class="grid min-w-0 gap-2">
-                      <p class="text-sm font-medium">{{ $st('Device authorization is pending') }}</p>
-                      <a
-                        v-if="verificationLink"
-                        :href="verificationLink"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="w-fit text-sm text-primary underline underline-offset-2"
-                        >{{ $st('Open verification page') }}</a
-                      >
-                      <p v-else class="text-xs text-destructive" role="alert">
-                        {{ $st('The service returned an invalid authorization URL.') }}
-                      </p>
-                      <p class="text-xs text-muted-foreground">
-                        {{ $st('Code:') }}
-                        <code class="select-all font-mono text-sm text-foreground">{{ deviceStep.user_code }}</code>
-                      </p>
-                    </div>
-                    <p
-                      v-if="authStep?.kind === 'pending' || (!authStep && authFlowBusy)"
-                      class="text-xs text-muted-foreground"
-                      role="status"
-                    >
-                      {{ authStep?.kind === 'pending' ? authStep.message || $st('Waiting…') : $st('Working…') }}
-                    </p>
-                    <div class="flex flex-wrap gap-2">
-                      <Button
-                        v-if="authStep?.kind === 'prompt_form'"
-                        size="sm"
-                        :disabled="authFlowBusy"
-                        @click="authFlow.submitPrompt"
-                      >
-                        {{ $st('Continue auth') }}
-                      </Button>
-                      <Button
-                        v-if="authStep?.kind === 'open_browser' && browserStep?.callback_mode === 'manual_paste'"
-                        size="sm"
-                        :disabled="authFlowBusy || !authCallbackInput.trim()"
-                        @click="authFlow.submitCallback"
-                      >
-                        {{ $st('Complete sign-in') }}
-                      </Button>
-                      <Button variant="ghost" size="sm" @click="cancelAuth">
-                        {{ $st('Cancel sign-in') }}
-                      </Button>
-                    </div>
-                  </div>
-                  <div
-                    v-else-if="showGeneralLoginFlow && selectedLoginFlow"
-                    class="grid min-w-0 gap-3 rounded-lg border border-border/60 p-3"
-                  >
-                    <div v-if="loginFlowOptions.length > 1" class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Sign-in method') }}</span>
-                      <OptionPicker
-                        :model-value="selectedLoginFlow.id"
-                        :options="loginFlowOptions"
-                        :include-empty="false"
-                        :title="$st('Auth login method')"
-                        @update:model-value="selectedFlowId = $event"
-                      />
-                    </div>
-                    <p v-if="selectedLoginFlow.description" class="text-xs text-muted-foreground">
-                      {{ selectedLoginFlow.description }}
-                    </p>
-                    <PluginContractEditor
-                      v-if="localizedLoginFlowSchema"
-                      :key="selectedLoginFlow.id"
-                      :node="localizedLoginFlowSchema.root"
-                      :model-value="startFormValues"
-                      inline-optional
-                      hide-root-title
-                      @update:model-value="startFormValues = $event"
-                    />
-                    <div class="flex flex-wrap items-center gap-2">
-                      <Button size="sm" variant="outline" :disabled="mutationBusy" @click="startAuth">
-                        {{ loginFlowActionLabel }}
-                      </Button>
-                      <Button
-                        v-if="reauthenticating && draft.auth.credential_id"
-                        size="sm"
-                        variant="ghost"
-                        :disabled="mutationBusy"
-                        @click="reauthenticating = false"
-                      >
-                        {{ $st('Cancel') }}
-                      </Button>
-                    </div>
-                  </div>
+                    <RiDeleteBinLine class="h-4 w-4 text-destructive" />
+                  </IconButton>
                 </template>
-              </div>
-            </SettingsCard>
 
-            <!-- Section 3: Models -->
-            <SettingsCard
-              :title="$st('Models')"
-              :description="modelListingHint"
-              :icon="RiPlugLine"
-              :count="selectedModelKeys.size"
-            >
-              <template #actions>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  :disabled="mutationBusy || listingModels || !canListDraftModels || authFlowActive || authFlowBusy"
-                  @click="listDraftModels"
+                <div v-if="adapterFailure(adapter)" class="mb-2 text-xs text-destructive">
+                  {{ adapterFailure(adapter) }}
+                </div>
+                <div v-if="adapter.userAgent" class="mb-2 grid min-w-0 gap-1.5 rounded-md bg-muted/20 p-2">
+                  <label :for="`${userAgentId}-${adapter.adapter_id}`" class="text-xs text-muted-foreground">
+                    {{ $st('User-Agent') }}
+                  </label>
+                  <div class="flex items-center gap-2">
+                    <Input
+                      :id="`${userAgentId}-${adapter.adapter_id}`"
+                      :data-user-agent-input="adapter.adapter_id"
+                      :model-value="adapter.userAgent.value"
+                      :disabled="
+                        !supportedAdapterIds.has(adapter.adapter_id) || pendingDeletedAdapterIds.has(adapter.adapter_id)
+                      "
+                      :aria-invalid="adapter.validation?.field === 'user_agent' || undefined"
+                      :aria-describedby="
+                        [
+                          `${userAgentId}-${adapter.adapter_id}-help`,
+                          adapter.validation?.field === 'user_agent' && `${userAgentId}-${adapter.adapter_id}-error`,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')
+                      "
+                      class="font-mono"
+                      type="text"
+                      :placeholder="defaultUserAgent"
+                      dir="ltr"
+                      autocomplete="off"
+                      :spellcheck="false"
+                      @update:model-value="stageAdapterUserAgent(adapter.adapter_id, String($event))"
+                    />
+                    <Button
+                      v-if="adapter.userAgent.value.trim()"
+                      class="shrink-0"
+                      variant="ghost"
+                      size="sm"
+                      :disabled="
+                        !supportedAdapterIds.has(adapter.adapter_id) || pendingDeletedAdapterIds.has(adapter.adapter_id)
+                      "
+                      :aria-label="$st('Reset User-Agent')"
+                      @click="stageAdapterUserAgent(adapter.adapter_id, '')"
+                    >
+                      {{ $st('Reset') }}
+                    </Button>
+                  </div>
+                  <p :id="`${userAgentId}-${adapter.adapter_id}-help`" class="text-xs text-muted-foreground">
+                    {{
+                      adapter.userAgent.hasExtraUserAgentHeader
+                        ? $st('Leave blank to use the {header} header from {setting}.', {
+                            header: 'User-Agent',
+                            setting: 'extra_headers',
+                          })
+                        : $st('Leave blank to use the default User-Agent ({userAgent}).', {
+                            userAgent: defaultUserAgent,
+                          })
+                    }}
+                  </p>
+                </div>
+                <p
+                  v-if="adapter.validation"
+                  :id="`${userAgentId}-${adapter.adapter_id}-error`"
+                  class="mb-2 break-words rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+                  role="alert"
                 >
-                  <RiRefreshLine class="mr-1.5 h-4 w-4" :class="listingModels ? 'animate-spin' : ''" />
-                  {{ $st('List provider models') }}
-                </Button>
-              </template>
-
-              <div class="grid min-w-0 gap-3">
-                <!-- Always-visible manual model entry -->
+                  {{ adapter.validation.message }}
+                </p>
                 <div
-                  class="grid min-w-0 gap-2 rounded-lg border border-dashed border-border/70 bg-muted/15 p-2.5 sm:items-end"
-                  :class="
-                    manualModelAdapterOptions.length > 1
-                      ? 'sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_auto]'
-                      : 'sm:grid-cols-[minmax(0,1fr)_auto]'
-                  "
+                  v-if="adapter.models.length"
+                  class="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/20 px-2 py-1.5"
                 >
-                  <label v-if="manualModelAdapterOptions.length > 1" class="grid min-w-0 gap-1">
-                    <span class="text-[11px] text-muted-foreground">{{ $st('Adapter') }}</span>
+                  <span class="text-[10px] text-muted-foreground">
+                    {{
+                      $st('{count} selected', {
+                        count: adapter.models.filter((model) =>
+                          selectedModelKeys.has(modelKey(adapter.adapter_id, model.id)),
+                        ).length,
+                      })
+                    }}
+                  </span>
+                  <div class="ml-auto flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-7 px-2 text-[10px]"
+                      :disabled="mutationBusy || listingModels || saving || !selectedAdapterIds.has(adapter.adapter_id)"
+                      @click="setAdapterModelSelection(adapter, true)"
+                    >
+                      {{ $st('Select all') }}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-7 px-2 text-[10px]"
+                      :disabled="mutationBusy || listingModels || saving || !selectedAdapterIds.has(adapter.adapter_id)"
+                      @click="setAdapterModelSelection(adapter, false)"
+                    >
+                      {{ $st('Select none') }}
+                    </Button>
+                  </div>
+                </div>
+                <div class="grid min-w-0 gap-1">
+                  <template v-for="model in visibleAdapterModels(adapter)" :key="model.id">
+                    <div class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted/40">
+                      <input
+                        type="checkbox"
+                        :checked="selectedModelKeys.has(modelKey(adapter.adapter_id, model.id))"
+                        :disabled="mutationBusy || listingModels || !selectedAdapterIds.has(adapter.adapter_id)"
+                        @change="toggleModel(adapter.adapter_id, model.id)"
+                      />
+                      <button
+                        type="button"
+                        class="min-w-0 flex-1 text-left"
+                        :disabled="mutationBusy || listingModels"
+                        @click.stop="openModelEditor(adapter.adapter_id, model)"
+                      >
+                        <span class="block truncate">{{ model.display_name || model.id }}</span>
+                        <code
+                          v-if="model.display_name"
+                          class="block truncate font-mono text-[10px] text-muted-foreground"
+                        >
+                          {{ model.id }}
+                        </code>
+                        <span
+                          class="mt-0.5 block truncate text-[10px]"
+                          :class="
+                            catalogMatch(adapter.adapter_id, model.id)
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-muted-foreground'
+                          "
+                        >
+                          <template v-if="catalogMatch(adapter.adapter_id, model.id)">
+                            {{
+                              catalogMatchIsManual(adapter.adapter_id, model.id)
+                                ? $st('Selected catalog')
+                                : $st('Suggested catalog')
+                            }}:
+                            {{
+                              catalogMatch(adapter.adapter_id, model.id)?.display_name ||
+                              catalogMatch(adapter.adapter_id, model.id)?.model_id
+                            }}
+                          </template>
+                          <template v-else-if="catalogMatchesLoading">{{ $st('Finding catalog match…') }}</template>
+                          <template v-else-if="!catalogMatchesLoaded">{{ $st('Catalog match unavailable') }}</template>
+                          <template v-else>{{ $st('No catalog match · choose in model settings') }}</template>
+                        </span>
+                      </button>
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        :tooltip="$st('Edit model')"
+                        :aria-label="$st('Edit model')"
+                        :disabled="mutationBusy || listingModels"
+                        @click.stop="openModelEditor(adapter.adapter_id, model)"
+                      >
+                        <RiEditLine class="h-3.5 w-3.5" />
+                      </IconButton>
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        :tooltip="$st('Delete model')"
+                        :aria-label="$st('Delete model')"
+                        :disabled="mutationBusy"
+                        @click.stop="deleteModel(adapter.adapter_id, model.id)"
+                      >
+                        <RiDeleteBinLine class="h-3.5 w-3.5 text-destructive" />
+                      </IconButton>
+                    </div>
+
+                    <ProviderStudioModelEditor
+                      v-if="editingModel?.adapterId === adapter.adapter_id && editingModel?.modelId === model.id"
+                      :adapter-id="editingModel.adapterId"
+                      :model-id="editingModel.modelId"
+                      :loading="modelLoading"
+                      :applying="catalogApplying"
+                      :busy="mutationBusy"
+                      :model-value="modelValue"
+                      :catalog-defaults="modelCatalogDefaults"
+                      :catalog-match="editingCatalogMatch()"
+                      :automatic-match="editingAutomaticMatch()"
+                      :catalog-match-is-manual="catalogMatchIsManual(editingModel.adapterId, editingModel.modelId)"
+                      :catalog-matches-loading="catalogMatchesLoading"
+                      :catalog-matches-loaded="catalogMatchesLoaded"
+                      :catalog-match-error="catalogMatchError"
+                      :model-error="modelError"
+                      :model-json="modelJson"
+                      :model-json-dirty="modelJsonDirty"
+                      :catalog-picker-query="catalogPickerQuery()"
+                      :tool-calling-support="model.capabilities?.tool_calling"
+                      @close="closeModelEditor()"
+                      @update:model-value="onModelEditorValueUpdate"
+                      @update:model-json="onModelEditorJsonInput"
+                      @update:model-error="modelError = $event"
+                      @apply-json="applyModelJson"
+                      @apply-catalog="applyCatalogTemplate"
+                      @clear-catalog="clearCatalogTemplate"
+                      @copy-catalog="copyCatalogToCustom"
+                      @reset-all-catalog="resetAllCatalogOverrides"
+                    />
+                  </template>
+                  <div
+                    v-if="visibleAdapterModels(adapter).length === 0"
+                    class="px-2 py-3 text-xs text-muted-foreground"
+                  >
+                    {{ modelQuery ? $st('No models match this search.') : $st('No models listed.') }}
+                  </div>
+                </div>
+              </SettingsDisclosureRow>
+
+              <details class="min-w-0 rounded-lg border border-dashed border-border/70">
+                <summary class="cursor-pointer px-3 py-3 text-sm font-medium">
+                  {{ $st('Add a model manually') }}
+                </summary>
+                <div
+                  class="grid min-w-0 gap-3 border-t border-border/50 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+                >
+                  <label class="grid min-w-0 gap-1.5">
+                    <span class="text-xs text-muted-foreground">{{ $st('Adapter') }}</span>
                     <OptionPicker
                       :model-value="manualModelAdapterId"
                       :options="manualModelAdapterOptions"
                       :include-empty="false"
                       :placeholder="$st('Select adapter')"
                       :title="$st('Adapter for manual model')"
-                      :disabled="mutationBusy || listingModels"
+                      monospace
+                      :disabled="mutationBusy || listingModels || manualModelAdapterOptions.length === 0"
                       @update:model-value="manualModelAdapterId = $event"
                     />
                   </label>
-                  <label class="grid min-w-0 gap-1">
-                    <span class="text-[11px] text-muted-foreground">{{ $st('Add a model manually') }}</span>
+                  <label class="grid min-w-0 gap-1.5">
+                    <span class="text-xs text-muted-foreground">{{ $st('Add model id') }}</span>
                     <Input
                       v-model="newModelId"
                       class="font-mono"
@@ -2981,7 +3041,6 @@ onBeforeUnmount(() => {
                       dir="ltr"
                       autocomplete="off"
                       :spellcheck="false"
-                      :disabled="mutationBusy || listingModels || manualModelAdapterOptions.length === 0"
                       @keydown.enter.prevent="addManualModel"
                     />
                   </label>
@@ -2995,365 +3054,36 @@ onBeforeUnmount(() => {
                     {{ $st('Add model') }}
                   </Button>
                 </div>
-
-                <SearchInput
-                  v-if="enabledAdapterRows.some((adapter) => adapter.models.length)"
-                  v-model="modelQuery"
-                  :placeholder="$st('Search models by name or ID')"
-                  :input-aria-label="$st('Search provider models')"
-                />
-
-                <!-- Per-enabled-adapter model groups -->
-                <div
-                  v-for="adapter in enabledAdapterRows"
-                  :key="adapter.adapter_id"
-                  :data-adapter-models="adapter.adapter_id"
-                  class="grid min-w-0 gap-2 rounded-lg border border-border/70 bg-background/40 p-3"
-                >
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="flex min-w-0 flex-wrap items-center gap-2">
-                      <span class="text-xs font-semibold text-foreground">{{ adapter.descriptor.label }}</span>
-                      <code class="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {{ adapter.adapter_id }}
-                      </code>
-                      <span class="text-[11px] text-muted-foreground">{{ adapterModelCountSummary(adapter) }}</span>
-                    </div>
-                    <div v-if="visibleAdapterModels(adapter).length > 0" class="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        :disabled="mutationBusy || listingModels"
-                        @click="setAdapterModelSelection(adapter, true)"
-                      >
-                        {{ $st('Select all') }}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        :disabled="mutationBusy || listingModels"
-                        @click="setAdapterModelSelection(adapter, false)"
-                      >
-                        {{ $st('Clear') }}
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div
-                    v-if="adapterFailure(adapter)"
-                    class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-200"
-                    role="status"
-                  >
-                    <p class="font-medium">{{ adapterFailure(adapter) }}</p>
-                    <p class="mt-0.5 text-[11px] opacity-90">
-                      {{
-                        $st('You can still add model IDs manually above or save this provider without a model list.')
-                      }}
-                    </p>
-                  </div>
-
-                  <div v-if="visibleAdapterModels(adapter).length > 0" class="grid min-w-0 divide-y divide-border/50">
-                    <template v-for="model in visibleAdapterModels(adapter)" :key="model.id">
-                      <div class="flex min-w-0 items-center gap-2 py-2">
-                        <input
-                          type="checkbox"
-                          :checked="selectedModelKeys.has(modelKey(adapter.adapter_id, model.id))"
-                          :disabled="mutationBusy || listingModels"
-                          @change="toggleModel(adapter.adapter_id, model.id)"
-                        />
-                        <button
-                          type="button"
-                          class="min-w-0 flex-1 text-left"
-                          :disabled="mutationBusy || listingModels"
-                          @click.stop="openModelEditor(adapter.adapter_id, model)"
-                        >
-                          <span class="block truncate text-sm">{{ model.display_name || model.id }}</span>
-                          <code
-                            v-if="model.display_name"
-                            class="block truncate font-mono text-[10px] text-muted-foreground"
-                          >
-                            {{ model.id }}
-                          </code>
-                          <span
-                            class="mt-0.5 block truncate text-[10px]"
-                            :class="
-                              catalogMatch(adapter.adapter_id, model.id)
-                                ? 'text-emerald-700 dark:text-emerald-300'
-                                : 'text-muted-foreground'
-                            "
-                          >
-                            <template v-if="catalogMatch(adapter.adapter_id, model.id)">
-                              {{
-                                catalogMatchIsManual(adapter.adapter_id, model.id)
-                                  ? $st('Selected catalog')
-                                  : $st('Suggested catalog')
-                              }}:
-                              {{
-                                catalogMatch(adapter.adapter_id, model.id)?.display_name ||
-                                catalogMatch(adapter.adapter_id, model.id)?.model_id
-                              }}
-                            </template>
-                            <template v-else-if="catalogMatchesLoading">{{ $st('Finding catalog match…') }}</template>
-                            <template v-else-if="!catalogMatchesLoaded">{{
-                              $st('Catalog match unavailable')
-                            }}</template>
-                            <template v-else>{{ $st('No catalog match · choose in model settings') }}</template>
-                          </span>
-                        </button>
-                        <IconButton
-                          variant="ghost"
-                          size="sm"
-                          :tooltip="$st('Edit model')"
-                          :aria-label="$st('Edit model')"
-                          :disabled="mutationBusy || listingModels"
-                          @click.stop="openModelEditor(adapter.adapter_id, model)"
-                        >
-                          <RiEditLine class="h-3.5 w-3.5" />
-                        </IconButton>
-                        <IconButton
-                          variant="ghost"
-                          size="sm"
-                          :tooltip="$st('Delete model')"
-                          :aria-label="$st('Delete model')"
-                          :disabled="mutationBusy"
-                          @click.stop="deleteModel(adapter.adapter_id, model.id)"
-                        >
-                          <RiDeleteBinLine class="h-3.5 w-3.5 text-destructive" />
-                        </IconButton>
-                      </div>
-
-                      <ProviderStudioModelEditor
-                        v-if="editingModel?.adapterId === adapter.adapter_id && editingModel?.modelId === model.id"
-                        :adapter-id="editingModel.adapterId"
-                        :model-id="editingModel.modelId"
-                        :loading="modelLoading"
-                        :applying="catalogApplying"
-                        :busy="mutationBusy"
-                        :model-value="modelValue"
-                        :catalog-defaults="modelCatalogDefaults"
-                        :catalog-match="editingCatalogMatch()"
-                        :automatic-match="editingAutomaticMatch()"
-                        :catalog-match-is-manual="catalogMatchIsManual(editingModel.adapterId, editingModel.modelId)"
-                        :catalog-matches-loading="catalogMatchesLoading"
-                        :catalog-matches-loaded="catalogMatchesLoaded"
-                        :catalog-match-error="catalogMatchError"
-                        :model-error="modelError"
-                        :model-json="modelJson"
-                        :model-json-dirty="modelJsonDirty"
-                        :catalog-picker-query="catalogPickerQuery()"
-                        @close="closeModelEditor()"
-                        @update:model-value="onModelEditorValueUpdate"
-                        @update:model-json="onModelEditorJsonInput"
-                        @update:model-error="modelError = $event"
-                        @apply-json="applyModelJson"
-                        @apply-catalog="applyCatalogTemplate"
-                        @clear-catalog="clearCatalogTemplate"
-                        @copy-catalog="copyCatalogToCustom"
-                        @reset-all-catalog="resetAllCatalogOverrides"
-                      />
-                    </template>
-                  </div>
-
-                  <p v-else-if="!adapterFailure(adapter)" class="text-xs text-muted-foreground">
-                    {{
-                      modelQuery.trim()
-                        ? $st('No models match this search.')
-                        : $st('No models loaded yet. Fetch live models, add one manually, or save the provider as-is.')
-                    }}
-                  </p>
-                </div>
-
-                <p v-if="enabledAdapterRows.length === 0" class="text-xs text-muted-foreground">
-                  {{ $st('Select at least one API protocol above to configure models.') }}
-                </p>
-              </div>
-            </SettingsCard>
-
-            <!-- Section 4: Advanced settings (collapsed by default) -->
-            <details
-              class="rounded-xl border border-border/70 bg-card/30"
-              :open="advancedOpen || hasAdvancedValidationError || undefined"
-              @toggle="advancedOpen = ($event.target as HTMLDetailsElement).open"
-            >
-              <summary class="flex cursor-pointer items-center gap-2 px-4 py-3 text-sm font-medium">
-                <RiSettings3Line class="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                <span>{{ $st('Advanced settings') }}</span>
-                <span class="text-xs font-normal text-muted-foreground">
-                  {{ $st('Timeouts, protocol paths, and User-Agent overrides') }}
-                </span>
-              </summary>
-
-              <div class="grid min-w-0 gap-5 border-t border-border/60 p-4">
-                <!-- Network timeouts -->
-                <div class="grid min-w-0 gap-2">
-                  <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {{ $st('Network timeouts') }}
-                  </h3>
-                  <div class="grid min-w-0 gap-3 sm:grid-cols-2">
-                    <label class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Request timeout (seconds)') }}</span>
-                      <Input
-                        :model-value="draft.network.request_timeout_secs"
-                        type="number"
-                        min="1"
-                        @update:model-value="setNetworkTimeout('request_timeout_secs', $event)"
-                      />
-                    </label>
-                    <label class="grid min-w-0 gap-1.5">
-                      <span class="text-xs text-muted-foreground">{{ $st('Connect timeout (seconds)') }}</span>
-                      <Input
-                        :model-value="draft.network.connect_timeout_secs"
-                        type="number"
-                        min="1"
-                        @update:model-value="setNetworkTimeout('connect_timeout_secs', $event)"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Protocol paths -->
-                <div class="grid min-w-0 gap-2">
-                  <div class="space-y-0.5">
-                    <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {{ $st('Protocol paths') }}
-                    </h3>
-                    <p class="text-xs text-muted-foreground">
-                      {{ $st('Optional path prefixes appended to Base URL when not already present.') }}
-                    </p>
-                  </div>
-                  <div class="grid min-w-0 gap-3 sm:grid-cols-3">
-                    <label v-for="protocol in protocolPaths" :key="protocol" class="grid min-w-0 gap-1.5">
-                      <span class="font-mono text-xs text-muted-foreground">{{ protocol }}</span>
-                      <Input
-                        :model-value="draft.endpoint.protocol_paths[protocol]"
-                        class="font-mono"
-                        dir="ltr"
-                        @update:model-value="setProtocolPath(protocol, $event)"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Per-adapter User-Agent overrides -->
-                <div v-if="httpAdapterRows.length" class="grid min-w-0 gap-2.5">
-                  <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    {{ $st('User-Agent') }}
-                  </h3>
-                  <div
-                    v-for="adapter in httpAdapterRows"
-                    :key="adapter.adapter_id"
-                    :data-user-agent-adapter="adapter.adapter_id"
-                    class="grid min-w-0 gap-1.5 rounded-lg border border-border/60 bg-background/40 p-2.5"
-                    :class="adapter.validation?.field === 'user_agent' ? 'border-destructive/50' : ''"
-                  >
-                    <div class="flex items-center justify-between gap-2">
-                      <label :for="`${userAgentId}-${adapter.adapter_id}`" class="text-xs font-medium text-foreground">
-                        {{ adapter.descriptor.label }}
-                        <code class="ml-1 font-mono text-[10px] font-normal text-muted-foreground">
-                          {{ adapter.adapter_id }}
-                        </code>
-                      </label>
-                      <IconButton
-                        v-if="configuredAdapterIds.has(adapter.adapter_id)"
-                        variant="ghost"
-                        size="sm"
-                        :tooltip="$st('Delete adapter')"
-                        :aria-label="$st('Delete adapter')"
-                        :disabled="mutationBusy"
-                        @click="deleteAdapter(adapter.adapter_id)"
-                      >
-                        <RiDeleteBinLine class="h-3.5 w-3.5 text-destructive" />
-                      </IconButton>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <Input
-                        :id="`${userAgentId}-${adapter.adapter_id}`"
-                        :data-user-agent-input="adapter.adapter_id"
-                        :model-value="adapter.userAgent!.value"
-                        :disabled="
-                          !supportedAdapterIds.has(adapter.adapter_id) ||
-                          pendingDeletedAdapterIds.has(adapter.adapter_id)
-                        "
-                        :aria-invalid="adapter.validation?.field === 'user_agent' || undefined"
-                        :aria-describedby="
-                          [
-                            `${userAgentId}-${adapter.adapter_id}-help`,
-                            adapter.validation?.field === 'user_agent' && `${userAgentId}-${adapter.adapter_id}-error`,
-                          ]
-                            .filter(Boolean)
-                            .join(' ')
-                        "
-                        class="font-mono"
-                        type="text"
-                        :placeholder="defaultUserAgent"
-                        dir="ltr"
-                        autocomplete="off"
-                        :spellcheck="false"
-                        @update:model-value="stageAdapterUserAgent(adapter.adapter_id, String($event))"
-                      />
-                      <Button
-                        v-if="adapter.userAgent!.value.trim()"
-                        class="shrink-0"
-                        variant="ghost"
-                        size="sm"
-                        :disabled="
-                          !supportedAdapterIds.has(adapter.adapter_id) ||
-                          pendingDeletedAdapterIds.has(adapter.adapter_id)
-                        "
-                        :aria-label="$st('Reset User-Agent')"
-                        @click="stageAdapterUserAgent(adapter.adapter_id, '')"
-                      >
-                        {{ $st('Reset') }}
-                      </Button>
-                    </div>
-                    <p :id="`${userAgentId}-${adapter.adapter_id}-help`" class="text-[11px] text-muted-foreground">
-                      {{
-                        adapter.userAgent!.hasExtraUserAgentHeader
-                          ? $st('Leave blank to use the {header} header from {setting}.', {
-                              header: 'User-Agent',
-                              setting: 'extra_headers',
-                            })
-                          : $st('Leave blank to use the default User-Agent ({userAgent}).', {
-                              userAgent: defaultUserAgent,
-                            })
-                      }}
-                    </p>
-                    <p
-                      v-if="adapter.validation?.field === 'user_agent'"
-                      :id="`${userAgentId}-${adapter.adapter_id}-error`"
-                      class="text-xs text-destructive"
-                      role="alert"
-                    >
-                      {{ adapter.validation.message }}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </details>
-          </fieldset>
-
-          <SettingsSaveBar
-            v-if="draft && (providerDirty || saving)"
-            :dirty="providerDirty"
-            :saving="saving"
-            :disabled="mutationBusy || loading || listingModels || catalogApplying"
-            :save-disabled="!canSaveDraft"
-            :error="error || saveDisabledHint"
-            :save-label="$st('Save provider changes')"
-            sticky
-            @save="saveDraft"
-            @discard="discardProviderChanges"
-          />
+              </details>
+            </div>
+          </SettingsCard>
+        </fieldset>
+        <div v-else-if="loading" class="py-6 text-center text-sm text-muted-foreground">
+          {{ $st('Loading provider draft…') }}
         </div>
       </SettingsDisclosureRow>
+
+      <div
+        v-if="providerRows.length === 0 && !loading"
+        class="rounded-lg border border-dashed border-border/60 px-4 py-8 text-center text-sm text-muted-foreground"
+      >
+        {{ $st('No providers configured. Create one to get started.') }}
+      </div>
+      <div
+        v-else-if="filteredProviderRows.length === 0"
+        class="rounded-lg border border-dashed border-border/60 px-4 py-8 text-center text-sm text-muted-foreground"
+      >
+        {{ $st('No providers match this search.') }}
+      </div>
     </div>
 
     <SettingsSaveBar
-      v-if="!expandedProviderKey && draft && (providerDirty || saving)"
+      v-if="draft && (providerDirty || saving)"
       :dirty="providerDirty"
       :saving="saving"
       :disabled="mutationBusy || loading || listingModels || catalogApplying"
       :save-disabled="!canSaveDraft"
-      :error="error || saveDisabledHint"
+      :error="error"
       :save-label="$st('Save provider changes')"
       sticky
       @save="saveDraft"

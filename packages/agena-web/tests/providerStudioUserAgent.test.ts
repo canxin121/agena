@@ -6,7 +6,6 @@ import * as vue from 'vue'
 import * as authStudio from '../src/components/settings/providerAuthStudio'
 import * as modelConfig from '../src/components/settings/providerStudioModelConfig'
 import * as modelLists from '../src/components/settings/providerStudioModelLists'
-import * as presets from '../src/components/settings/providerStudioPresets'
 import * as userAgents from '../src/components/settings/providerStudioUserAgent'
 import type {
   ProviderConfigDraft,
@@ -188,8 +187,9 @@ function children(node: vue.VNode, slot = 'default'): vue.VNode[] {
 }
 
 function nodes(root: vue.VNode): vue.VNode[] {
-  if (root.type === 'details' && !root.props?.open) {
-    return [root]
+  if (componentName(root) === 'SettingsDisclosureRow' && !root.props?.open) {
+    const headerNested = ['actions', 'leading', 'badges'].flatMap((slot) => children(root, slot))
+    return [root, ...headerNested.flatMap(nodes)]
   }
   const nested = TRAVERSED_SLOTS.flatMap((slot) => children(root, slot))
   return [root, ...nested.flatMap(nodes)]
@@ -217,6 +217,9 @@ async function openStudio(
     auth?: (request: authStudio.AuthFlowStartRequest) => Response | Promise<Response>
     continueAuth?: (id: string, request: authStudio.AuthFlowContinueRequest) => Response | Promise<Response>
     list?: (draft: ProviderConfigDraft) => Response | Promise<Response>
+    catalogMatch?: (payload: { model_ids?: string[] }) => Response | Promise<Response>
+    draftModel?: (payload: Record<string, unknown>) => Response | Promise<Response>
+    catalogTemplate?: (payload: Record<string, unknown>) => Response | Promise<Response>
   } = {},
 ) {
   const saved: ProviderStudioSaveDraftRequest<unknown>[] = []
@@ -276,7 +279,15 @@ async function openStudio(
     const continuation = url.pathname.match(/^\/api\/v1\/provider-auth\/flows\/([^/]+)\/continue$/)
     if (continuation && handlers.continueAuth) return handlers.continueAuth(continuation[1], payload)
     if (url.pathname === '/api/v1/provider-studio/draft/models' && handlers.list) return handlers.list(payload.draft)
-    if (url.pathname === '/api/v1/model-catalog/match') return Response.json({ items: [] })
+    if (url.pathname === '/api/v1/model-catalog/match') {
+      return handlers.catalogMatch ? handlers.catalogMatch(payload) : Response.json({ items: [] })
+    }
+    if (url.pathname === '/api/v1/provider-studio/draft/model' && handlers.draftModel) {
+      return handlers.draftModel(payload)
+    }
+    if (url.pathname === '/api/v1/provider-studio/draft/model/catalog-template' && handlers.catalogTemplate) {
+      return handlers.catalogTemplate(payload)
+    }
     throw new Error(`Unexpected Provider Studio request ${url.pathname}`)
   }) as typeof fetch
 
@@ -325,7 +336,6 @@ async function openStudio(
     '@/components/settings/providerStudioModelLists': modelLists,
     './providerAuthStudio': authStudio,
     './providerStudioModelConfig': modelConfig,
-    './providerStudioPresets': presets,
     './useProviderAuthFlow': { useProviderAuthFlow },
     './providerStudioUserAgent': userAgents,
   }
@@ -369,24 +379,20 @@ async function openStudio(
   function panelNodes() {
     return nodes(render({ $st: st }, []))
   }
-  function advancedDetails() {
-    return panelNodes().find((node) => node.type === 'details')!
+  function adapterRow(adapterId: string) {
+    return panelNodes().find(
+      (node) => componentName(node) === 'SettingsDisclosureRow' && node.props?.['data-adapter-row'] === adapterId,
+    )!
   }
-  function setAdvancedOpen(open: boolean) {
-    advancedDetails().props?.onToggle?.({ target: { open } })
-  }
-  function userAgentCard(adapterId: string) {
-    return panelNodes().find((node) => node.props?.['data-user-agent-adapter'] === adapterId)
+  function expandAdapter(adapterId: string) {
+    const target = adapterRow(adapterId)
+    if (!target.props?.open) target.props!.onToggle()
   }
   function userAgentInput(adapterId: string) {
-    return panelNodes().find((node) => node.props?.['data-user-agent-input'] === adapterId)
+    return nodes(adapterRow(adapterId)).find((node) => node.props?.['data-user-agent-input'] === adapterId)
   }
   function reset(adapterId: string) {
-    const card = userAgentCard(adapterId)
-    return card ? nodes(card).find((node) => node.props?.['aria-label'] === 'Reset User-Agent') : undefined
-  }
-  function adapterModelsCard(adapterId: string) {
-    return panelNodes().find((node) => node.props?.['data-adapter-models'] === adapterId)
+    return nodes(adapterRow(adapterId)).find((node) => node.props?.['aria-label'] === 'Reset User-Agent')
   }
   function providerListItem(providerId: string) {
     return panelNodes().find(
@@ -407,28 +413,24 @@ async function openStudio(
   return {
     saved,
     panelNodes,
-    advancedDetails,
-    openAdvanced: () => setAdvancedOpen(true),
-    closeAdvanced: () => setAdvancedOpen(false),
-    userAgentCard,
+    row: adapterRow,
+    expand: expandAdapter,
     userAgentInput,
     reset,
-    adapterModelsCard,
     adapterModelSummary(adapterId: string) {
-      const card = adapterModelsCard(adapterId)
-      return card ? textContent(card) : ''
+      return String(adapterRow(adapterId)?.props?.summary ?? '')
     },
     providerRow: providerListItem,
     selectProvider: (providerId: string) => providerListItem(providerId).props!.onToggle(),
     type(adapterId: string, value: string) {
-      if (!advancedDetails().props?.open) setAdvancedOpen(true)
+      expandAdapter(adapterId)
       userAgentInput(adapterId)!.props!['onUpdate:modelValue'](value)
     },
     select: (title: string, value: string) =>
       panelNodes()
         .find((node) => node.props?.title === title)!
         .props!['onUpdate:modelValue'](value),
-    rename: (value: string) => inputByPlaceholder('my-provider').props!['onUpdate:modelValue'](value),
+    rename: (value: string) => inputByPlaceholder('openai').props!['onUpdate:modelValue'](value),
     setBaseUrl: (value: string) =>
       panelNodes()
         .find((node) => componentName(node) === 'Input' && node.props?.type === 'url')!
@@ -443,7 +445,7 @@ async function openStudio(
     toggleAdapter: (adapterId: string) =>
       panelNodes()
         .find((node) => node.props?.['data-adapter-toggle'] === adapterId)!
-        .props!.onClick(),
+        .props!.onChange(),
     action: buttonByText,
     saveBar: () => panelNodes().find((node) => componentName(node) === 'SettingsSaveBar'),
     exposed,
@@ -471,22 +473,26 @@ async function openStudio(
 
 const responsesUserAgent = { user_agent: 'Saved/1.0', has_extra_user_agent_header: true }
 
-test('advanced settings exposes one optional User-Agent field for HTTP adapters only', async () => {
+test('expanded HTTP adapters with zero listed models offer one optional User-Agent field', async () => {
   const httpAdapters = ['openai_responses', 'openai_chat_completions', 'anthropic', 'gemini', 'gemini_interactions']
   const nonHttpAdapters = ['ollama', 'gitlab', 'amazon_bedrock']
   const ui = await openStudio([
     provider('example', gatewayMethod, { openai_responses: responsesUserAgent }, nonHttpAdapters),
   ])
 
-  ui.openAdvanced()
   for (const adapterId of httpAdapters) {
-    const card = ui.userAgentCard(adapterId)!
-    const body = nodes(card)
+    ui.expand(adapterId)
+    const adapter = ui.row(adapterId)
+    expect(adapter.props).toHaveProperty('nested')
+    expect(adapter.props?.summary).toBe('0 models')
+    const body = nodes(adapter)
     expect(body.filter((node) => componentName(node) === 'Input')).toHaveLength(1)
     expect(body.some((node) => node.type === 'select')).toBe(false)
     const input = ui.userAgentInput(adapterId)!
     expect(input.props).toMatchObject({ type: 'text', class: 'font-mono', placeholder: 'agena/<version>' })
-    expect(body.find((node) => node.type === 'label' && node.props?.for === input.props?.id)).toBeDefined()
+    expect(body.find((node) => node.type === 'label' && node.props?.for === input.props?.id)?.children).toBe(
+      'User-Agent',
+    )
     expect(body.find((node) => node.props?.id === input.props?.['aria-describedby'])?.children).toBe(
       adapterId === 'openai_responses'
         ? 'Leave blank to use the User-Agent header from extra_headers.'
@@ -495,7 +501,7 @@ test('advanced settings exposes one optional User-Agent field for HTTP adapters 
   }
 
   for (const adapterId of nonHttpAdapters) {
-    expect(ui.userAgentCard(adapterId)).toBeUndefined()
+    ui.expand(adapterId)
     expect(ui.userAgentInput(adapterId)).toBeUndefined()
     expect(ui.reset(adapterId)).toBeUndefined()
   }
@@ -511,7 +517,6 @@ test('typing and reset stage only User-Agent changes relative to the saved confi
       openai_chat_completions: { user_agent: 'Retained/1.0' },
     }),
   ])
-  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 
@@ -529,6 +534,7 @@ test('typing and reset stage only User-Agent changes relative to the saved confi
   ui.reset(adapterId)!.props!.onClick()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('')
 
+  ui.expand(newAdapterId)
   expect(ui.userAgentInput(newAdapterId)?.props?.['model-value']).toBe('')
   expect(ui.reset(newAdapterId)).toBeUndefined()
   ui.type(newAdapterId, 'Example/1.0')
@@ -599,21 +605,19 @@ test('OAuth and model listing preserve the latest staged User-Agent', async () =
   )
   await authorization
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe(' Latest/2.0 ')
-  expect(nodes(ui.userAgentCard(adapterId)!).map((node) => node.children)).toContain(
+  expect(nodes(ui.row(adapterId)).map((node) => node.children)).toContain(
     'Leave blank to use the User-Agent header from extra_headers.',
   )
   await ui.action('List provider models').props!.onClick()
-  expect(ui.adapterModelSummary(adapterId)).toContain('1 models')
+  expect(ui.adapterModelSummary(adapterId)).toBe('1 models')
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe(' Latest/2.0 ')
   await ui.saveBar()!.props!.onDiscard()
-  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 
   ui.type(adapterId, 'Another edit')
   await ui.selectProvider('another')
   await ui.selectProvider('sso-provider')
-  ui.openAdvanced()
   expect(ui.userAgentInput(adapterId)?.props?.['model-value']).toBe('Saved/1.0')
   expect(ui.saveBar()).toBeUndefined()
 })
@@ -647,7 +651,7 @@ test('changing a User-Agent discards in-flight model discovery and releases the 
 
   oldListing.resolve(modelList('stale-model'))
   await inFlight
-  expect(ui.adapterModelSummary(adapterId)).toContain('0 models')
+  expect(ui.adapterModelSummary(adapterId)).toBe('0 models')
   expect(listButton().props?.disabled).toBe(false)
 
   await listButton().props!.onClick()
@@ -657,7 +661,7 @@ test('changing a User-Agent discards in-flight model discovery and releases the 
     mode: 'custom',
     user_agent: 'Changed/2.0',
   })
-  expect(ui.adapterModelSummary(adapterId)).toContain('1 models')
+  expect(ui.adapterModelSummary(adapterId)).toBe('1 models')
 })
 
 test('changing authentication methods prunes only incompatible User-Agent edits', async () => {
@@ -669,6 +673,7 @@ test('changing authentication methods prunes only incompatible User-Agent edits'
     }),
   ])
   ui.type(adapterId, 'Keep/2.0')
+  ui.expand('gemini')
   ui.type('gemini', 'Remove/2.0')
 
   ui.select('Authentication method', ssoMethod.id)
@@ -688,20 +693,20 @@ test.each([
   ['save', 'User-Agent is unavailable.'],
   ['list', 'Enter a printable User-Agent.'],
   ['list', 'User-Agent is unavailable.'],
-] as const)('%s expands advanced settings for %s', async (operation, message) => {
+] as const)('%s expands the affected adapter for %s', async (operation, message) => {
   const adapterId = 'openai_responses'
   const ui = await openStudio([provider('example', gatewayMethod, { [adapterId]: responsesUserAgent })], {
     [operation]: () =>
       validationError({ field: 'user_agent', path: `/adapters/${adapterId}/user_agent_edit`, message }),
   })
   ui.type(adapterId, 'Example/1.0')
-  ui.closeAdvanced()
-  expect(ui.advancedDetails().props?.open).toBeFalsy()
+  ui.row(adapterId).props!.onToggle()
+  expect(ui.row(adapterId).props?.open).toBe(false)
   if (operation === 'save') await ui.saveBar()!.props!.onSave()
   else await ui.action('List provider models').props!.onClick()
 
-  expect(ui.advancedDetails().props?.open).toBe(true)
-  const alert = nodes(ui.userAgentCard(adapterId)!).find((node) => node.props?.role === 'alert')
+  expect(ui.row(adapterId).props).toMatchObject({ open: true, tone: 'error' })
+  const alert = nodes(ui.row(adapterId)).find((node) => node.props?.role === 'alert')
   expect(alert?.children).toBe(message)
   const input = ui.userAgentInput(adapterId)!
   expect(input.props?.['aria-invalid']).toBe(true)
@@ -709,7 +714,7 @@ test.each([
   expect(ui.saveBar()?.props).toMatchObject({ error: '', dirty: true })
 
   ui.type(adapterId, 'Saved/1.0')
-  expect(nodes(ui.userAgentCard(adapterId)!).some((node) => node.props?.role === 'alert')).toBe(false)
+  expect(nodes(ui.row(adapterId)).some((node) => node.props?.role === 'alert')).toBe(false)
   expect(ui.userAgentInput(adapterId)?.props?.['aria-invalid']).toBeUndefined()
   expect(ui.saveBar()).toBeUndefined()
 })
@@ -724,8 +729,7 @@ test.each(['save', 'list'] as const)('%s shows a pending provider rename in the 
   if (operation === 'save') await ui.saveBar()!.props!.onSave()
   else await ui.action('List provider models').props!.onClick()
   expect(ui.saveBar()?.props?.error).toBe(message)
-  ui.openAdvanced()
-  expect(nodes(ui.userAgentCard(adapterId)!).some((node) => node.props?.role === 'alert')).toBe(false)
+  expect(nodes(ui.row(adapterId)).some((node) => node.props?.role === 'alert')).toBe(false)
 })
 
 function authContract(title: string, fields: PluginSettingsNode[]): PluginSettingsContract {
@@ -888,7 +892,7 @@ test('saved credentials are scoped to the method and can be refreshed and discon
   })
 })
 
-test('custom API workflow stages inline API key on model listing and auto-suggests provider ID', async () => {
+test('custom API workflow stages inline API key on model listing for enabled nested adapter', async () => {
   const authRequests: authStudio.AuthFlowStartRequest[] = []
   const listedDrafts: ProviderConfigDraft[] = []
   const ui = await openStudio([], {
@@ -928,11 +932,9 @@ test('custom API workflow stages inline API key on model listing and auto-sugges
   })
 
   await ui.action('New provider').props!.onClick()
+  ui.rename('deepseek')
   ui.setBaseUrl('https://api.deepseek.com/v1')
-  expect(
-    ui.panelNodes().some((node) => textContent(node).includes('https://api.deepseek.com/v1/chat/completions')),
-  ).toBe(true)
-
+  ui.toggleAdapter('openai_chat_completions')
   ui.setApiKey('sk-live-test')
   await ui.action('List provider models').props!.onClick()
 
@@ -978,7 +980,9 @@ test('custom API provider can save cleanly with zero models and stages inline AP
   })
 
   await ui.action('New provider').props!.onClick()
+  ui.rename('example')
   ui.setBaseUrl('https://relay.example.com')
+  ui.toggleAdapter('openai_chat_completions')
   ui.setApiKey('sk-zero-models')
   await ui.saveBar()!.props!.onSave()
 
@@ -1446,4 +1450,259 @@ test('settings draft guard allows sidebar route navigation when clean and prompt
 
   ui.setConfirmResult(true)
   expect(await ui.runRouteUpdate(toPermissions, fromDefault)).toBe(true)
+})
+
+test('model listing matches catalog entries via model_ids and applies/clears catalog templates via /draft/model/catalog-template', async () => {
+  const matchRequests: Array<{ model_ids?: string[] }> = []
+  const templateRequests: Array<Record<string, unknown>> = []
+  const existing = provider('codex-relay', apiKeyMethod, {}, ['openai_responses'])
+  existing.draft.endpoint.base_url = 'https://relay.example.com/v1'
+  existing.draft.auth.config = { env_var: 'OPENAI_API_KEY' }
+
+  const ui = await openStudio([existing], {
+    methods: [apiKeyMethod],
+    list: () =>
+      Response.json({
+        provider_id: 'codex-relay',
+        adapters: [
+          {
+            adapter_id: 'openai_responses',
+            enabled: true,
+            models: [
+              {
+                id: 'codex-auto-review',
+                display_name: 'Codex Auto Review',
+                capabilities: { tool_calling: 'supported' },
+              },
+              { id: 'custom-unmatched' },
+            ],
+          },
+        ],
+      }),
+    catalogMatch: (payload) => {
+      matchRequests.push(payload)
+      return Response.json({
+        items: [
+          {
+            model_id: 'codex-auto-review',
+            catalog: {
+              model_id: 'codex-auto-review',
+              display_name: 'Codex Auto Review',
+              context_window_tokens: 400000,
+              max_output_tokens: 128000,
+            },
+          },
+          { model_id: 'custom-unmatched', catalog: null },
+        ],
+      })
+    },
+    draftModel: (payload) =>
+      Response.json({
+        provider_id: 'codex-relay',
+        adapter_id: payload.adapter_id,
+        model_id: payload.model_id,
+        catalog_model_id: 'codex-auto-review',
+        catalog_defaults: {
+          display_name: 'Codex Auto Review',
+          context_window_tokens: 400000,
+          max_output_tokens: 128000,
+          thinking_modes: { low: {}, medium: {}, high: {}, xhigh: {} },
+          speed_modes: { default: 'standard', fast: {} },
+        },
+        value: { enabled: true },
+      }),
+    catalogTemplate: (payload) => {
+      templateRequests.push(payload)
+      if (payload.clear) {
+        return Response.json({
+          provider_id: 'codex-relay',
+          model_id: 'codex-auto-review',
+          catalog_model_id: 'codex-auto-review',
+          catalog_defaults: {
+            display_name: 'Codex Auto Review',
+            context_window_tokens: 400000,
+            max_output_tokens: 128000,
+          },
+          value: { enabled: true },
+        })
+      }
+      return Response.json({
+        provider_id: 'codex-relay',
+        model_id: 'codex-auto-review',
+        catalog_model_id: payload.catalog_model_id,
+        catalog_defaults: {
+          display_name: 'GPT-5.4 Codex',
+          context_window_tokens: 400000,
+          max_output_tokens: 128000,
+        },
+        value: { enabled: true, catalog_model_id: payload.catalog_model_id },
+      })
+    },
+  })
+
+  await ui.action('List provider models').props!.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(matchRequests.at(-1)).toEqual({ model_ids: ['codex-auto-review', 'custom-unmatched'] })
+
+  ui.expand('openai_responses')
+  const rowText = textContent(ui.row('openai_responses')).replace(/\s+/g, ' ')
+  expect(rowText).toContain('Suggested catalog: Codex Auto Review')
+  expect(rowText).toContain('No catalog match · choose in model settings')
+
+  // Open inline model editor for codex-auto-review.
+  const modelButton = nodes(ui.row('openai_responses')).find(
+    (node) => node.type === 'button' && textContent(node).includes('Codex Auto Review'),
+  )!
+  await modelButton.props!.onClick({ stopPropagation() {} })
+
+  const editorNode = () =>
+    nodes(ui.row('openai_responses')).find((node) => componentName(node) === 'ProviderStudioModelEditor')!
+  expect(editorNode().props?.['catalog-match']).toMatchObject({
+    model_id: 'codex-auto-review',
+    display_name: 'Codex Auto Review',
+  })
+  expect(editorNode().props?.['catalog-match-is-manual']).toBe(false)
+  expect(editorNode().props?.['catalog-defaults']).toMatchObject({
+    display_name: 'Codex Auto Review',
+    context_window_tokens: 400000,
+  })
+
+  // Apply an explicit catalog selection -> calls /api/v1/provider-studio/draft/model/catalog-template with clear: false.
+  await editorNode().props!.onApplyCatalog({ model_id: 'gpt-5.4-codex', display_name: 'GPT-5.4 Codex' })
+  expect(templateRequests).toHaveLength(1)
+  expect(templateRequests[0]).toMatchObject({
+    provider_id: 'codex-relay',
+    model_id: 'codex-auto-review',
+    catalog_model_id: 'gpt-5.4-codex',
+    clear: false,
+  })
+  expect(editorNode().props?.['catalog-match']).toMatchObject({
+    model_id: 'gpt-5.4-codex',
+    display_name: 'GPT-5.4 Codex',
+  })
+  expect(editorNode().props?.['catalog-match-is-manual']).toBe(true)
+  expect(textContent(ui.row('openai_responses')).replace(/\s+/g, ' ')).toContain('Selected catalog: GPT-5.4 Codex')
+
+  // Revert back to suggested match -> calls /api/v1/provider-studio/draft/model/catalog-template with clear: true.
+  await editorNode().props!.onClearCatalog()
+  expect(templateRequests).toHaveLength(2)
+  expect(templateRequests[1]).toMatchObject({
+    provider_id: 'codex-relay',
+    model_id: 'codex-auto-review',
+    clear: true,
+  })
+  expect(editorNode().props?.['catalog-match']).toMatchObject({
+    model_id: 'codex-auto-review',
+    display_name: 'Codex Auto Review',
+  })
+  expect(editorNode().props?.['catalog-match-is-manual']).toBe(false)
+})
+
+test('ProviderStudioModelEditor renders object thinking/speed modes, inherits tool mode, and stages numeric inputs immediately', () => {
+  const editorSource = readFileSync(
+    new URL('../src/components/settings/ProviderStudioModelEditor.vue', import.meta.url),
+    'utf8',
+  )
+  const editorScript = compileScript(parse(editorSource).descriptor, {
+    id: 'provider-studio-model-editor',
+    inlineTemplate: true,
+  }).content
+  const editorCompiled = transformSync(editorScript, { loader: 'ts', format: 'cjs' }).code
+
+  const scope = vue.effectScope()
+  scopes.push(scope)
+  const imports: Record<string, unknown> = {
+    vue,
+    '@remixicon/vue': new Proxy({}, { get: (_, name) => ({ name }) }),
+    '@/i18n/settingsText': { settingsText: st },
+    '@/lib/providerToolMode': { effectiveProviderToolMode },
+    '@/lib/thinkingModeOrdering': { sortedThinkingModeNames },
+    './providerStudioModelConfig': modelConfig,
+  }
+  type EditorRender = (context: { $st: typeof st }, cache: unknown[]) => vue.VNode
+  const mod = {
+    exports: {} as {
+      default: {
+        setup: (
+          props: Record<string, unknown>,
+          context: { emit: (event: string, ...args: unknown[]) => void },
+        ) => EditorRender
+      }
+    },
+  }
+  new Function('require', 'module', 'exports', editorCompiled)(
+    (id: string) => {
+      if (id.endsWith('.vue')) return { __esModule: true, default: { name: id.split('/').at(-1)!.slice(0, -4) } }
+      if (!(id in imports)) throw new Error(`Unexpected ModelEditor import ${id}`)
+      return imports[id]
+    },
+    mod,
+    mod.exports,
+  )
+
+  const emittedUpdates: Array<{ value: Record<string, unknown>; updateSummary: boolean }> = []
+  const props = vue.reactive({
+    adapterId: 'openai_responses',
+    modelId: 'codex-auto-review',
+    loading: false,
+    applying: false,
+    busy: false,
+    modelValue: { enabled: true } as Record<string, unknown>,
+    catalogDefaults: {
+      display_name: 'Codex Auto Review',
+      context_window_tokens: 400000,
+      max_output_tokens: 128000,
+      agena_tools: { mode: 'disabled' },
+      thinking_modes: { high: {}, low: {}, xhigh: {}, medium: {} },
+      speed_modes: { default: 'standard', fast: {} },
+    } as Record<string, unknown>,
+    catalogMatch: { model_id: 'codex-auto-review', display_name: 'Codex Auto Review' },
+    automaticMatch: { model_id: 'codex-auto-review', display_name: 'Codex Auto Review' },
+    catalogMatchIsManual: false,
+    catalogMatchesLoading: false,
+    catalogMatchesLoaded: true,
+    catalogMatchError: '',
+    modelError: '',
+    modelJson: '{\n  "enabled": true\n}',
+    modelJsonDirty: false,
+    catalogPickerQuery: 'codex-auto-review',
+    toolCallingSupport: 'supported',
+  })
+
+  const render = scope.run(() =>
+    mod.exports.default.setup(props, {
+      emit(event, ...args) {
+        if (event === 'update:modelValue') {
+          const next = args[0] as Record<string, unknown>
+          props.modelValue = next
+          emittedUpdates.push({ value: next, updateSummary: Boolean(args[1]) })
+        }
+      },
+    }),
+  )!
+
+  const editorNodes = () => nodes(render({ $st: st }, []))
+  const fullText = () => textContent(render({ $st: st }, []))
+
+  // Object-map thinking_modes and speed_modes render their sorted mode names instead of 'None' or 'default'.
+  expect(fullText()).toContain('low, medium, high, xhigh')
+  expect(fullText()).toContain('fast')
+  expect(fullText()).not.toContain('default, fast')
+
+  // Agena tool mode inherits catalogDefaults ('disabled') and allows explicit override to 'provider_protocol'.
+  const toolPicker = () => editorNodes().find((node) => node.props?.title === 'Agena tool mode')!
+  expect(toolPicker().props?.['model-value']).toBe('disabled')
+  toolPicker().props!['onUpdate:modelValue']('provider_protocol')
+  expect(props.modelValue.agena_tools).toEqual({ mode: 'provider_protocol' })
+  expect(toolPicker().props?.['model-value']).toBe('provider_protocol')
+
+  // Numeric fields stage valid edits immediately on input without waiting for blur.
+  const contextInput = () =>
+    editorNodes().find(
+      (node) =>
+        componentName(node) === 'Input' && node.props?.type === 'number' && node.props?.['model-value'] === '400000',
+    )!
+  contextInput().props!['onUpdate:modelValue']('512000')
+  expect(props.modelValue.context_window_tokens).toBe(512000)
+  expect(emittedUpdates.at(-1)?.value.context_window_tokens).toBe(512000)
 })

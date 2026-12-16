@@ -16,6 +16,9 @@ const PROVIDER_ID: &str = "anthropic";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const BETA_HEADER: &str = "anthropic-beta";
 const COMPACTION_BETA: &str = "compact-2026-01-12";
+const STRUCTURED_OUTPUTS_BETA: &str = "structured-outputs-2025-12-15";
+const EXTENDED_CACHE_TTL_BETA: &str = "extended-cache-ttl-2025-04-11";
+const FILE_API_BETA: &str = "files-api-2025-04-14";
 const COMPACTION_EDIT: &str = "compact_20260112";
 const FIRST_PARTY_ANTHROPIC_HOSTS: &[&str] = &["api.anthropic.com", "api-staging.anthropic.com"];
 const DEFAULT_ANTHROPIC_FEATURE_BETA_HEADER: &str =
@@ -83,7 +86,7 @@ impl Default for AnthropicAdapterOptions {
     }
 }
 
-mod anthropic_cache;
+pub(crate) mod anthropic_cache;
 mod anthropic_models;
 mod anthropic_requests;
 mod anthropic_response;

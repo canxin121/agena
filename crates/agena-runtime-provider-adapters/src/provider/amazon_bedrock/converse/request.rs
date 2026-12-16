@@ -252,6 +252,18 @@ pub(super) fn build(
     }
 
     for message in &mut messages {
+        // Bedrock Converse requires toolResult blocks to lead the user turn
+        // they belong to; other content in the same turn follows them.
+        if message.role == MessageRole::User
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+        {
+            message
+                .content
+                .sort_by_key(|block| !matches!(block, ContentBlock::ToolResult(_)));
+        }
         if message
             .content
             .iter()
@@ -368,6 +380,34 @@ pub(super) fn build(
         }
     }
 
+    if claude
+        && let Some(thinking_fields) =
+            super::super::anthropic::bedrock_anthropic_converse_thinking_fields(
+                target_model,
+                request.thinking.as_ref(),
+                request.max_output_tokens,
+            )?
+    {
+        match additional_model_request_fields.as_mut() {
+            Some(Value::Object(overrides)) => {
+                let overrides: BTreeMap<_, _> = overrides
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                let mut fields = thinking_fields;
+                utils::merge_json_object_patch_map(
+                    fields
+                        .as_object_mut()
+                        .expect("thinking fields are an object"),
+                    &overrides,
+                );
+                additional_model_request_fields = Some(fields);
+            }
+            None => additional_model_request_fields = Some(thinking_fields),
+            _ => {}
+        }
+    }
+
     Ok(ConverseRequest {
         system,
         messages,
@@ -381,6 +421,21 @@ pub(super) fn build(
         guardrail_config,
         additional_model_request_fields,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn build_json_for_test(
+    request: &CompletionRequest,
+    target_model: &str,
+    patch: &mut BTreeMap<String, Value>,
+    stream: bool,
+) -> Result<Value, ProviderError> {
+    Ok(serde_json::to_value(build(
+        request,
+        target_model,
+        patch,
+        stream,
+    )?)?)
 }
 
 fn decode_override<T: DeserializeOwned>(
@@ -397,7 +452,7 @@ fn decode_override<T: DeserializeOwned>(
         .transpose()
 }
 
-fn claude_converse_supports_cache(model: &str) -> bool {
+pub(crate) fn claude_converse_supports_cache(model: &str) -> bool {
     // The Claude 3.0 models predate Bedrock prompt caching.
     is_native_anthropic_model(model)
         && (model.contains("claude-3-5")

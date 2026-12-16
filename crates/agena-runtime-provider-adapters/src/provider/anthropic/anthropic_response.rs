@@ -224,7 +224,6 @@ impl Reply {
         Ok(())
     }
 
-
     pub(super) fn check_client_tool(&self, tool: &ToolUse) -> Result<(), ProviderError> {
         tool.validate_identity(self.provider.as_ref())?;
         if self

@@ -18,12 +18,20 @@ use super::{ModelId, PROVIDER_ID, ProviderError, ProviderId, utils, wire_message
 
 const REPLAY_PARTS_KEY: &str = "$generate_content_parts";
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GenerateResponse {
     pub error: Option<GoogleRpcError>,
     pub prompt_feedback: Option<GeminiPromptFeedback>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub candidates: Vec<GenerateCandidate>,
     pub usage_metadata: Option<GeminiUsageMetadata>,
 }

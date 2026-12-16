@@ -29,9 +29,6 @@ use super::{
 const BEDROCK_ANTHROPIC_VERSION: &str = "bedrock-2023-05-31";
 const INVOKE_IMAGE_LIMIT: usize = 3_750_000;
 const INVOKE_BODY_LIMIT: usize = 25_000_000;
-const ANTHROPIC_CACHE_SLOTS: usize = 4;
-const ANTHROPIC_CACHE_LOOKBACK: usize = 20;
-const ANTHROPIC_STABLE_ANCHOR_STRIDE: usize = 16;
 
 impl AmazonBedrockAdapter {
     fn parse_anthropic_completion(
@@ -393,92 +390,6 @@ impl AmazonBedrockAdapter {
             .map(|(media_type, data)| AnthropicBinarySource::base64(media_type, data))
     }
 
-    fn apply_anthropic_prompt_cache_hints(
-        system: &mut [AnthropicTextBlock],
-        tools: &mut [BedrockAnthropicToolDefinition],
-        messages: &mut [AnthropicMessage],
-        ttl: Option<&str>,
-    ) {
-        let control = match ttl {
-            Some(ttl) => prompt_cache::PromptCacheControl::ephemeral_with_ttl(ttl),
-            None => prompt_cache::PromptCacheControl::ephemeral(),
-        };
-        let mut remaining = ANTHROPIC_CACHE_SLOTS;
-
-        if let Some(tool) = tools.last_mut() {
-            add_anthropic_cache_breakpoint(&mut tool.cache_control, &control, &mut remaining);
-        }
-
-        if let Some(block) = system
-            .iter_mut()
-            .rev()
-            .find(|block| anthropic_cache_eligible_block(block))
-        {
-            add_anthropic_cache_breakpoint(&mut block.cache_control, &control, &mut remaining);
-        }
-
-        let mut positions = Vec::new();
-        let mut position = 0usize;
-        for (message_index, message) in messages.iter().enumerate() {
-            let is_user = message.role == "user";
-            let mut previous_tool_kind = None;
-            for (block_index, block) in message.content.iter().enumerate() {
-                let tool_kind = match block.kind.as_str() {
-                    "tool_use" => Some("tool_use"),
-                    "tool_result" => Some("tool_result"),
-                    _ => None,
-                };
-                // Anthropic counts a run of parallel calls or results as one
-                // position in the cache lookback.
-                if tool_kind.is_none() || tool_kind != previous_tool_kind {
-                    position += 1;
-                }
-                previous_tool_kind = tool_kind;
-                if anthropic_cache_eligible_block(block) {
-                    positions.push(AnthropicCachePosition {
-                        message: message_index,
-                        block: block_index,
-                        position,
-                        user: is_user && tool_kind != Some("tool_result"),
-                    });
-                }
-            }
-        }
-
-        if let Some(tail) = positions.last() {
-            // A user prefix stays put across tool follow-ups. For longer suffixes,
-            // keep an earlier eligible position in the advancing tail's window.
-            let start = tail.position.saturating_sub(ANTHROPIC_CACHE_LOOKBACK - 1);
-            let window = positions
-                .iter()
-                .rev()
-                .skip(1)
-                .take_while(|point| point.position >= start);
-            let stable = window
-                .clone()
-                .find(|point| point.user)
-                .or_else(|| {
-                    window.clone().find(|point| {
-                        point.position < tail.position
-                            && point.position % ANTHROPIC_STABLE_ANCHOR_STRIDE == 0
-                    })
-                })
-                .or_else(|| window.last());
-            if let Some(stable) = stable {
-                add_anthropic_cache_breakpoint(
-                    &mut messages[stable.message].content[stable.block].cache_control,
-                    &control,
-                    &mut remaining,
-                );
-            }
-            add_anthropic_cache_breakpoint(
-                &mut messages[tail.message].content[tail.block].cache_control,
-                &control,
-                &mut remaining,
-            );
-        }
-    }
-
     fn build_anthropic_request(
         request: CompletionRequest,
     ) -> (ModelId, BedrockAnthropicMessagesRequest) {
@@ -488,7 +399,7 @@ impl AmazonBedrockAdapter {
         if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
             system_chunks.push(AnthropicTextBlock::text(system.clone()));
         }
-        let mut tools = (!request.tool_api_functions.is_empty())
+        let tools = (!request.tool_api_functions.is_empty())
             .then(|| Self::anthropic_tools(request.tool_api_functions.as_slice()));
 
         let mut messages = Vec::new();
@@ -524,22 +435,6 @@ impl AmazonBedrockAdapter {
                 ),
             }
         }
-
-        let cache_ttl = request
-            .request_override
-            .body_patch
-            .get("cache_control")
-            .filter(|cc| cc["type"] == "ephemeral")
-            .and_then(|cc| cc.get("ttl"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|ttl| !ttl.is_empty());
-        Self::apply_anthropic_prompt_cache_hints(
-            system_chunks.as_mut_slice(),
-            tools.as_deref_mut().unwrap_or(&mut []),
-            messages.as_mut_slice(),
-            cache_ttl,
-        );
 
         let max_tokens = request.max_output_tokens.unwrap_or(4096);
         let thinking_parts =
@@ -614,23 +509,40 @@ impl AmazonBedrockAdapter {
             || normalized.contains("claude-opus-4.7"))
     }
 
+    fn prepare_anthropic_body(
+        mut request: CompletionRequest,
+    ) -> Result<(ModelId, serde_json::Value, bool), ProviderError> {
+        let request_override = std::mem::take(&mut request.request_override);
+        let (model, body) = Self::build_anthropic_request(request);
+        validate_invoke_image_blocks(&body)?;
+        let include_thinking = body
+            .thinking
+            .as_ref()
+            .is_some_and(|thinking| !matches!(thinking, BedrockAnthropicThinkingConfig::Disabled));
+        let mut body =
+            utils::serialize_request_body_with_patch(&body, &request_override.body_patch)?;
+        // Prompt caching support is model-gated and breakpoints are chosen
+        // after body_patch so patched cache_control entries count toward the
+        // four-breakpoint limit.
+        if super::converse::claude_converse_supports_cache(model.as_ref()) {
+            crate::provider::anthropic::anthropic_cache::apply_cache_breakpoints(&mut body);
+        }
+        Ok((model, body, include_thinking))
+    }
+
     async fn send_anthropic(
         &self,
         operation: &str,
-        mut request: CompletionRequest,
+        request: CompletionRequest,
         stream: bool,
     ) -> Result<(ModelId, reqwest::Response, bool), ProviderError> {
+        let request_headers = request.request_override.headers.clone();
         let (model, body, headers, include_thinking) = utils::prepare_request_with(move || {
-            let request_override = std::mem::take(&mut request.request_override);
-            let (model, body) = Self::build_anthropic_request(request);
-            validate_invoke_image_blocks(&body)?;
-            let include_thinking = body.thinking.as_ref().is_some_and(|thinking| {
-                !matches!(thinking, BedrockAnthropicThinkingConfig::Disabled)
-            });
-            let body = utils::prepare_request_body_sync(&body, &request_override.body_patch)?;
+            let (model, body_value, include_thinking) = Self::prepare_anthropic_body(request)?;
+            let body = utils::prepare_request_body_sync(&body_value, &BTreeMap::new())?;
             validate_invoke_body_size(body.bytes().len())?;
             let mut headers = Self::anthropic_invoke_headers(stream);
-            headers.extend(request_override.headers);
+            headers.extend(request_headers);
             Ok((model, body, headers, include_thinking))
         })
         .await?;
@@ -705,40 +617,6 @@ fn bedrock_anthropic_metadata(
         utils::response_id_metadata(response_id),
         anthropic_thinking_metadata(blocks),
     )
-}
-
-struct AnthropicCachePosition {
-    message: usize,
-    block: usize,
-    position: usize,
-    user: bool,
-}
-
-fn anthropic_cache_eligible_block(block: &AnthropicTextBlock) -> bool {
-    match block.kind.as_str() {
-        "text" => block
-            .text
-            .as_deref()
-            .is_some_and(|text| !text.trim().is_empty()),
-        "image"
-        | "document"
-        | "tool_use"
-        | "tool_result"
-        | "server_tool_use"
-        | "web_search_tool_result" => true,
-        _ => false,
-    }
-}
-
-fn add_anthropic_cache_breakpoint(
-    slot: &mut Option<prompt_cache::PromptCacheControl>,
-    control: &prompt_cache::PromptCacheControl,
-    remaining: &mut usize,
-) {
-    if *remaining > 0 && slot.is_none() {
-        *slot = Some(control.clone());
-        *remaining -= 1;
-    }
 }
 
 // Bedrock treats an explicitly supplied output_tokens_details object as a
@@ -949,6 +827,38 @@ fn bedrock_anthropic_thinking_parts(
             parts
         }
     }
+}
+
+/// Builds the Converse `additionalModelRequestFields` object carrying Claude
+/// thinking controls. Bedrock Converse takes the same raw Anthropic fields here
+/// instead of top-level request fields.
+pub(super) fn bedrock_anthropic_converse_thinking_fields(
+    model: &str,
+    thinking: Option<&agena_domain::ThinkingRequest>,
+    max_output_tokens: Option<u32>,
+) -> Result<Option<Value>, ProviderError> {
+    let parts =
+        bedrock_anthropic_thinking_parts(model, thinking, max_output_tokens.unwrap_or(4096));
+    if parts.thinking.is_none() && parts.output_config.is_none() && parts.anthropic_beta.is_none() {
+        return Ok(None);
+    }
+    let mut fields = serde_json::Map::new();
+    if let Some(thinking) = parts.thinking {
+        fields.insert("thinking".to_owned(), serde_json::to_value(thinking)?);
+    }
+    if let Some(output_config) = parts.output_config {
+        fields.insert(
+            "output_config".to_owned(),
+            serde_json::to_value(output_config)?,
+        );
+    }
+    if let Some(anthropic_beta) = parts.anthropic_beta {
+        fields.insert(
+            "anthropic_beta".to_owned(),
+            serde_json::to_value(anthropic_beta)?,
+        );
+    }
+    Ok(Some(Value::Object(fields)))
 }
 
 #[derive(Debug, Serialize)]
@@ -1285,7 +1195,10 @@ impl AnthropicStream {
                         block.thinking.push_str(thinking);
                     }
                     if let Some(signature) = utils::optional_non_empty(delta.signature) {
-                        block.signature = Some(signature);
+                        block
+                            .signature
+                            .get_or_insert_with(String::new)
+                            .push_str(&signature);
                     }
                 }
                 push_text(&mut events, &self.model, delta.text, false);
@@ -1549,14 +1462,83 @@ mod tests {
             }]
         }))
         .unwrap();
-        let (_, body) = AmazonBedrockAdapter::build_anthropic_request(request);
+        let (_, body, _) = AmazonBedrockAdapter::prepare_anthropic_body(request).unwrap();
         assert_eq!(
-            serde_json::to_value(body).unwrap()["messages"][0]["content"],
+            body["messages"][0]["content"],
             json!([
                 {"type": "thinking", "thinking": "visible thought", "signature": "sig"},
                 {"type": "redacted_thinking", "data": "AQI="},
                 {"type": "text", "text": "answer", "cache_control": {"type": "ephemeral"}}
             ])
+        );
+    }
+
+    #[test]
+    fn bedrock_invoke_skips_cache_breakpoints_for_models_without_cache_support() {
+        let request = serde_json::from_value(json!({
+            "model": "anthropic.claude-3-sonnet-20240229-v1:0",
+            "system": "System prompt",
+            "messages": [{"role":"user","parts":[{"type":"text","text":"hi"}]}]
+        }))
+        .unwrap();
+        let (_, body, _) = AmazonBedrockAdapter::prepare_anthropic_body(request).unwrap();
+        assert!(
+            body.pointer("/messages/0/content/0/cache_control")
+                .is_none(),
+            "non-caching Claude 3.0 must not receive cache_control: {body}"
+        );
+        assert!(body.pointer("/system/0/cache_control").is_none());
+    }
+
+    #[test]
+    fn bedrock_invoke_counts_patched_cache_breakpoints_toward_the_slot_limit() {
+        let request = serde_json::from_value(json!({
+            "model": "anthropic.claude-3-7-sonnet-20250219-v1:0",
+            "system": "System prompt",
+            "messages": [{"role":"user","parts":[{"type":"text","text":"hi"}]}],
+            "request_override": {"body_patch": {
+                "system": [
+                    {"type":"text","text":"a","cache_control":{"type":"ephemeral"}},
+                    {"type":"text","text":"b","cache_control":{"type":"ephemeral"}},
+                    {"type":"text","text":"c","cache_control":{"type":"ephemeral"}}
+                ],
+                "tools": [{"name":"t1","cache_control":{"type":"ephemeral"}}]
+            }}
+        }))
+        .unwrap();
+        let (_, body, _) = AmazonBedrockAdapter::prepare_anthropic_body(request).unwrap();
+        let mut count = 0usize;
+        for key in ["tools", "system"] {
+            if let Some(items) = body.get(key).and_then(Value::as_array) {
+                count += items
+                    .iter()
+                    .filter(|item| item.get("cache_control").is_some())
+                    .count();
+            }
+        }
+        if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+            for message in messages {
+                if let Some(blocks) = message.get("content").and_then(Value::as_array) {
+                    count += blocks
+                        .iter()
+                        .filter(|block| block.get("cache_control").is_some())
+                        .count();
+                }
+            }
+        }
+        assert_eq!(
+            count, 4,
+            "cache_control breakpoints must respect four slots: {body}"
+        );
+        assert!(
+            body["tools"][0].get("cache_control").is_some(),
+            "explicit patched breakpoint should be kept: {body}"
+        );
+        assert!(
+            body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none(),
+            "generated breakpoints must not overflow the slots: {body}"
         );
     }
 

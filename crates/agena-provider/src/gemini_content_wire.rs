@@ -3,11 +3,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Gemini is known to send explicit `null` for optional fields, so response-side
+/// vectors accept either a missing key or an explicit null.
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 /// Content of a Gemini request or response.
 pub struct GeminiContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub parts: Vec<GeminiPart>,
 }
 
@@ -128,7 +139,11 @@ pub struct GeminiFunctionResponse {
     pub name: String,
     #[serde(default)]
     pub response: Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub parts: Vec<GeminiFunctionResponsePart>,
 }
 

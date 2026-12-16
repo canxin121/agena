@@ -6,7 +6,7 @@ const CACHE_SLOTS: usize = 4;
 const CACHE_LOOKBACK: usize = 20;
 const STABLE_ANCHOR_STRIDE: usize = 16;
 
-pub(super) fn apply_cache_breakpoints(body: &mut Value) {
+pub(crate) fn apply_cache_breakpoints(body: &mut Value) -> bool {
     let mut remaining = CACHE_SLOTS;
     let automatic = keep_breakpoint(body, true, &mut remaining);
     let last_tool = body
@@ -94,6 +94,37 @@ pub(super) fn apply_cache_breakpoints(body: &mut Value) {
             );
         }
     }
+    has_one_hour_cache_control(body)
+}
+
+fn has_one_hour_cache_control(body: &Value) -> bool {
+    let is_one_hour = |value: &Value| {
+        value
+            .get("cache_control")
+            .and_then(|control| control.get("ttl"))
+            .and_then(Value::as_str)
+            == Some("1h")
+    };
+    if is_one_hour(body) {
+        return true;
+    }
+    for key in ["tools", "system"] {
+        if let Some(items) = body.get(key).and_then(Value::as_array)
+            && items.iter().any(is_one_hour)
+        {
+            return true;
+        }
+    }
+    body.get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| blocks.iter().any(is_one_hour))
+            })
+        })
 }
 
 struct CachePosition {

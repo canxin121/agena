@@ -212,6 +212,114 @@ fn replay_holds_new_content_until_all_prefixes_match() {
     assert_eq!(prefix.matched_events, 3);
 }
 
+struct InterruptedThenReplayedText {
+    model: ModelId,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for InterruptedThenReplayedText {
+    fn id(&self) -> &str {
+        "replay-fixture"
+    }
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+    fn stream_resume_policy(&self) -> agena_provider::StreamResumePolicy {
+        agena_provider::StreamResumePolicy::ReplaySafePrefix
+    }
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+    async fn complete(&self, _: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+        unreachable!("the fixture only serves streaming requests")
+    }
+    async fn complete_stream(
+        &self,
+        _: CompletionRequest,
+    ) -> Result<CompletionEventStream, ProviderError> {
+        let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+        let provider_id = ProviderId::new(self.id());
+        let model = self.model.clone();
+        let delta = |text: &str| CompletionStreamEvent::TextDelta {
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            delta: text.to_owned(),
+        };
+        let mut events: Vec<Result<CompletionStreamEvent, ProviderError>> = Vec::new();
+        if attempt == 0 {
+            events.push(Ok(delta("Hel")));
+            events.push(Err(ProviderError::classified(
+                self.id(),
+                agena_provider::ProviderErrorKind::MalformedResponse,
+                "upstream HTTP transport failed (MalformedResponse): interrupted stream",
+                true,
+            )));
+        } else {
+            events.push(Ok(delta("He")));
+            events.push(Ok(delta("llo wor")));
+            events.push(Ok(delta("ld")));
+            events.push(Ok(CompletionStreamEvent::Completed {
+                provider_id,
+                model,
+                finish_reason: Some(agena_provider::CompletionFinishReason::Stop),
+                usage: Some(CompletionUsage::default()),
+                provider_metadata: None,
+                end_turn: None,
+            }));
+        }
+        Ok(Box::pin(futures_util::stream::iter(events)))
+    }
+}
+
+#[tokio::test]
+async fn replay_recovers_mid_stream_interruption_with_rechunked_output() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = ProviderRegistry::new();
+    registry.retry_policy = super::super::RequestRetryPolicy {
+        max_retries: 2,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+    };
+    registry.register(InterruptedThenReplayedText {
+        model: ModelId::new("test-model"),
+        calls: calls.clone(),
+    });
+    let request = serde_json::from_value(serde_json::json!({
+        "model": "test-model", "messages": [],
+    }))
+    .unwrap();
+    let mut stream = registry
+        .complete_stream(&ModelRef::new("replay-fixture", "test-model"), request)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.unwrap());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CompletionStreamEvent::TextDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Hello world");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, CompletionStreamEvent::ProviderRetry { .. }))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, CompletionStreamEvent::Completed { .. }))
+            .count(),
+        1
+    );
+}
+
 struct LongActiveStream {
     model: ModelId,
 }

@@ -197,7 +197,7 @@ async fn generate_stream_keeps_part_order_tail_usage_and_parallel_replay() {
     })).unwrap());
     let (body, _) = adapter.prepare_generate_request(request).await.unwrap();
     let contents = body["contents"].as_array().unwrap();
-    assert_eq!(contents.len(), 3);
+    assert_eq!(contents.len(), 4);
     let model_parts = contents[1]["parts"].as_array().unwrap();
     assert_eq!(
         model_parts[0],
@@ -217,15 +217,127 @@ async fn generate_stream_keeps_part_order_tail_usage_and_parallel_replay() {
         model_parts[7],
         json!({"text":"After.","thoughtSignature":"signed-after"})
     );
+    // Consecutive tool results share one function-response turn, and native
+    // Gemini 3 media stays nested inside its function response. Legacy media
+    // must not share that turn; it follows in its own user content.
     let results = contents[2]["parts"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
     assert_eq!(results[0]["functionResponse"]["id"], *first);
     assert_eq!(
         results[0]["functionResponse"]["parts"][0]["inlineData"]["data"],
         "YWJj"
     );
     assert_eq!(results[1]["functionResponse"]["id"], *second);
-    assert!(results[2]["text"].as_str().unwrap().contains(second));
-    assert_eq!(results[3]["inlineData"]["data"], "ZGVm");
+    assert!(
+        results
+            .iter()
+            .all(|part| part.get("functionResponse").is_some())
+    );
+    let media = contents[3]["parts"].as_array().unwrap();
+    assert_eq!(contents[3]["role"], "user");
+    assert!(media[0]["text"].as_str().unwrap().contains(second));
+    assert_eq!(media[1]["inlineData"]["data"], "ZGVm");
+    assert!(
+        media
+            .iter()
+            .all(|part| part.get("functionResponse").is_none())
+    );
+}
+
+#[tokio::test]
+async fn generate_separates_system_and_user_updates_from_tool_result_turns() {
+    let adapter = adapter("https://gemini.example.test/v1beta", Default::default());
+    let request: CompletionRequest = serde_json::from_value(json!({
+        "model": "gemini-3.8-flash",
+        "messages": [
+            {"role":"user","parts":[{"type":"text","text":"Hello"}]},
+            {"role":"assistant","parts":[{"type":"tool_call","id":"call_1","function":"tools_call","arguments_json":"{}"}]},
+            {"role":"tool","parts":[{"type":"tool_result","tool_call_id":"call_1","function":"tools_call","output_json":"{}"}]},
+            {"role":"system","parts":[{"type":"system_message","text":"system update"}]},
+            {"role":"user","parts":[{"type":"text","text":"second user message"}]},
+            {"role":"assistant","parts":[{"type":"tool_call","id":"call_2","function":"tools_call","arguments_json":"{}"}]},
+            {"role":"tool","parts":[{"type":"tool_result","tool_call_id":"call_2","function":"tools_call","output_json":"{}"}]}
+        ]
+    }))
+    .unwrap();
+    let (body, _) = adapter.prepare_generate_request(request).await.unwrap();
+    let contents = body["contents"].as_array().unwrap();
+    let roles = contents
+        .iter()
+        .map(|content| content["role"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        ["user", "model", "user", "user", "user", "model", "user"]
+    );
+    assert_eq!(contents[2]["parts"].as_array().unwrap().len(), 1);
+    assert!(contents[2]["parts"][0].get("functionResponse").is_some());
+    let system_parts = contents[3]["parts"].as_array().unwrap();
+    assert!(
+        system_parts
+            .iter()
+            .all(|part| part.get("functionResponse").is_none())
+    );
+    assert!(
+        system_parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("system update")
+    );
+    assert_eq!(contents[4]["parts"][0]["text"], "second user message");
+    assert_eq!(contents[6]["parts"].as_array().unwrap().len(), 1);
+    assert!(contents[6]["parts"][0].get("functionResponse").is_some());
+}
+
+#[tokio::test]
+async fn generate_replay_layout_without_signature_inserts_skip_sentinel() {
+    let adapter = adapter("https://gemini.example.test/v1beta", Default::default());
+    let request: CompletionRequest = serde_json::from_value(json!({
+        "model": "gemini-3.8-flash",
+        "messages": [
+            {"role":"user","parts":[{"type":"text","text":"Hello"}]},
+            {"role":"assistant",
+             "parts":[{"type":"tool_call","id":"call_x","function":"tools_call","arguments_json":"{}"}],
+             "provider_state":{"gemini_thought_signatures":{
+                 "$generate_content_parts":"[{\"kind\":{\"call\":{\"id\":\"call_x\"}},\"span\":{\"bytes\":0}}]"
+             }}}
+        ]
+    }))
+    .unwrap();
+    let (body, _) = adapter.prepare_generate_request(request).await.unwrap();
+    let model_parts = body["contents"][1]["parts"].as_array().unwrap();
+    assert_eq!(model_parts.len(), 1);
+    assert_eq!(model_parts[0]["functionCall"]["id"], "call_x");
+    assert_eq!(
+        model_parts[0]["thoughtSignature"],
+        agena_provider::GEMINI_SKIP_THOUGHT_SIGNATURE
+    );
+}
+
+#[test]
+fn generate_response_tolerates_explicit_null_optional_fields() {
+    let mut projection = GenerateProjection::default();
+    let response: GenerateResponse = serde_json::from_value(
+        json!({"candidates": null, "usageMetadata": {"promptTokenCount": 5}}),
+    )
+    .unwrap();
+    assert!(
+        projection
+            .project(response, "gemini-3.8-flash")
+            .unwrap()
+            .is_empty()
+    );
+    let response: GenerateResponse = serde_json::from_value(json!({
+        "candidates": [{"content": {"role": "model", "parts": null}}],
+        "usageMetadata": null
+    }))
+    .unwrap();
+    assert!(
+        projection
+            .project(response, "gemini-3.8-flash")
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

@@ -167,53 +167,91 @@ impl GeminiAdapter {
             .trim_start_matches("models/")
             .starts_with("gemini-3");
         let mut contents = Vec::new();
-        let mut user = UserContent::default();
+        let mut pending_tool_media = Vec::new();
         for run in &request.turns {
-            if run.role == Role::System {
-                if let Some(text) =
-                    crate::provider::format_inline_system_reminder(&run.as_text_lossy())
-                {
-                    user.parts.push(GeminiPart::text(text));
-                }
-                continue;
-            }
             let projected = wire_message::project(run);
-            if run.role == Role::Assistant {
-                let signatures = &run.provider_state.gemini_thought_signatures;
-                let (parts, replayed) =
-                    if let Some(parts) = replay_model_parts(signatures, &projected) {
-                        (parts, true)
-                    } else {
-                        (legacy_model_parts(signatures, &projected)?, false)
-                    };
-                if !parts.is_empty() {
-                    user.flush(&mut contents);
-                    push_model_content(&mut contents, parts, replayed);
-                }
-            }
-            for part in projected {
-                match part {
-                    wire_message::WirePart::ToolResult {
-                        tool_call_id,
-                        function,
-                        output_json,
-                        attachments,
-                        ..
-                    } => user.push_result(
-                        &tool_call_id,
-                        function.function_name(),
-                        &output_json,
-                        &attachments,
-                        native_tool_media,
-                    )?,
-                    part if run.role == Role::User => {
-                        user.parts.extend(ordinary_part(&part, false)?);
+            match run.role {
+                Role::System => {
+                    flush_tool_media(&mut contents, &mut pending_tool_media);
+                    if let Some(text) =
+                        crate::provider::format_inline_system_reminder(&run.as_text_lossy())
+                    {
+                        push_system_text(&mut contents, text);
                     }
-                    _ => {}
+                }
+                Role::Assistant => {
+                    flush_tool_media(&mut contents, &mut pending_tool_media);
+                    let signatures = &run.provider_state.gemini_thought_signatures;
+                    let parts = if let Some(parts) = replay_model_parts(signatures, &projected) {
+                        parts
+                    } else {
+                        legacy_model_parts(signatures, &projected)?
+                    };
+                    if !parts.is_empty() {
+                        push_model_content(&mut contents, parts);
+                    }
+                    for part in projected {
+                        if let wire_message::WirePart::ToolResult {
+                            tool_call_id,
+                            function,
+                            output_json,
+                            attachments,
+                            ..
+                        } = part
+                        {
+                            push_tool_result(
+                                &mut contents,
+                                &mut pending_tool_media,
+                                &tool_call_id,
+                                function.function_name(),
+                                &output_json,
+                                &attachments,
+                                native_tool_media,
+                            )?;
+                        }
+                    }
+                }
+                _ => {
+                    let mut ordinary = Vec::new();
+                    for part in projected {
+                        match part {
+                            wire_message::WirePart::ToolResult {
+                                tool_call_id,
+                                function,
+                                output_json,
+                                attachments,
+                                ..
+                            } => {
+                                if !ordinary.is_empty() {
+                                    flush_tool_media(&mut contents, &mut pending_tool_media);
+                                    push_user_content(&mut contents, std::mem::take(&mut ordinary));
+                                }
+                                push_tool_result(
+                                    &mut contents,
+                                    &mut pending_tool_media,
+                                    &tool_call_id,
+                                    function.function_name(),
+                                    &output_json,
+                                    &attachments,
+                                    native_tool_media,
+                                )?;
+                            }
+                            part if run.role == Role::User => {
+                                if let Some(part) = ordinary_part(&part, false)? {
+                                    ordinary.push(part);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !ordinary.is_empty() {
+                        flush_tool_media(&mut contents, &mut pending_tool_media);
+                        push_user_content(&mut contents, ordinary);
+                    }
                 }
             }
         }
-        user.flush(&mut contents);
+        flush_tool_media(&mut contents, &mut pending_tool_media);
         Ok((system_chunks, contents))
     }
 
@@ -846,90 +884,109 @@ fn unexpected_live_tool_call() -> ProviderError {
     )
 }
 
-#[derive(Default)]
-struct UserContent {
-    responses: Vec<GeminiPart>,
-    parts: Vec<GeminiPart>,
+fn push_user_content(contents: &mut Vec<GeminiContent>, parts: Vec<GeminiPart>) {
+    if parts.is_empty() {
+        return;
+    }
+    contents.push(GeminiContent {
+        role: Some("user".to_owned()),
+        parts,
+    });
 }
 
-impl UserContent {
-    fn push_result(
-        &mut self,
-        id: &str,
-        name: &str,
-        output_json: &str,
-        attachments: &[AttachmentItem],
-        native: bool,
-    ) -> Result<(), ProviderError> {
-        let mut part = GeminiPart::function_response(
-            Some(id.to_owned()),
-            gemini_tool_response_name(name),
-            parse_json_or_string_object(output_json),
-        );
-        let response = part
-            .function_response
-            .as_mut()
-            .expect("constructed function response");
-        for item in attachments {
-            let mut part = attachment_part(item)?;
-            // Audio/video and older models carry media after the parallel responses.
-            if native
-                && part.inline_data.as_ref().is_some_and(|data| {
-                    matches!(
-                        data.mime_type.as_str(),
-                        "image/png"
-                            | "image/jpeg"
-                            | "image/webp"
-                            | "application/pdf"
-                            | "text/plain"
-                    )
-                })
-                && let Some(data) = part.inline_data.take()
-            {
-                response
-                    .parts
-                    .push(GeminiFunctionResponsePart { inline_data: data });
-            } else {
-                self.parts.push(GeminiPart::text(format!(
-                    "Media read by tool call {id} ({}). Analyze the following file contents.",
-                    item.summary_label(),
-                )));
-                self.parts.push(part);
-            }
-        }
-        self.responses.push(part);
-        Ok(())
+fn push_system_text(contents: &mut Vec<GeminiContent>, text: String) {
+    // Gemini rejects a continuation whose function-response turn carries extra
+    // parts, so an update after a tool result starts its own user turn.
+    if let Some(previous) = contents.last_mut()
+        && previous.role.as_deref() == Some("user")
+        && !previous
+            .parts
+            .iter()
+            .any(|part| part.function_response.is_some())
+    {
+        previous.parts.push(GeminiPart::text(text));
+        return;
     }
-
-    fn flush(&mut self, contents: &mut Vec<GeminiContent>) {
-        if self.responses.is_empty() && self.parts.is_empty() {
-            return;
-        }
-        self.responses.append(&mut self.parts);
-        contents.push(GeminiContent {
-            role: Some("user".to_owned()),
-            parts: std::mem::take(&mut self.responses),
-        });
-    }
+    push_user_content(contents, vec![GeminiPart::text(text)]);
 }
 
-fn push_model_content(
+fn flush_tool_media(contents: &mut Vec<GeminiContent>, pending: &mut Vec<GeminiPart>) {
+    if pending.is_empty() {
+        return;
+    }
+    push_user_content(contents, std::mem::take(pending));
+}
+
+fn push_tool_result(
     contents: &mut Vec<GeminiContent>,
-    mut parts: Vec<GeminiPart>,
-    replayed: bool,
-) {
+    pending_media: &mut Vec<GeminiPart>,
+    id: &str,
+    name: &str,
+    output_json: &str,
+    attachments: &[AttachmentItem],
+    native: bool,
+) -> Result<(), ProviderError> {
+    let mut part = GeminiPart::function_response(
+        Some(id.to_owned()),
+        gemini_tool_response_name(name),
+        parse_json_or_string_object(output_json),
+    );
+    let response = part
+        .function_response
+        .as_mut()
+        .expect("constructed function response");
+    for item in attachments {
+        let mut part = attachment_part(item)?;
+        // Audio/video and older models carry media after the parallel responses.
+        if native
+            && part.inline_data.as_ref().is_some_and(|data| {
+                matches!(
+                    data.mime_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp" | "application/pdf" | "text/plain"
+                )
+            })
+            && let Some(data) = part.inline_data.take()
+        {
+            response
+                .parts
+                .push(GeminiFunctionResponsePart { inline_data: data });
+        } else {
+            pending_media.push(GeminiPart::text(format!(
+                "Media read by tool call {id} ({}). Analyze the following file contents.",
+                item.summary_label(),
+            )));
+            pending_media.push(part);
+        }
+    }
+    // Gemini requires every response to a parallel call batch in one user turn,
+    // so consecutive tool results join the open function-response turn.
+    if let Some(previous) = contents.last_mut()
+        && previous.role.as_deref() == Some("user")
+        && previous
+            .parts
+            .iter()
+            .any(|part| part.function_response.is_some())
+    {
+        previous.parts.push(part);
+    } else {
+        push_user_content(contents, vec![part]);
+    }
+    Ok(())
+}
+
+fn push_model_content(contents: &mut Vec<GeminiContent>, mut parts: Vec<GeminiPart>) {
     let previous = contents
         .last_mut()
         .filter(|turn| turn.role.as_deref() == Some("model"));
-    if !replayed
-        && let Some(first_call) = parts.iter_mut().find(|part| part.function_call.is_some())
+    if let Some(first_call) = parts.iter_mut().find(|part| part.function_call.is_some())
         && first_call.thought_signature.is_none()
         && previous
             .as_ref()
             .is_none_or(|turn| turn.parts.iter().all(|part| part.function_call.is_none()))
     {
-        // Cross-model and legacy histories may lack a signature on the first call.
-        // Parallel siblings retain their original unsigned parts.
+        // Cross-model and legacy histories may lack a signature on the first call,
+        // including histories persisted with an older replay layout. Parallel
+        // siblings retain their original unsigned parts.
         first_call.thought_signature =
             Some(agena_provider::GEMINI_SKIP_THOUGHT_SIGNATURE.to_owned());
     }

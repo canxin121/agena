@@ -78,6 +78,7 @@ impl OllamaAdapter {
         operation: &str,
         path: &str,
         body: Option<&utils::PreparedJsonBody>,
+        request_headers: &BTreeMap<String, String>,
     ) -> Result<reqwest::Response, ProviderError> {
         authenticated::send(
             &self.id,
@@ -95,6 +96,10 @@ impl OllamaAdapter {
                     None => utils::append_provider_url_path(base, path)?,
                 };
                 let mut headers = self.extra_headers.clone();
+                for (key, value) in request_headers {
+                    headers.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+                    headers.insert(key.clone(), value.clone());
+                }
                 let (method, request) = if let Some(body) = body {
                     headers.insert("content-type".into(), "application/json".into());
                     ("POST", self.client.post(&endpoint).body(body.bytes()))
@@ -180,13 +185,17 @@ impl OllamaAdapter {
         operation: &str,
     ) -> Result<(ModelId, reqwest::Response), ProviderError> {
         let adapter = self.clone();
+        let body_patch = request.request_override.body_patch.clone();
+        let request_headers = request.request_override.headers.clone();
         let (model, body) = utils::prepare_request_with(move || {
             let body = adapter.to_chat_request(&request, stream)?;
-            let body = utils::prepare_request_body_sync(&body, &Default::default())?;
+            let body = utils::prepare_request_body_sync(&body, &body_patch)?;
             Ok((request.model, body))
         })
         .await?;
-        let response = self.send(operation, "api/chat", Some(&body)).await?;
+        let response = self
+            .send(operation, "api/chat", Some(&body), &request_headers)
+            .await?;
         Ok((model, response))
     }
 
@@ -201,7 +210,9 @@ impl OllamaAdapter {
         let body =
             utils::prepare_request_body(serde_json::json!({ "model": model }), BTreeMap::new())
                 .await?;
-        let response = self.send(OPERATION, "api/show", Some(&body)).await?;
+        let response = self
+            .send(OPERATION, "api/show", Some(&body), &BTreeMap::new())
+            .await?;
         let show: ShowResponse =
             utils::parse_json_response_logged(&self.id, ADAPTER_KIND, OPERATION, response).await?;
         Ok(Arc::new(show.into_model_info()))
@@ -377,7 +388,9 @@ impl ModelRuntime for OllamaAdapter {
         {
             return Ok(models);
         }
-        let response = self.send("list_models", "api/tags", None).await?;
+        let response = self
+            .send("list_models", "api/tags", None, &BTreeMap::new())
+            .await?;
         let payload: TagsResponse =
             utils::parse_json_response_logged(&self.id, ADAPTER_KIND, "list_models", response)
                 .await?;
@@ -1208,6 +1221,47 @@ mod tests {
             (usage.requests, usage.input_tokens, usage.output_tokens),
             (1, 0, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn ollama_applies_request_body_patch_and_headers() {
+        let (base_url, server) = crate::provider::gemini::protocol::spawn_mock_server(
+            "HTTP/1.1 200 OK",
+            "Content-Type: application/json\r\n",
+            r#"{"done":true,"message":{"content":"answer"},"prompt_eval_count":1,"eval_count":1}"#,
+        )
+        .await;
+        let adapter = OllamaAdapter::new_managed_with_options(
+            "ollama-test",
+            reqwest::Client::new(),
+            crate::test_support::no_auth(),
+            base_url,
+            "example",
+            &Default::default(),
+        );
+        let request: CompletionRequest = serde_json::from_value(json!({
+            "model": "example",
+            "messages": [{"role":"user","parts":[{"type":"text","text":"hi"}]}],
+            "request_override": {
+                "body_patch": {"keep_alive": "5m", "options": {"temperature": 0.1}},
+                "headers": {"x-request-test": "yes"}
+            }
+        }))
+        .unwrap();
+        let response = adapter.complete(request).await.unwrap();
+        assert_eq!(response.text, "answer");
+        let captured = server.await.unwrap();
+        assert!(
+            captured
+                .to_ascii_lowercase()
+                .contains("x-request-test: yes"),
+            "captured request missing request header: {captured}"
+        );
+        let body = captured.split("\r\n\r\n").nth(1).unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["keep_alive"], "5m");
+        assert_eq!(body["options"]["temperature"], 0.1);
+        assert_eq!(body["model"], "example");
     }
 
     #[test]

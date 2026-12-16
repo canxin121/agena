@@ -97,12 +97,16 @@ pub fn catalog_lookup_candidates(model_id: &str) -> Vec<String> {
     let mut candidates = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
 
-    // Raw id, then progressively stripped version/date tails.
-    push_lookup_candidate(model_id, &mut candidates, &mut seen);
-    let mut base = model_id.to_owned();
-    while let Some(stripped) = strip_catalog_version_tail(&base) {
-        push_lookup_candidate(stripped.as_str(), &mut candidates, &mut seen);
-        base = stripped;
+    // Raw id, reversible Anthropic gateway alias (if any), then progressively
+    // stripped version/date tails.
+    let anthropic_normalized = agena_provider::normalize_anthropic_model_id(model_id);
+    for seed in [model_id, anthropic_normalized.as_str()] {
+        push_lookup_candidate(seed, &mut candidates, &mut seen);
+        let mut base = seed.to_owned();
+        while let Some(stripped) = strip_catalog_version_tail(&base) {
+            push_lookup_candidate(stripped.as_str(), &mut candidates, &mut seen);
+            base = stripped;
+        }
     }
 
     // Normalized forms of every candidate so raw/normalized aliases land on
@@ -658,5 +662,24 @@ mod tests {
         let selected = apply_catalog_template_to_model_value(json!({}), &catalog).unwrap();
         let cleared = clear_catalog_template_from_model_value(selected).unwrap();
         assert!(cleared.get("catalog_model_id").is_none());
+    }
+
+    #[test]
+    fn lookup_candidates_decode_cpa_anthropic_aliases_and_strip_dated_tails() {
+        let candidates = super::catalog_lookup_candidates("claude-fable-5-dd-41505202-5-tpg");
+        assert!(candidates.contains(&"gpt-5-20250514".to_owned()));
+        assert!(candidates.contains(&"gpt-5".to_owned()));
+    }
+
+    #[test]
+    fn lookup_request_rejects_unknown_fields_and_decodes_model_ids() {
+        let ok: super::super::ModelCatalogLookupRequest =
+            serde_json::from_value(json!({ "model_ids": ["codex-auto-review"] })).unwrap();
+        assert_eq!(ok.model_ids, vec!["codex-auto-review".to_owned()]);
+
+        let err = serde_json::from_value::<super::super::ModelCatalogLookupRequest>(json!({
+            "items": [{ "key": "openai_responses\u{1f}codex-auto-review", "model_id": "codex-auto-review" }]
+        }));
+        assert!(err.is_err());
     }
 }

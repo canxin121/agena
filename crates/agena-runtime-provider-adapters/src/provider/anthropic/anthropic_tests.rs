@@ -382,6 +382,13 @@ fn modern_thinking_and_schema_share_output_config_on_both_message_transports() {
             normal.body["output_config"]["format"]["schema"]["required"],
             json!(["ok"])
         );
+        assert!(
+            normal.headers["anthropic-beta"]
+                .split(',')
+                .any(|token| token == STRUCTURED_OUTPUTS_BETA),
+            "structured outputs must advertise its beta: {:?}",
+            normal.headers
+        );
         for field in ["tool_choice", "tools", "temperature", "top_p", "top_k"] {
             assert!(
                 normal.body.get(field).is_none(),
@@ -691,6 +698,24 @@ fn cache_keeps_a_user_anchor_in_the_lookback_during_parallel_tool_turns() {
         .filter_map(|(i, block)| block.get("cache_control").map(|_| i))
         .collect::<Vec<_>>();
     assert_eq!(markers, [28, 29]);
+}
+
+#[test]
+fn extended_cache_ttl_breakpoints_advertise_their_beta() {
+    let adapter = adapter("https://api.anthropic.com/v1", Default::default());
+    let mut input = request(OPUS);
+    input.request_override.body_patch.insert(
+        "tools".to_owned(),
+        json!([{"name":"read_file","cache_control":{"type":"ephemeral","ttl":"1h"}}]),
+    );
+    let prepared = adapter.build_messages_request(input, false).unwrap();
+    assert!(
+        prepared.headers["anthropic-beta"]
+            .split(',')
+            .any(|token| token == EXTENDED_CACHE_TTL_BETA),
+        "1h cache TTL must advertise its beta: {:?}",
+        prepared.headers
+    );
 }
 
 #[tokio::test]

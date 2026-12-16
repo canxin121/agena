@@ -16,6 +16,9 @@ use super::{
 
 mod request;
 mod response;
+#[cfg(test)]
+pub(super) use request::build_json_for_test as build_converse_request_for_test;
+pub(crate) use request::claude_converse_supports_cache;
 pub(super) use request::validate_media;
 use response::{
     ConverseReasoning, ConverseResponse, ConverseStream, completion_events, reasoning_from_history,

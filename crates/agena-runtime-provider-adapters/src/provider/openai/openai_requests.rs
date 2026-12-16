@@ -936,6 +936,125 @@ mod tests {
     }
 
     #[test]
+    fn responses_omits_plaintext_reasoning_on_prior_or_text_only_turns() {
+        let plaintext = json!({
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "thinking"}],
+            "content": [{"type": "reasoning_text", "text": "thinking"}]
+        });
+        let input: CompletionRequest = serde_json::from_value(json!({
+            "model": "deepseek/deepseek-v4.1-flash",
+            "messages": [
+                {"role": "user", "parts": [{"type": "text", "text": "你好"}]},
+                {
+                    "role": "assistant",
+                    "parts": [{"type": "text", "text": "你好！有什么可以帮你的吗？"}],
+                    "provider_state": {
+                        "assistant_reasoning_field": "reasoning_content",
+                        "openai_reasoning_items": [plaintext]
+                    }
+                },
+                {"role": "user", "parts": [{"type": "text", "text": "你是谁？"}]}
+            ]
+        }))
+        .unwrap();
+        let compatible = OpenAiResponsesAdapter::new_managed_with_options(
+            "fixture",
+            reqwest::Client::new(),
+            crate::test_support::api_key("token"),
+            "https://gateway.example.test/v1",
+            "deepseek/deepseek-v4.1-flash",
+            OpenAiResponsesAdapterOptions {
+                backend: OpenAiResponsesBackend::Api,
+                capability_family: CapabilityFamily::OpenAiCompatible,
+                ..Default::default()
+            },
+        );
+        let (body, _, has_plaintext_reasoning) = compatible
+            .prepare_responses_request_tracked(&input, true, false)
+            .unwrap();
+        assert!(!has_plaintext_reasoning);
+        let items = body["input"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .all(|item| item.get("type") != Some(&json!("reasoning"))),
+            "prior text-only turns must not replay unencrypted reasoning items: {items:?}"
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["type"], "message");
+        assert_eq!(items[0]["role"], "user");
+        assert_eq!(items[1]["type"], "message");
+        assert_eq!(items[1]["role"], "assistant");
+        assert_eq!(items[1]["content"][0]["type"], "output_text");
+        assert_eq!(items[2]["type"], "message");
+        assert_eq!(items[2]["role"], "user");
+    }
+
+    #[test]
+    fn responses_strip_reasoning_content_drops_unencrypted_items_and_keeps_encrypted() {
+        let plaintext = json!({"type":"reasoning","summary":[{"type":"summary_text","text":"s"}],"content":[{"type":"reasoning_text","text":"c"}]});
+        let encrypted = json!({"type":"reasoning","encrypted_content":"opaque","content":[{"type":"reasoning_text","text":"c"}]});
+        let input: CompletionRequest = serde_json::from_value(json!({
+            "model": "deepseek-r1",
+            "messages": [
+                {"role": "user", "parts": [{"type": "text", "text": "Run tool"}]},
+                {
+                    "role": "assistant",
+                    "parts": [{"type": "tool_call", "id": "call_1", "function": "tools_call", "arguments_json": "{}"}],
+                    "provider_state": {
+                        "assistant_reasoning_field": "reasoning_content",
+                        "openai_reasoning_items": [plaintext, encrypted]
+                    }
+                },
+                {"role": "tool", "parts": [{"type": "tool_result", "tool_call_id": "call_1", "function": "tools_call", "output_json": "{}"}]}
+            ]
+        }))
+        .unwrap();
+        let compatible = OpenAiResponsesAdapter::new_managed_with_options(
+            "fixture",
+            reqwest::Client::new(),
+            crate::test_support::api_key("token"),
+            "https://gateway.example.test/v1",
+            "deepseek-r1",
+            OpenAiResponsesAdapterOptions {
+                backend: OpenAiResponsesBackend::Api,
+                capability_family: CapabilityFamily::OpenAiCompatible,
+                ..Default::default()
+            },
+        );
+        let (unstripped, _, had_plaintext) = compatible
+            .prepare_responses_request_tracked(&input, true, false)
+            .unwrap();
+        assert!(had_plaintext);
+        assert_eq!(
+            unstripped["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "reasoning")
+                .count(),
+            2
+        );
+
+        let (stripped, _, had_plaintext_after) = compatible
+            .prepare_responses_request_tracked(&input, true, true)
+            .unwrap();
+        assert!(!had_plaintext_after);
+        let replayed: Vec<_> = stripped["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .cloned()
+            .collect();
+        assert_eq!(
+            replayed,
+            [json!({"type":"reasoning","encrypted_content":"opaque"})]
+        );
+    }
+
+    #[test]
     fn responses_builds_cacheable_instructions_and_preserves_codex_streaming() {
         let public = transport(OpenAiResponsesBackend::Api);
         let codex = transport(OpenAiResponsesBackend::ChatgptCodex);

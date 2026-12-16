@@ -52,6 +52,14 @@ pub struct GeminiInteractionsGenerationConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<String>,
 }
 
@@ -61,6 +69,10 @@ impl GeminiInteractionsGenerationConfig {
         self.thinking_level.is_none()
             && self.thinking_summaries.is_none()
             && self.max_output_tokens.is_none()
+            && self.temperature.is_none()
+            && self.top_p.is_none()
+            && self.seed.is_none()
+            && self.stop_sequences.is_empty()
             && self.tool_choice.is_none()
     }
 }

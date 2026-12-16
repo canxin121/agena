@@ -94,12 +94,24 @@ impl OpenAiTransport {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn prepare_responses_request(
         &self,
         request: &CompletionRequest,
         stream: bool,
         strip_reasoning_content: bool,
     ) -> Result<(utils::PreparedJsonBody, Option<String>), ProviderError> {
+        let (body, image_format, _) =
+            self.prepare_responses_request_tracked(request, stream, strip_reasoning_content)?;
+        Ok((body, image_format))
+    }
+
+    pub(super) fn prepare_responses_request_tracked(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+        strip_reasoning_content: bool,
+    ) -> Result<(utils::PreparedJsonBody, Option<String>, bool), ProviderError> {
         if super::openai_requests::requests_stop_sequences(request) {
             return Err(ProviderError::Config(
                 "OpenAI Responses does not support stop sequences".into(),
@@ -110,6 +122,7 @@ impl OpenAiTransport {
         if strip_reasoning_content {
             Self::strip_responses_reasoning_content(&mut input);
         }
+        let has_plaintext_reasoning = Self::has_plaintext_responses_reasoning(&input);
         let tool_plan = self.responses_tool_plan(request)?;
         let reasoning = Self::responses_reasoning_config(request, request.model.as_ref());
         let codex = self.backend == OpenAiResponsesBackend::ChatgptCodex;
@@ -171,7 +184,7 @@ impl OpenAiTransport {
             .and_then(super::openai_requests::image_output_format)
             .map(ToOwned::to_owned);
         let body = self.prepare_body(&body, patch)?;
-        Ok((body, image_format))
+        Ok((body, image_format, has_plaintext_reasoning))
     }
 
     pub(super) fn responses_service_tier(request: &CompletionRequest) -> Option<String> {
@@ -271,13 +284,20 @@ impl OpenAiTransport {
         let mut replayed_encrypted_content = HashSet::new();
         let allow_plaintext_replay =
             self.backend == OpenAiResponsesBackend::Api && !self.is_official_openai_endpoint();
+        // Plaintext `reasoning_content` replay is only needed for in-progress
+        // tool-calling rounds after the latest user message. Replaying prior
+        // user turns' unencrypted reasoning items wastes context and causes
+        // Responses gateways that validate reasoning items (e.g. requiring `id`
+        // or `encrypted_content`) to reject subsequent turns with HTTP 400.
+        let last_user_index = request.turns.iter().rposition(|run| run.role == Role::User);
         let mut prior_plaintext = Vec::new();
-        for run in &request.turns {
+        for (index, run) in request.turns.iter().enumerate() {
+            let in_active_turn = last_user_index.is_none_or(|user_index| index > user_index);
             Self::append_responses_items_for_message(
                 &mut input,
                 run,
                 &mut replayed_encrypted_content,
-                allow_plaintext_replay.then_some(&mut prior_plaintext),
+                (allow_plaintext_replay && in_active_turn).then_some(&mut prior_plaintext),
             );
         }
 
@@ -370,10 +390,10 @@ impl OpenAiTransport {
             return;
         }
 
-        input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage {
-            role: role.to_owned(),
-            content: vec![OpenAiInputContent::text_for_role(role, text)],
-        }));
+        input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage::new(
+            role,
+            vec![OpenAiInputContent::text_for_role(role, text)],
+        )));
     }
 
     pub(super) fn flush_assistant_responses_text(
@@ -399,10 +419,9 @@ impl OpenAiTransport {
             return;
         }
 
-        input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage {
-            role: role.to_owned(),
-            content,
-        }));
+        input.push(OpenAiResponsesInputItem::Message(OpenAiInputMessage::new(
+            role, content,
+        )));
     }
 
     /// OpenAI-style reasoning items carry the chain-of-thought as opaque
@@ -427,18 +446,62 @@ impl OpenAiTransport {
         item
     }
 
-    /// Drop the plaintext `content` array from every reasoning input item.
-    /// Last-resort recovery for gateways that reject reasoning content replay
-    /// even for chat-style items; the opaque state (when present) and summary
-    /// are preserved, and non-reasoning items are untouched.
-    pub(super) fn strip_responses_reasoning_content(input: &mut [OpenAiResponsesInputItem]) {
-        for item in input.iter_mut() {
-            if let OpenAiResponsesInputItem::Reasoning(value) = item
-                && let Some(object) = value.as_object_mut()
-            {
-                object.remove("content");
+    /// Drop plaintext `content` from encrypted reasoning items and remove
+    /// unencrypted plaintext reasoning items completely. Last-resort recovery
+    /// for gateways that reject plaintext reasoning replay on Responses input.
+    pub(super) fn strip_responses_reasoning_content(input: &mut Vec<OpenAiResponsesInputItem>) {
+        input.retain_mut(|item| match item {
+            OpenAiResponsesInputItem::Reasoning(value) => {
+                let has_encrypted = value
+                    .get("encrypted_content")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|content| !content.trim().is_empty());
+                if has_encrypted {
+                    if let Some(object) = value.as_object_mut() {
+                        object.remove("content");
+                    }
+                    true
+                } else {
+                    false
+                }
             }
+            _ => true,
+        });
+    }
+
+    /// True when `input` carries any unencrypted plaintext `reasoning` item.
+    pub(super) fn has_plaintext_responses_reasoning(input: &[OpenAiResponsesInputItem]) -> bool {
+        input.iter().any(|item| match item {
+            OpenAiResponsesInputItem::Reasoning(value) => value
+                .get("encrypted_content")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|content| content.trim().is_empty()),
+            _ => false,
+        })
+    }
+
+    /// True when a Responses request should be retried once without plaintext
+    /// reasoning items: either the gateway explicitly rejected an oversized
+    /// `input[N].content` array, or the request carried unencrypted plaintext
+    /// reasoning items and the gateway returned an `InvalidRequest` error.
+    pub(super) fn should_retry_without_plaintext_reasoning(
+        error: &ProviderError,
+        has_plaintext_reasoning: bool,
+    ) -> bool {
+        if Self::is_reasoning_content_array_error(error) {
+            return true;
         }
+        has_plaintext_reasoning
+            && matches!(
+                error,
+                ProviderError::HttpStatus {
+                    kind: agena_provider::ProviderErrorKind::InvalidRequest,
+                    ..
+                } | ProviderError::ProviderClassified {
+                    kind: agena_provider::ProviderErrorKind::InvalidRequest,
+                    ..
+                }
+            )
     }
 
     /// True when the provider rejected the request because a reasoning input
@@ -485,7 +548,11 @@ impl OpenAiTransport {
                 }
             }
             Role::Assistant => {
+                let has_tool_calls = projected_parts
+                    .iter()
+                    .any(|part| matches!(part, wire_message::WirePart::ToolCall { .. }));
                 let replay_plaintext = prior_plaintext.is_some()
+                    && has_tool_calls
                     && run.provider_state.assistant_reasoning_field
                         == Some(agena_domain::AssistantReasoningField::ReasoningContent);
                 let mut fresh_plaintext = Vec::new();

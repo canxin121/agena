@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::{
     AnthropicAdapter, AnthropicProfile, BTreeMap, COMPACTION_BETA, COMPACTION_EDIT,
-    FIRST_PARTY_ANTHROPIC_HOSTS, ModelId, ProviderError,
+    EXTENDED_CACHE_TTL_BETA, FILE_API_BETA, FIRST_PARTY_ANTHROPIC_HOSTS, ModelId, ProviderError,
+    STRUCTURED_OUTPUTS_BETA,
     anthropic_cache::apply_cache_breakpoints,
     anthropic_response::{ResponseOptions, replayable_block},
     anthropic_setup::{add_beta_tokens, has_beta},
@@ -109,6 +110,7 @@ impl AnthropicAdapter {
                             schema,
                         })?,
                     );
+                    add_beta_tokens(&mut headers, STRUCTURED_OUTPUTS_BETA);
                     None
                 } else if !thinking_enabled && self.supports_schema_tool(&model) {
                     add_structured_output_tool(object, &name, schema)?;
@@ -155,7 +157,12 @@ impl AnthropicAdapter {
             }
         }
 
-        apply_cache_breakpoints(&mut body);
+        if body_uses_file_source(&body) {
+            add_beta_tokens(&mut headers, FILE_API_BETA);
+        }
+        if apply_cache_breakpoints(&mut body) {
+            add_beta_tokens(&mut headers, EXTENDED_CACHE_TTL_BETA);
+        }
         Ok(PreparedMessages {
             model,
             headers,
@@ -630,5 +637,17 @@ fn media_reference(item: &AttachmentItem) -> Option<MediaReference<'_>> {
             (!id.is_empty()).then_some(MediaReference::FileId(id))
         }
         _ => None,
+    }
+}
+
+fn body_uses_file_source(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            (object.get("type").and_then(Value::as_str) == Some("file")
+                && object.get("file_id").and_then(Value::as_str).is_some())
+                || object.values().any(body_uses_file_source)
+        }
+        Value::Array(items) => items.iter().any(body_uses_file_source),
+        _ => false,
     }
 }

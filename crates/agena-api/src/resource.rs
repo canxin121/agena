@@ -147,6 +147,7 @@ pub struct ModelCatalogMatchResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 /// Request to look up catalog models by id.
 pub struct ModelCatalogLookupRequest {
     #[serde(default)]

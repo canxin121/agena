@@ -184,6 +184,10 @@ impl GeminiInteractionsAdapter {
             thinking_level,
             thinking_summaries,
             max_output_tokens: request.max_output_tokens,
+            temperature: request.temperature,
+            top_p: request.top_p,
+            seed: request.seed,
+            stop_sequences: request.stop_sequences.clone(),
             tool_choice: None,
         };
         Ok(InteractionsRequest {
@@ -512,7 +516,6 @@ struct InteractionsStreamState<'a> {
     active_steps: HashMap<usize, ActiveStep>,
     replay_steps: BTreeMap<usize, ReplayStep>,
     call_ids: HashSet<String>,
-    latest_thought_signature: Option<String>,
     thought_signatures: Map<String, Value>,
     budget: StreamAccumulatorBudget,
     text_offset: usize,
@@ -530,7 +533,6 @@ impl<'a> InteractionsStreamState<'a> {
             active_steps: HashMap::new(),
             replay_steps: BTreeMap::new(),
             call_ids: HashSet::new(),
-            latest_thought_signature: None,
             thought_signatures: Map::new(),
             budget: StreamAccumulatorBudget::new(8 * 1024 * 1024, 4096),
             text_offset: 0,
@@ -586,18 +588,16 @@ impl<'a> InteractionsStreamState<'a> {
                     self.tool_error("Google Interactions function_call step is missing a name")
                 })?;
                 let initial_arguments = argument_text(step.arguments).unwrap_or_default();
+                let signature = step.signature.unwrap_or_default();
                 self.charge(
                     id.len()
                         .saturating_add(name.len())
-                        .saturating_add(initial_arguments.len()),
+                        .saturating_add(initial_arguments.len())
+                        .saturating_add(signature.len()),
                     1,
                 )?;
                 if !self.call_ids.insert(id.clone()) {
                     return Err(self.tool_error("Google Interactions reused a function call ID"));
-                }
-                if let Some(signature) = self.latest_thought_signature.take() {
-                    self.thought_signatures
-                        .insert(id.clone(), Value::String(signature));
                 }
                 let output = self.tool_delta(id.clone(), Some(name), String::new());
                 (
@@ -605,6 +605,7 @@ impl<'a> InteractionsStreamState<'a> {
                         id,
                         initial_arguments,
                         arguments: String::new(),
+                        signature,
                     },
                     Some(output),
                 )
@@ -685,7 +686,8 @@ impl<'a> InteractionsStreamState<'a> {
                     delta,
                 })
             }
-            ("thought_signature", ActiveStep::Thought { signature, .. }) => {
+            ("thought_signature", ActiveStep::Thought { signature, .. })
+            | ("thought_signature", ActiveStep::FunctionCall { signature, .. }) => {
                 if let Some(chunk) = delta.signature {
                     self.budget
                         .charge(chunk.len(), 0)
@@ -700,6 +702,7 @@ impl<'a> InteractionsStreamState<'a> {
                     id,
                     initial_arguments,
                     arguments,
+                    ..
                 },
             ) => {
                 let Some(mut fragment) = argument_text(delta.arguments)
@@ -747,9 +750,6 @@ impl<'a> InteractionsStreamState<'a> {
         let (replay, output) = match step {
             ActiveStep::Thought { signature, spans } => {
                 let signature = (!signature.trim().is_empty()).then_some(signature);
-                if signature.is_some() {
-                    self.latest_thought_signature.clone_from(&signature);
-                }
                 (ReplayStep::Thought { signature, spans }, None)
             }
             ActiveStep::ModelOutput { spans } => (ReplayStep::ModelOutput { spans }, None),
@@ -757,6 +757,7 @@ impl<'a> InteractionsStreamState<'a> {
                 id,
                 initial_arguments,
                 arguments,
+                signature,
             } => {
                 let streamed = !arguments.is_empty();
                 let arguments = if streamed {
@@ -769,8 +770,13 @@ impl<'a> InteractionsStreamState<'a> {
                 serde_json::from_str::<Map<String, Value>>(&arguments).map_err(|error| {
                     self.tool_error(format!("Google Interactions function step {index} has invalid JSON arguments: {error}"))
                 })?;
+                let signature = (!signature.trim().is_empty()).then_some(signature);
+                if let Some(signature) = &signature {
+                    self.thought_signatures
+                        .insert(id.clone(), Value::String(signature.clone()));
+                }
                 let output = (!streamed).then(|| self.tool_delta(id.clone(), None, arguments));
-                (ReplayStep::FunctionCall { id }, output)
+                (ReplayStep::FunctionCall { id, signature }, output)
             }
         };
         self.replay_steps.insert(index, replay);
@@ -865,6 +871,9 @@ impl<'a> InteractionsStreamState<'a> {
                 ReplayStep::Thought {
                     signature: Some(_),
                     ..
+                } | ReplayStep::FunctionCall {
+                    signature: Some(_),
+                    ..
                 }
             )
         }) {
@@ -941,6 +950,7 @@ enum ActiveStep {
         id: String,
         initial_arguments: String,
         arguments: String,
+        signature: String,
     },
 }
 
@@ -957,6 +967,8 @@ enum ReplayStep {
     },
     FunctionCall {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
 }
 
@@ -1195,6 +1207,8 @@ enum InteractionsStep {
         id: String,
         name: String,
         arguments: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     FunctionResult {
         call_id: String,
@@ -1321,12 +1335,19 @@ fn replay_assistant_steps(
                     });
                 }
             }
-            ReplayStep::FunctionCall { id } => {
+            ReplayStep::FunctionCall { id, signature } => {
                 let (name, args) = calls.remove(id.as_str())?;
+                let signature = signature.or_else(|| {
+                    signatures
+                        .get(id.as_str())
+                        .filter(|value| !value.trim().is_empty())
+                        .cloned()
+                });
                 steps.push(InteractionsStep::FunctionCall {
                     id,
                     name: name.to_owned(),
                     arguments: parse_json_or_object(args),
+                    signature,
                 });
             }
         }
@@ -1347,7 +1368,7 @@ fn push_legacy_assistant_steps(
         .iter()
         .any(|part| matches!(part, wire_message::WirePart::ToolCall { .. }));
     let mut reasoning = String::new();
-    let mut emitted_signature = None;
+    let mut has_signed_step = false;
     for part in projected {
         match part {
             wire_message::WirePart::Reasoning { text } => {
@@ -1357,10 +1378,10 @@ fn push_legacy_assistant_steps(
             | wire_message::WirePart::SystemMessage { text } => {
                 if !has_tool_calls {
                     let signature = final_signature
-                        .filter(|_| emitted_signature.is_none())
+                        .filter(|_| !has_signed_step)
                         .map(String::as_str);
                     if signature.is_some() {
-                        emitted_signature = signature;
+                        has_signed_step = true;
                     }
                     push_thought(steps, signature, std::mem::take(&mut reasoning));
                 }
@@ -1376,33 +1397,42 @@ fn push_legacy_assistant_steps(
                 function,
                 arguments_json,
             } => {
-                let signature = signatures
+                if !reasoning.trim().is_empty() {
+                    push_thought(steps, None, std::mem::take(&mut reasoning));
+                }
+                let explicit = signatures
                     .get(id)
                     .filter(|value| !value.trim().is_empty())
-                    .or(final_signature)
-                    .map(String::as_str)
+                    .cloned()
                     .or_else(|| {
-                        emitted_signature
-                            .is_none()
-                            .then_some(GEMINI_SKIP_THOUGHT_SIGNATURE)
+                        (!has_signed_step)
+                            .then(|| final_signature.cloned())
+                            .flatten()
                     });
-                if signature.is_some() && signature != emitted_signature {
-                    push_thought(steps, signature, std::mem::take(&mut reasoning));
-                    emitted_signature = signature;
-                }
+                let signature = match explicit {
+                    Some(signature) => {
+                        has_signed_step = true;
+                        Some(signature)
+                    }
+                    None if !has_signed_step => Some(GEMINI_SKIP_THOUGHT_SIGNATURE.to_owned()),
+                    None => None,
+                };
                 steps.push(InteractionsStep::FunctionCall {
                     id: id.clone(),
                     name: function.function_name().to_owned(),
                     arguments: parse_json_or_object(arguments_json),
+                    signature,
                 });
             }
             wire_message::WirePart::ToolResult { .. } => {}
         }
     }
     let signature = final_signature
-        .filter(|_| emitted_signature.is_none())
+        .filter(|_| !has_signed_step)
         .map(String::as_str);
-    push_thought(steps, signature, reasoning);
+    if signature.is_some() || !reasoning.is_empty() {
+        push_thought(steps, signature, reasoning);
+    }
     Ok(())
 }
 
@@ -1633,9 +1663,10 @@ mod tests {
             "data: {\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"model_output\"}}\n\n",
             "data: {\"event_type\":\"step.delta\",\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"Let me inspect.\"}}\n\n",
             "data: {\"event_type\":\"step.stop\",\"index\":1}\n\n",
-            "data: {\"event_type\":\"step.start\",\"index\":2,\"step\":{\"type\":\"function_call\",\"id\":\"call_1\",\"name\":\"tools_call\"}}\n\n",
+            "data: {\"event_type\":\"step.start\",\"index\":2,\"step\":{\"type\":\"function_call\",\"id\":\"call_1\",\"name\":\"tools_call\",\"signature\":\"sig-call-1\"}}\n\n",
             "data: {\"event_type\":\"step.delta\",\"index\":2,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{\\\"tool\\\":\"}}\n\n",
             "data: {\"event_type\":\"step.delta\",\"index\":2,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"\\\"fs.read\\\"}\"}}\n\n",
+            "data: {\"event_type\":\"step.delta\",\"index\":2,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"-2\"}}\n\n",
             "data: {\"event_type\":\"step.stop\",\"index\":2}\n\n",
             "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_action\",\"usage\":{\"total_input_tokens\":100,\"total_cached_tokens\":20,\"total_output_tokens\":30,\"total_thought_tokens\":40,\"total_tokens\":170}}}\n\n",
         );
@@ -1692,14 +1723,64 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 20);
         assert_eq!(usage.output_tokens, 30);
         assert_eq!(usage.reasoning_tokens, 40);
+        let metadata = response.provider_metadata.as_ref().unwrap();
         assert_eq!(
-            response
-                .provider_metadata
-                .as_ref()
-                .and_then(|m| m.pointer("/gemini_thought_signatures/call_1"))
+            metadata
+                .pointer("/gemini_thought_signatures/call_1")
                 .and_then(Value::as_str),
-            Some("sig-part-1-part-2")
+            Some("sig-call-1-2")
         );
+        // The thought signature stays on its own thought step, and the call
+        // signature stays on the function_call step instead of being squashed
+        // into a synthetic thought step.
+        let replay = metadata["gemini_thought_signatures"]["$interactions_steps"]
+            .as_str()
+            .unwrap();
+        assert!(replay.contains("sig-part-1-part-2"), "{replay}");
+        assert!(replay.contains("sig-call-1-2"), "{replay}");
+
+        let mut replay_request = base_request("gemini-4-hydrogen");
+        replay_request.turns.push(CompletionInputRun {
+            role: Role::Assistant,
+            parts: vec![
+                CompletionInputPart::Reasoning {
+                    text: "Checking files".to_owned(),
+                },
+                CompletionInputPart::Text {
+                    text: "Let me inspect.".to_owned(),
+                },
+                CompletionInputPart::ToolCall {
+                    id: "call_1".to_owned(),
+                    function: ModelToolFunction::from(ToolApiFunction::Call),
+                    arguments_json: r#"{"tool":"fs.read"}"#.to_owned(),
+                },
+            ],
+            provider_state: CompletionInputProviderState {
+                gemini_thought_signatures: serde_json::from_value(
+                    metadata["gemini_thought_signatures"].clone(),
+                )
+                .unwrap(),
+                ..Default::default()
+            },
+        });
+        let wire = GeminiInteractionsAdapter::build_interactions_request(&replay_request).unwrap();
+        assert!(matches!(
+            &wire.input[1],
+            InteractionsStep::Thought {
+                signature: Some(sig),
+                summary: Some(_),
+            } if sig == "sig-part-1-part-2"
+        ));
+        assert!(matches!(
+            &wire.input[2],
+            InteractionsStep::ModelOutput { content }
+                if matches!(&content[..], [InteractionsContent::Text { text }] if text == "Let me inspect.")
+        ));
+        assert!(matches!(
+            &wire.input[3],
+            InteractionsStep::FunctionCall { id, signature: Some(sig), .. }
+                if id == "call_1" && sig == "sig-call-1-2"
+        ));
     }
 
     #[tokio::test]
@@ -1821,25 +1902,60 @@ mod tests {
         assert!(matches!(
             &wire.input[1],
             InteractionsStep::Thought {
-                signature: Some(sig),
+                signature: None,
                 summary: Some(_),
-            } if sig == "sig-xyz"
+            }
         ));
         assert!(matches!(
             &wire.input[2],
-            InteractionsStep::FunctionCall { id, .. } if id == "call_signed"
+            InteractionsStep::FunctionCall { id, signature: Some(sig), .. }
+                if id == "call_signed" && sig == "sig-xyz"
         ));
         assert!(matches!(
             &wire.input[3],
-            InteractionsStep::Thought {
-                signature: Some(sig),
-                summary: None,
-            } if sig == GEMINI_SKIP_THOUGHT_SIGNATURE
+            InteractionsStep::FunctionCall { id, signature: Some(sig), .. }
+                if id == "call_cross_model" && sig == GEMINI_SKIP_THOUGHT_SIGNATURE
         ));
+    }
+
+    #[test]
+    fn unsigned_legacy_tool_call_carries_skip_sentinel_on_function_call() {
+        let mut request = base_request("gemini-4-hydrogen");
+        request.turns.push(CompletionInputRun {
+            role: Role::Assistant,
+            parts: vec![CompletionInputPart::ToolCall {
+                id: "call_unsigned".to_owned(),
+                function: ModelToolFunction::from(ToolApiFunction::Call),
+                arguments_json: r#"{"tool":"fs.list"}"#.to_owned(),
+            }],
+            provider_state: Default::default(),
+        });
+        let wire = GeminiInteractionsAdapter::build_interactions_request(&request).unwrap();
         assert!(matches!(
-            &wire.input[4],
-            InteractionsStep::FunctionCall { id, .. } if id == "call_cross_model"
+            &wire.input[1],
+            InteractionsStep::FunctionCall { id, signature: Some(sig), .. }
+                if id == "call_unsigned" && sig == GEMINI_SKIP_THOUGHT_SIGNATURE
         ));
+    }
+
+    #[test]
+    fn generation_config_preserves_sampling_parameters() {
+        let mut request = base_request("gemini-4-hydrogen");
+        request.temperature = Some(0.25);
+        request.top_p = Some(0.75);
+        request.seed = Some(42);
+        request.stop_sequences = vec!["STOP".to_owned()];
+        let body = serde_json::to_value(
+            GeminiInteractionsAdapter::build_interactions_request(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["generation_config"]["temperature"], 0.25);
+        assert_eq!(body["generation_config"]["top_p"], 0.75);
+        assert_eq!(body["generation_config"]["seed"], 42);
+        assert_eq!(
+            body["generation_config"]["stop_sequences"],
+            serde_json::json!(["STOP"])
+        );
     }
 
     #[tokio::test]

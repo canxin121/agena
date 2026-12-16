@@ -136,8 +136,20 @@ impl OpenAiResponsesTextFormat {
 
 #[derive(Debug, Serialize)]
 pub(super) struct OpenAiInputMessage {
+    #[serde(rename = "type")]
+    pub(super) kind: &'static str,
     pub(super) role: String,
     pub(super) content: Vec<OpenAiInputContent>,
+}
+
+impl OpenAiInputMessage {
+    pub(super) fn new(role: impl Into<String>, content: Vec<OpenAiInputContent>) -> Self {
+        Self {
+            kind: "message",
+            role: role.into(),
+            content,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

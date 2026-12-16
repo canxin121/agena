@@ -8,7 +8,10 @@ use crate::{GeminiContent, GeminiUsageMetadata};
 #[derive(Debug, Deserialize)]
 /// Wire shape of a Gemini generate response.
 pub struct GeminiGenerateResponse {
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::gemini_content_wire::deserialize_null_default"
+    )]
     pub candidates: Vec<GeminiCandidate>,
     #[serde(default, rename = "usageMetadata")]
     pub usage_metadata: Option<GeminiUsageMetadata>,

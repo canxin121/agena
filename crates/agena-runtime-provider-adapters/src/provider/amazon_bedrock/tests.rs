@@ -422,6 +422,63 @@ async fn bedrock_converse_projects_ordered_input_and_decodes_nonstreaming_output
     );
 }
 
+#[test]
+fn bedrock_converse_claude_sends_thinking_additional_model_fields() {
+    let request: CompletionRequest = serde_json::from_value(json!({
+        "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "messages": [{"role":"user","parts":[{"type":"text","text":"think"}]}],
+        "max_output_tokens": 32000,
+        "thinking": {"type":"effort","effort":"high"}
+    }))
+    .unwrap();
+    let mut patch = BTreeMap::from([(
+        "additionalModelRequestFields".to_owned(),
+        json!({"custom": "value"}),
+    )]);
+    let built = super::converse::build_converse_request_for_test(
+        &request,
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        &mut patch,
+        false,
+    )
+    .unwrap();
+    let body = built;
+    assert_eq!(
+        body["additionalModelRequestFields"],
+        json!({"thinking":{"type":"enabled","budget_tokens":16000},"custom":"value"})
+    );
+}
+
+#[test]
+fn bedrock_converse_puts_tool_results_before_other_user_content() {
+    let tool = ToolApiFunction::Call.function_name();
+    let request: CompletionRequest = serde_json::from_value(json!({
+        "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "messages": [
+            {"role":"assistant","parts":[{"type":"tool_call","id":"call-1","function":tool,"arguments_json":"{}"}]},
+            {"role":"user","parts":[
+                {"type":"text","text":"Note before result"},
+                {"type":"tool_result","tool_call_id":"call-1","function":tool,"output_json":"{}"}
+            ]}
+        ]
+    }))
+    .unwrap();
+    let mut patch = BTreeMap::new();
+    let body = super::converse::build_converse_request_for_test(
+        &request,
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        &mut patch,
+        false,
+    )
+    .unwrap();
+    let content = body["messages"][1]["content"].as_array().unwrap();
+    assert!(
+        content[0].get("toolResult").is_some(),
+        "toolResult must lead the user turn: {body}"
+    );
+    assert!(content[1].get("text").is_some());
+}
+
 #[tokio::test]
 async fn bedrock_converse_stream_reassembles_reasoning_and_waits_for_final_metadata() {
     let tool = ToolApiFunction::Call.function_name();
@@ -1190,7 +1247,10 @@ async fn bedrock_anthropic_tool_loop_pins_stable_and_tail_cache_breakpoints() {
                     })
             })
             .collect();
-        (tool_count + system_count + message_marks.len(), message_marks)
+        (
+            tool_count + system_count + message_marks.len(),
+            message_marks,
+        )
     };
 
     // Short loop (3 rounds -> 7 messages): tools + system + user anchor (0, 0) + tail tool_result (6, 0).
@@ -1206,7 +1266,10 @@ async fn bedrock_anthropic_tool_loop_pins_stable_and_tail_cache_breakpoints() {
         json!({"type": "ephemeral"})
     );
     assert_eq!(short_marks, vec![(0, 0), (6, 0)]);
-    assert_eq!(short_body["messages"][6]["content"][0]["type"], "tool_result");
+    assert_eq!(
+        short_body["messages"][6]["content"][0]["type"],
+        "tool_result"
+    );
 
     // Long loop (12 rounds -> 25 messages, tail pos 25): user pos 1 falls outside
     // the 20-block lookback, so stable pins at stride-16 pos 16 (msg 15) + tail tool_result (24, 0).
@@ -1214,7 +1277,10 @@ async fn bedrock_anthropic_tool_loop_pins_stable_and_tail_cache_breakpoints() {
     let (long_total, long_marks) = collect_breakpoints(&long_body);
     assert_eq!(long_total, 4);
     assert_eq!(long_marks, vec![(15, 0), (24, 0)]);
-    assert_eq!(long_body["messages"][24]["content"][0]["type"], "tool_result");
+    assert_eq!(
+        long_body["messages"][24]["content"][0]["type"],
+        "tool_result"
+    );
 }
 
 #[tokio::test]
@@ -1272,7 +1338,10 @@ async fn bedrock_converse_claude_tool_loop_adds_trailing_cache_point_on_tool_res
         .complete(build_tool_loop_request(APPLICATION_PROFILE))
         .await
         .unwrap();
-    adapter.complete(build_tool_loop_request(NOVA)).await.unwrap();
+    adapter
+        .complete(build_tool_loop_request(NOVA))
+        .await
+        .unwrap();
 
     let [_, _, claude_req, nova_req] = exact_requests(server).await;
 

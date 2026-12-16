@@ -270,16 +270,12 @@ impl ModelRuntime for OpenAiResponsesAdapter {
     }
 
     fn stream_resume_policy(&self) -> StreamResumePolicy {
-        // Replay-safe prefix resume assumes the provider returns a byte-identical
-        // event prefix on retry, which only holds for deterministic endpoints.
-        // Third-party OpenAI-compatible gateways (e.g. cpa) can stream different
-        // chunk boundaries on retry, so replay there only causes
-        // "replay prefix diverged" aborts. Restrict replay to the official API.
-        if self.is_official_openai_endpoint() {
-            StreamResumePolicy::ReplaySafePrefix
-        } else {
-            StreamResumePolicy::Disabled
-        }
+        // The Responses stream emits only reasoning/text deltas while it is
+        // generating; the terminal response carries tool calls and metadata.
+        // Replay matches those deltas by their concatenated content, so it
+        // tolerates the different chunk boundaries third-party compatible
+        // gateways produce when they restart an interrupted stream.
+        StreamResumePolicy::ReplaySafePrefix
     }
 
     fn supports_prompt_continuation(&self, model: &ModelId) -> bool {
@@ -387,10 +383,9 @@ impl ModelRuntime for OpenAiResponsesAdapter {
             let body = OpenAiResponsesRequest {
                 model: wire_model.to_string(),
                 instructions: None,
-                input: vec![OpenAiResponsesInputItem::Message(OpenAiInputMessage {
-                    role: "user".to_owned(),
-                    content,
-                })],
+                input: vec![OpenAiResponsesInputItem::Message(OpenAiInputMessage::new(
+                    "user", content,
+                ))],
                 tools: vec![tool],
                 // This is the key direct-execution invariant: the adapter forces
                 // the only declared hosted tool in this request and returns its
@@ -479,20 +474,44 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         if self.force_stream() {
             return self.complete_by_aggregating_stream(request).await;
         }
-        let adapter = self.clone();
-        let (request, body, image_format) = utils::prepare_request_with(move || {
-            let (body, image_format) = adapter.prepare_responses_request(&request, false, false)?;
-            Ok((request, body, image_format))
-        })
-        .await?;
-        let response = self
-            .send_json(
-                "complete.responses",
-                OpenAiEndpoint::Responses,
-                &body,
-                RequestHeaderContext::from_request(&request, self.profile),
-            )
-            .await?;
+        let mut request = request;
+        let mut strip_reasoning_content = false;
+        let (response, image_format) = loop {
+            let adapter = self.clone();
+            let (next_request, body, image_format, has_plaintext_reasoning) =
+                utils::prepare_request_with(move || {
+                    let (body, image_format, has_plaintext_reasoning) = adapter
+                        .prepare_responses_request_tracked(
+                            &request,
+                            false,
+                            strip_reasoning_content,
+                        )?;
+                    Ok((request, body, image_format, has_plaintext_reasoning))
+                })
+                .await?;
+            request = next_request;
+            match self
+                .send_json(
+                    "complete.responses",
+                    OpenAiEndpoint::Responses,
+                    &body,
+                    RequestHeaderContext::from_request(&request, self.profile),
+                )
+                .await
+            {
+                Ok(response) => break (response, image_format),
+                Err(error)
+                    if !strip_reasoning_content
+                        && OpenAiTransport::should_retry_without_plaintext_reasoning(
+                            &error,
+                            has_plaintext_reasoning,
+                        ) =>
+                {
+                    strip_reasoning_content = true;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let provider_id = ProviderId::new(&self.id);
         let model = request.model.clone();
         let (completion, terminal_output) = utils::project_response_with(move || {
@@ -580,12 +599,17 @@ impl ModelRuntime for OpenAiResponsesAdapter {
         let operation = "complete_stream.responses";
         let (response, image_format) = loop {
             let adapter = self.clone();
-            let (next_request, body, image_format) = utils::prepare_request_with(move || {
-                let (body, image_format) =
-                    adapter.prepare_responses_request(&request, true, strip_reasoning_content)?;
-                Ok((request, body, image_format))
-            })
-            .await?;
+            let (next_request, body, image_format, has_plaintext_reasoning) =
+                utils::prepare_request_with(move || {
+                    let (body, image_format, has_plaintext_reasoning) = adapter
+                        .prepare_responses_request_tracked(
+                            &request,
+                            true,
+                            strip_reasoning_content,
+                        )?;
+                    Ok((request, body, image_format, has_plaintext_reasoning))
+                })
+                .await?;
             request = next_request;
             let (response, _) = self
                 .send_openai_request(
@@ -607,7 +631,11 @@ impl ModelRuntime for OpenAiResponsesAdapter {
                 response,
             )
             .await;
-            if !strip_reasoning_content && OpenAiTransport::is_reasoning_content_array_error(&error)
+            if !strip_reasoning_content
+                && OpenAiTransport::should_retry_without_plaintext_reasoning(
+                    &error,
+                    has_plaintext_reasoning,
+                )
             {
                 strip_reasoning_content = true;
                 continue;
@@ -837,6 +865,26 @@ impl ModelRuntime for OpenAiChatCompletionsAdapter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn responses_adapter_uses_prefix_replay_on_compatible_gateways() {
+        let adapter = OpenAiResponsesAdapter::new_managed_with_options(
+            "fixture",
+            reqwest::Client::new(),
+            crate::test_support::api_key("token"),
+            "https://gateway.example.test/provider/v1",
+            "deepseek/deepseek-v4.1-flash",
+            super::super::OpenAiResponsesAdapterOptions {
+                backend: OpenAiResponsesBackend::Api,
+                capability_family: CapabilityFamily::OpenAiCompatible,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            adapter.stream_resume_policy(),
+            StreamResumePolicy::ReplaySafePrefix
+        );
+    }
 
     #[test]
     fn unary_hosted_output_counts_as_terminal_and_retains_result() {

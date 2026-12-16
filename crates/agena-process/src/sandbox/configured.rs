@@ -99,6 +99,8 @@ fn partition(
     Ok(prepared)
 }
 
+const MAX_UNWRITABLE_WRITE_DESCENT_DEPTH: usize = 2;
+
 fn expand(
     policy: &SandboxPolicy,
     root: &Path,
@@ -119,9 +121,9 @@ fn expand(
     // writable grant. This also protects their replaceable directory entries.
     cuts.extend(protected_writes.iter().cloned());
     let mut result = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut visited = HashSet::new();
-    while let Some(path) = pending.pop() {
+    while let Some((path, unwritable_depth)) = pending.pop() {
         let derived = path != root;
         // Broad defaults describe the invoking user's accessible resources.
         // An unreadable sibling or stale symlink must not make every granted
@@ -156,15 +158,22 @@ fn expand(
         let mut split = cuts
             .iter()
             .any(|cut| identity_within(cut, &canonical) || identity_within(cut, &path));
+        let mut next_unwritable_depth = 0usize;
         if write && derived && !super::host_access::can_delegate(&path, true)? {
-            // A read-only parent such as /home or /Users can contain a user-owned
-            // writable subtree. Descend to those subtrees without granting the
-            // parent, but never cross into macOS TCC privacy or system boundaries
+            // A read-only parent such as /home, /Users, or /media/<user> can
+            // contain a user-owned writable subtree. Descend with a tight depth
+            // bound to reach those subtrees without granting the parent, and
+            // never crawl OS-owned system trees or macOS TCC privacy domains
             // during broad `/` or `$HOME` expansion.
-            if !path.is_dir() || !crate::macos_privacy_boundary::may_descend(root, &path) {
+            if !path.is_dir()
+                || unwritable_depth >= MAX_UNWRITABLE_WRITE_DESCENT_DEPTH
+                || !may_descend_unwritable(root, &path)
+                || !may_descend_unwritable(&identity, &canonical)
+            {
                 continue;
             }
             split = true;
+            next_unwritable_depth = unwritable_depth + 1;
         }
         // PSEC's writable Windows volume-root grant does not recursively cover
         // existing child trees. Keep an uncut root for new root entries and
@@ -187,7 +196,12 @@ fn expand(
                 .map(|entry| entry.map(|entry| entry.path()))
                 .collect::<io::Result<Vec<_>>>()?;
             children.sort();
-            pending.extend(children.into_iter().rev());
+            pending.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|child| (child, next_unwritable_depth)),
+            );
         } else {
             result.push(path);
         }
@@ -198,6 +212,56 @@ fn expand(
         }
     }
     Ok(result)
+}
+
+fn may_descend_unwritable(root: &Path, path: &Path) -> bool {
+    if !crate::macos_privacy_boundary::may_descend(root, path) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        may_descend_unwritable_on_linux(root, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// Platform-independent Linux OS system-tree boundary for broad write expansion.
+///
+/// OS-owned system trees remain mounted read-only via the read-only pass, and
+/// explicitly granting a root inside one of them still allows descent within
+/// that chosen scope.
+#[cfg(any(target_os = "linux", test))]
+fn may_descend_unwritable_on_linux(root: &Path, path: &Path) -> bool {
+    if root == path {
+        return true;
+    }
+    for base in [
+        "/usr",
+        "/var",
+        "/etc",
+        "/boot",
+        "/snap",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/libx32",
+        "/bin",
+        "/sbin",
+        "/bin.usr-is-merged",
+        "/lib.usr-is-merged",
+        "/sbin.usr-is-merged",
+        "/cdrom",
+        "/lost+found",
+    ] {
+        let base = Path::new(base);
+        if path.starts_with(base) && !root.starts_with(base) {
+            return false;
+        }
+    }
+    true
 }
 
 /// OS-owned virtual/device/socket trees that must never be emitted as broad
@@ -521,5 +585,117 @@ mod tests {
             ),
             "Seatbelt emits a trailing write-deny whenever `/dev` enters readonly_paths"
         );
+    }
+
+    #[test]
+    fn linux_system_tree_boundary_requires_explicit_root() {
+        for system_path in [
+            "/usr",
+            "/usr/share",
+            "/var",
+            "/var/lib",
+            "/etc",
+            "/boot",
+            "/snap",
+            "/lib",
+            "/lib64",
+            "/bin",
+            "/sbin",
+        ] {
+            assert!(
+                !may_descend_unwritable_on_linux(Path::new("/"), Path::new(system_path)),
+                "broad `/` write expansion must not descend into {system_path}"
+            );
+        }
+        assert!(may_descend_unwritable_on_linux(
+            Path::new("/"),
+            Path::new("/home")
+        ));
+        assert!(may_descend_unwritable_on_linux(
+            Path::new("/"),
+            Path::new("/media")
+        ));
+        assert!(may_descend_unwritable_on_linux(
+            Path::new("/var/www"),
+            Path::new("/var/www/app")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broad_writable_grant_bounds_unwritable_descent_depth() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let ro1 = root.join("ro1");
+        let ro2 = ro1.join("ro2");
+        let ro3 = ro2.join("ro3");
+        let writable_within_bound = ro2.join("writable-at-depth-2");
+        let writable_past_bound = ro3.join("writable-at-depth-3");
+        std::fs::create_dir_all(&writable_within_bound).unwrap();
+        std::fs::create_dir_all(&writable_past_bound).unwrap();
+
+        // Set permissions bottom-up so child directories remain creatable first.
+        std::fs::set_permissions(&ro3, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&ro2, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&ro1, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let ro1_writable = super::super::host_access::can_delegate(&ro1, true).unwrap();
+        let policy = SandboxPolicy {
+            configured_filesystem: true,
+            readwrite_paths: vec![root.clone()],
+            ..Default::default()
+        };
+        let prepared = partition(&policy, &root.join("tmp"), &[]).unwrap();
+
+        // Always restore permissions before asserting so tempdir cleanup succeeds.
+        std::fs::set_permissions(&ro1, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&ro2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&ro3, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(contains_grant(
+            &prepared.readwrite_paths,
+            &writable_within_bound
+        ));
+        if !ro1_writable {
+            assert!(
+                !contains_grant(&prepared.readwrite_paths, &writable_past_bound),
+                "unwritable descent beyond MAX_UNWRITABLE_WRITE_DESCENT_DEPTH must stop"
+            );
+            assert!(contains_grant(&prepared.readonly_paths, &ro1));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broad_root_write_partition_skips_linux_system_trees_quickly() {
+        let fixture = tempfile::tempdir().unwrap();
+        let temporary = fixture.path().canonicalize().unwrap();
+        let policy = SandboxPolicy {
+            configured_filesystem: true,
+            readwrite_paths: vec![PathBuf::from("/")],
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let prepared = partition(&policy, &temporary, &[]).unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "broad `/` write partition took {elapsed:?}; likely crawled OS system trees"
+        );
+        assert!(contains_grant(&prepared.readonly_paths, Path::new("/usr")));
+        if !super::super::host_access::can_delegate(Path::new("/usr"), true).unwrap() {
+            assert!(
+                !contains_grant(&prepared.readwrite_paths, Path::new("/usr")),
+                "`/usr` must stay read-only during broad `/` write partition"
+            );
+        }
+        assert!(!contains_grant(&prepared.readonly_paths, Path::new("/dev")));
+        assert!(!contains_grant(
+            &prepared.readwrite_paths,
+            Path::new("/dev")
+        ));
     }
 }

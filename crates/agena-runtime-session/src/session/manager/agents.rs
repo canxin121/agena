@@ -11,7 +11,12 @@ pub(in crate::session::manager) mod worktree;
 #[cfg(test)]
 mod tests;
 
-const MAX_AGENTS_PER_PARENT: usize = 8;
+/// Maximum number of concurrently active direct child agents per parent.
+/// Terminal children keep their durable sessions (reuse with `agent.followup`)
+/// but release their slot so a long-lived parent can delegate again.
+pub(super) const MAX_ACTIVE_AGENTS_PER_PARENT: usize = 8;
+/// The prompt agent roster is bounded to this many most recently updated peers.
+const AGENT_ROSTER_LIMIT: usize = 16;
 const MAX_DELEGATION_DEPTH: usize = 3;
 
 struct AgentLaunch {
@@ -187,6 +192,54 @@ impl SessionManager {
         Ok(reconciled)
     }
 
+    /// Counts direct child agents that are still active (`Created` or
+    /// `Running`). Terminal children remain addressable with `agent.followup`
+    /// but release their delegation slot; a long-lived parent can therefore
+    /// keep spawning new children after earlier ones finish. The list is
+    /// paged because historical terminal children accumulate over the
+    /// lifetime of a parent session.
+    async fn active_agent_children_count(
+        &self,
+        parent: SessionId,
+        exclude: Option<SessionId>,
+    ) -> Result<usize, AppError> {
+        let mut before = None;
+        let mut active = 0usize;
+        loop {
+            let page = self
+                .kernel()
+                .reader
+                .query_summaries(SummaryQuery {
+                    parent_id: Some(parent),
+                    agents_only: true,
+                    before,
+                    limit: 200,
+                    ..Default::default()
+                })
+                .await
+                .map_err(kernel_error)?;
+            active += page
+                .sessions
+                .iter()
+                .filter(|member| {
+                    exclude != Some(member.id)
+                        && matches!(
+                            member.agent_status,
+                            Some(AgentStatus::Running | AgentStatus::Created)
+                        )
+                })
+                .count();
+            if !page.has_more {
+                break;
+            }
+            before = page.next;
+            if before.is_none() {
+                break;
+            }
+        }
+        Ok(active)
+    }
+
     async fn launch_agent(&self, request: AgentLaunch) -> Result<AgentHandle, AppError> {
         let manager = self.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -283,13 +336,22 @@ impl SessionManager {
             .configuration(session_id(parent.id)?)
             .await
             .map_err(kernel_error)?;
-        let depth = self.delegation_depth(&parent_configuration).await?;
-        if depth >= MAX_DELEGATION_DEPTH {
+        let max_depth = state
+            .config
+            .subagent_budget
+            .as_ref()
+            .and_then(|budget| budget.max_delegation_depth)
+            .unwrap_or(MAX_DELEGATION_DEPTH)
+            .clamp(1, 8);
+        let depth = self
+            .delegation_depth(&parent_configuration, max_depth)
+            .await?;
+        if depth >= max_depth {
             return Err(AppError::Config(format!(
-                "agents can delegate up to {MAX_DELEGATION_DEPTH} levels below the main session"
+                "agents can delegate up to {max_depth} levels below the main session"
             )));
         }
-        if depth + 1 == MAX_DELEGATION_DEPTH {
+        if depth + 1 == max_depth {
             denials.extend(agent_tool_names("spawn"));
         }
         let origin = match &launch {
@@ -320,12 +382,13 @@ impl SessionManager {
             None => self.latest_origin_message(session_id(parent.id)?).await?,
         };
         let preparation = self.agent_preparation.lock().await;
+        let parent_session_id = session_id(parent.id)?;
         let existing = request.existing;
         if existing.is_none() {
             if self
                 .kernel()
                 .reader
-                .find_agent(session_id(parent.id)?, &name)
+                .find_agent(parent_session_id, &name)
                 .await
                 .map_err(kernel_error)?
                 .is_some()
@@ -334,22 +397,7 @@ impl SessionManager {
                     "agent name already exists; use agent.followup".into(),
                 ));
             }
-            let members = self
-                .kernel()
-                .reader
-                .query_summaries(SummaryQuery {
-                    parent_id: Some(session_id(parent.id)?),
-                    agents_only: true,
-                    limit: MAX_AGENTS_PER_PARENT + 1,
-                    ..Default::default()
-                })
-                .await
-                .map_err(kernel_error)?;
-            if members.sessions.len() >= MAX_AGENTS_PER_PARENT {
-                return Err(AppError::Config("a parent may have at most 8 agents; reuse an existing agent with agent.followup".into()));
-            }
         }
-        let parent_session_id = session_id(parent.id)?;
         match self
             .check_session_tree_budget(parent_session_id, &state.config)
             .await
@@ -363,32 +411,12 @@ impl SessionManager {
         if let Some((cap, reason)) = self
             .subagent_concurrency_limit(parent_session_id, &state.config)
             .await
+            && self
+                .active_agent_children_count(parent_session_id, existing)
+                .await?
+                >= cap
         {
-            let members = self
-                .kernel()
-                .reader
-                .query_summaries(SummaryQuery {
-                    parent_id: Some(parent_session_id),
-                    agents_only: true,
-                    limit: MAX_AGENTS_PER_PARENT,
-                    ..Default::default()
-                })
-                .await
-                .map_err(kernel_error)?;
-            let active_count = members
-                .sessions
-                .iter()
-                .filter(|member| {
-                    existing != Some(member.id)
-                        && matches!(
-                            member.agent_status,
-                            Some(AgentStatus::Running | AgentStatus::Created)
-                        )
-                })
-                .count();
-            if active_count >= cap {
-                return Err(AppError::Config(reason));
-            }
+            return Err(AppError::Config(reason));
         }
         let existing_configuration = if let Some(id) = existing {
             let configuration = self
@@ -856,11 +884,12 @@ impl SessionManager {
     async fn delegation_depth(
         &self,
         configuration: &SessionConfiguration,
+        limit: usize,
     ) -> Result<usize, AppError> {
         let mut parent = configuration.parent_session_id;
         let mut delegated = configuration.relation_kind.is_subagent();
         let mut depth = 0;
-        while delegated && depth < MAX_DELEGATION_DEPTH {
+        while delegated && depth < limit {
             depth += 1;
             let id = parent.ok_or_else(|| AppError::Config("agent has no parent".into()))?;
             let configuration = self
@@ -1146,9 +1175,22 @@ impl SessionManager {
         agent.finished_at_ms = Some(finished);
         agent.failure = failure.clone();
         let reply = self
-            .final_text_for(child, Some(execution), 12 * 1024)
+            .final_text_for(child, Some(execution), 48 * 1024)
             .await?;
         let mut text = format!("Agent {} ({}) {}:", name, child.get(), status.as_ref());
+        // The notification body is the only part of this payload the parent
+        // model reads (structured extras stay out of provider input), so a
+        // failure must name its cause here or the parent sees only a bare
+        // "failed" and cannot tell a transport failure from a wrong tool call.
+        if let Some(failure) = &failure
+            && matches!(status, AgentStatus::Failed | AgentStatus::TimedOut)
+        {
+            text.push_str(&format!(
+                "\nReason: {} ({})",
+                failure.user.fallback, failure.code
+            ));
+        }
+        text.push_str("\nTo continue this child later, reuse its existing session with agent.followup instead of spawning a new agent.");
         let mut value = serde_json::json!({
             "kind": "agent_result", "message_id": origin.map(EntryId::get),
             "agent_id": child.get(), "name": name, "run_id": execution.to_string(),

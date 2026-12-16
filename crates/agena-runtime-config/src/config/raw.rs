@@ -743,6 +743,11 @@ impl RawConfig {
                         .into(),
                 ));
             }
+            if budget.max_delegation_depth == Some(0) {
+                return Err(ConfigError::Validation(
+                    "session.subagent_budget.max_delegation_depth must be greater than zero".into(),
+                ));
+            }
         }
         let access_control = self
             .access_control
@@ -1114,6 +1119,8 @@ pub struct RawSubagentBudgetConfig {
     pub on_exceed: Option<crate::BudgetExceedAction>,
     #[merge(strategy = option_override)]
     pub throttled_concurrency_cap: Option<usize>,
+    #[merge(strategy = option_override)]
+    pub max_delegation_depth: Option<usize>,
 }
 
 impl Merge for RawSubagentBudgetConfig {
@@ -1161,6 +1168,7 @@ impl SessionConfig {
                 max_rollout_units: budget.max_rollout_units,
                 on_exceed: budget.on_exceed.unwrap_or_default(),
                 throttled_concurrency_cap: budget.throttled_concurrency_cap,
+                max_delegation_depth: budget.max_delegation_depth,
             });
         Self {
             auto_title: crate::SessionAutoTitleConfig {

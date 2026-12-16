@@ -50,6 +50,8 @@ pub struct SubagentBudgetConfig {
     /// Active subagent concurrency cap enforced when `on_exceed` is `throttle_subagents`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub throttled_concurrency_cap: Option<usize>,
+    /// Maximum nested subagent delegation depth below the root session.
+    pub max_delegation_depth: Option<usize>,
 }
 
 impl SubagentBudgetConfig {
@@ -69,6 +71,7 @@ impl PartialEq for SubagentBudgetConfig {
             && self.max_rollout_units.map(f64::to_bits) == other.max_rollout_units.map(f64::to_bits)
             && self.on_exceed == other.on_exceed
             && self.throttled_concurrency_cap == other.throttled_concurrency_cap
+            && self.max_delegation_depth == other.max_delegation_depth
     }
 }
 

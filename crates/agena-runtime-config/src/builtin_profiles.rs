@@ -134,7 +134,6 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
     explore.permission = readonly();
     explore.read_only = Some(true);
     explore.context.project_instructions = Some(ProjectInstructionsMode::OnDemand);
-    explore.max_turns = Some(40);
     let mut reviewer = role(
         "reviewer",
         "Reviewer",
@@ -144,7 +143,6 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
         &[READ_ONLY_PROMPT_ID],
     );
     reviewer.permission = readonly();
-    reviewer.max_turns = Some(40);
     let mut planner = role(
         "planner",
         "Planner",
@@ -156,7 +154,6 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
     planner.permission = read_only_agent_permission();
     planner.read_only = Some(true);
     planner.context.project_instructions = Some(ProjectInstructionsMode::OnDemand);
-    planner.max_turns = Some(40);
     let mut verifier = role(
         "verifier",
         "Verifier",
@@ -198,7 +195,6 @@ pub fn builtin_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
         }),
         ..readonly()
     };
-    verifier.max_turns = Some(40);
     BTreeMap::from([
         (MAIN_AGENT_PROFILE.into(), main),
         (DEFAULT_SUBAGENT_PROFILE.into(), worker),

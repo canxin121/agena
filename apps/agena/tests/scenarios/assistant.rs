@@ -829,3 +829,371 @@ async fn assistant_api_preserves_operator_auth_and_stale_memory_edits_are_reject
         Ok(())
     }).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readonly_subagent_direct_tool_call_is_recoverable_and_completes() -> TestResult {
+    fixture()
+        .case_timeout(Duration::from_secs(120))
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+        })
+        .run(|case| async move {
+            let model = case.model();
+            let parent = case.user().new_session().await?;
+            // A read-only (`explore`) child whose model names an execution tool
+            // directly instead of routing through `tools_call`. The tool is
+            // absent from the child's catalog, so the runtime must answer with
+            // an ordinary failed tool result and let the child finish; it must
+            // not abort the child execution.
+            let direct = model
+                .expect(RequestMatch::user_text("readonly-child-direct-shell"))
+                .reply(Reply::function_call(
+                    "readonly-direct-call",
+                    "shell.exec",
+                    json!({"command": "echo must-not-run"}),
+                ));
+            let child_done = model
+                .expect(RequestMatch::tool_output("readonly-direct-call"))
+                .after(&direct)
+                .check(|request| {
+                    let text = request
+                        .tool_output_text("readonly-direct-call")
+                        .expect("matched tool output");
+                    ensure!(
+                        text.contains("\"phase\":\"failed\""),
+                        "the unavailable tool call was not answered with a failed tool result: {text}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("readonly-child-finished").held());
+            model
+                .expect(RequestMatch::new("readonly child delivery", |request| {
+                    let body = request.body.to_string();
+                    body.contains("readonly-child-finished")
+                        && body.contains("readonly_direct_probe")
+                }))
+                .after(&child_done)
+                .check(|request| {
+                    let body = request.body.to_string();
+                    ensure!(
+                        body.contains("readonly_direct_probe") && body.contains("completed"),
+                        "child result was not delivered as completed: {body}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("received-readonly-result"));
+            parent
+                .call_tool(
+                    "agent.spawn",
+                    json!({
+                        "name": "readonly_direct_probe",
+                        "profile": "explore",
+                        "prompt": "readonly-child-direct-shell"
+                    }),
+                )
+                .await?
+                .assert_succeeded()?;
+            child_done.observed().await?;
+            child_done.release();
+            parent
+                .wait_text_contains("received-readonly-result")
+                .await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_subagent_result_names_its_failure_reason() -> TestResult {
+    fixture()
+        .case_timeout(Duration::from_secs(120))
+        .run(|case| async move {
+            let model = case.model();
+            let parent = case.user().new_session().await?;
+            let failing = model
+                .expect(RequestMatch::user_text("failing-child-provider-error").streaming(true))
+                .reply(Reply::raw_json(
+                    400,
+                    json!({
+                        "error": {
+                            "code": "invalid_request",
+                            "message": "child provider rejected the request",
+                            "type": "invalid_request_error"
+                        }
+                    }),
+                ));
+            model
+                .expect(RequestMatch::new("failed child delivery", |request| {
+                    let body = request.body.to_string();
+                    body.contains("child_failure_probe") && body.contains("failed")
+                }))
+                .after(&failing)
+                .check(|request| {
+                    let body = request.body.to_string();
+                    // The parent model reads only the notification body, so the
+                    // reason must be inside it, not only in structured extras.
+                    ensure!(
+                        body.contains("Reason:"),
+                        "failed subagent notification did not name its cause: {body}"
+                    );
+                    ensure!(
+                        body.contains("provider.invalid_request"),
+                        "subagent failure reason lost its failure code: {body}"
+                    );
+                    Ok(())
+                })
+                .reply(Reply::text("received-failed-child"));
+            parent
+                .call_tool(
+                    "agent.spawn",
+                    json!({
+                        "name": "child_failure_probe",
+                        "profile": "explore",
+                        "prompt": "failing-child-provider-error"
+                    }),
+                )
+                .await?
+                .assert_succeeded()?;
+            failing.observed().await?;
+            parent.wait_text_contains("received-failed-child").await?;
+            Ok(())
+        })
+        .await
+}
+
+async fn wait_child_completed(client: &agena_client::AgenaClient, child_id: i64) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let state = client.get_session_state_validated(child_id, true).await?;
+            if state.session.agent_status == Some(agena_domain::AgentStatus::Completed) {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("child agent did not settle completed")??;
+    Ok(())
+}
+
+async fn wait_parent_notification_settled(parent: &UserSession, marker: &str) -> Result<()> {
+    parent.wait_text_contains(marker).await?;
+    parent
+        .wait_state("parent notification turn settled", |state| {
+            state.session.state.as_str() == "ready"
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn finished_children_release_parent_delegation_slots() -> TestResult {
+    fixture()
+        .startup_timeout(Duration::from_secs(180))
+        .case_timeout(Duration::from_secs(600))
+        .model_options(agena_testkit::ModelOptions {
+            default_timeout: Duration::from_secs(300),
+            ..Default::default()
+        })
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+            // Held child model streams wait for an explicit release; keep the
+            // provider idle watchdog well above the scheduling delays of a
+            // busy test host so a held response is never retried as a timeout.
+            config["providers"]["testkit"]["network"] =
+                json!({"request_timeout_secs": 600, "connect_timeout_secs": 30});
+            // Input projection hooks run through the plugin host; a busy host
+            // must not turn this delegation test into a hook-timeout test.
+            config["plugins"]["host"]["timeouts"] =
+                json!({"chat": "120s", "fast": "60s", "tool_hook": "120s"});
+            // Memory hooks are unrelated to delegation and add multi-second
+            // overhead per scripted tool call.
+            config["plugins"]["list"]["agena.memory"]["enabled"] = json!(false);
+        })
+        .run(|case| async move {
+            let parent = case.user().new_session().await?;
+            let client = parent.client().clone();
+            let model = case.model();
+            let mut children = Vec::new();
+            // Nine sequential one-shot delegations: the ninth must be admitted
+            // once the first eight children have settled. Hold each child reply
+            // so its completion notification cannot race the parent's spawn
+            // turn, then release and observe the notification turn separately.
+            for index in 0..9 {
+                children.push(
+                    model
+                        .expect(RequestMatch::user_text(format!("slot-child-{index}")))
+                        .reply(Reply::text(format!("slot-child-{index}-done")).held()),
+                );
+                let name = format!("slot_child_{index}");
+                let done = format!("slot-child-{index}-done");
+                model
+                    .expect(RequestMatch::new(
+                        format!("parent notified {name} completed"),
+                        move |request| {
+                            let body = request.body.to_string();
+                            body.contains(&name) && body.contains(&done)
+                        },
+                    ))
+                    .reply(Reply::text(format!("slot-child-notified-{index}")));
+            }
+            for (index, child) in children.iter().enumerate() {
+                let spawned = parent
+                    .call_tool(
+                        "agent.spawn",
+                        json!({
+                            "name": format!("slot_child_{index}"),
+                            "profile": "worker",
+                            "prompt": format!("slot-child-{index}")
+                        }),
+                    )
+                    .await?;
+                spawned.assert_succeeded().with_context(|| {
+                    format!("spawn {index} was blocked by already-finished children")
+                })?;
+                let child_id = spawned.data()?["agent_id"]
+                    .as_i64()
+                    .context("spawned child session id")?;
+                child.observed().await?;
+                child.release();
+                wait_child_completed(&client, child_id).await?;
+                wait_parent_notification_settled(&parent, &format!("slot-child-notified-{index}"))
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_agent_cap_rejects_with_actionable_failure_until_a_child_finishes() -> TestResult {
+    fixture()
+        .startup_timeout(Duration::from_secs(180))
+        .case_timeout(Duration::from_secs(600))
+        .model_options(agena_testkit::ModelOptions {
+            default_timeout: Duration::from_secs(300),
+            ..Default::default()
+        })
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+            // Held child model streams wait for an explicit release; see the
+            // slot-release scenario above for why the watchdog is lifted.
+            config["providers"]["testkit"]["network"] =
+                json!({"request_timeout_secs": 600, "connect_timeout_secs": 30});
+            // Input projection hooks run through the plugin host; a busy host
+            // must not turn this delegation test into a hook-timeout test.
+            config["plugins"]["host"]["timeouts"] =
+                json!({"chat": "120s", "fast": "60s", "tool_hook": "120s"});
+            config["plugins"]["list"]["agena.memory"]["enabled"] = json!(false);
+        })
+        .run(|case| async move {
+            let parent = case.user().new_session().await?;
+            let client = parent.client().clone();
+            let model = case.model();
+            let mut held = Vec::new();
+            // Only the child that frees the slot is released during the test.
+            // The other seven stay held until shutdown cancels them, so they
+            // never spam the parent with completion turns.
+            for index in 0..8 {
+                held.push(
+                    model
+                        .expect(RequestMatch::user_text(format!("active-child-{index}")))
+                        .reply(Reply::text(format!("active-child-{index}-done")).held()),
+                );
+            }
+            model
+                .expect(RequestMatch::new(
+                    "parent notified active_child_0 completed",
+                    |request| {
+                        let body = request.body.to_string();
+                        body.contains("active_child_0") && body.contains("active-child-0-done")
+                    },
+                ))
+                .reply(Reply::text("active-child-notified-0"));
+            let recovered = model
+                .expect(RequestMatch::user_text("active-child-recovered"))
+                .reply(Reply::text("active-child-recovered-done").held());
+            let mut children = Vec::new();
+            for index in 0..8 {
+                let spawned = parent
+                    .call_tool(
+                        "agent.spawn",
+                        json!({
+                            "name": format!("active_child_{index}"),
+                            "profile": "worker",
+                            "prompt": format!("active-child-{index}")
+                        }),
+                    )
+                    .await?;
+                spawned.assert_succeeded()?;
+                let child_id = spawned.data()?["agent_id"]
+                    .as_i64()
+                    .context("spawned child session id")?;
+                children.push(child_id);
+                held[index].observed().await?;
+            }
+            let rejected = parent
+                .call_tool(
+                    "agent.spawn",
+                    json!({
+                        "name": "active_child_overflow",
+                        "profile": "worker",
+                        "prompt": "active-child-overflow"
+                    }),
+                )
+                .await?;
+            rejected.assert_failed()?;
+            rejected.assert_failure_kind(agena_failure::ModelFeedbackKind::InvalidInput)?;
+            let failure = rejected.failure()?;
+            ensure!(
+                failure.code.as_str() == "plugin.invalid_input",
+                "active cap failure was not an invalid-input rejection: {}",
+                failure.code
+            );
+            ensure!(
+                failure.retry == agena_failure::RetryDirective::CorrectInput,
+                "active cap failure did not ask for corrected input: {:?}",
+                failure.retry
+            );
+            ensure!(
+                failure.user.fallback.contains("active agents"),
+                "active cap failure did not explain the limit: {}",
+                failure.user.fallback
+            );
+            // Finish one held child; its slot becomes available for a new agent.
+            held[0].release();
+            wait_child_completed(&client, children[0]).await?;
+            wait_parent_notification_settled(&parent, "active-child-notified-0").await?;
+            let admitted = parent
+                .call_tool(
+                    "agent.spawn",
+                    json!({
+                        "name": "active_child_recovered",
+                        "profile": "worker",
+                        "prompt": "active-child-recovered"
+                    }),
+                )
+                .await?;
+            admitted.assert_succeeded()?;
+            let admitted_id = admitted.data()?["agent_id"]
+                .as_i64()
+                .context("admitted child session id")?;
+            recovered.observed().await?;
+            let running = client
+                .get_session_state_validated(admitted_id, true)
+                .await?;
+            ensure!(
+                matches!(
+                    running.session.agent_status,
+                    Some(agena_domain::AgentStatus::Running | agena_domain::AgentStatus::Created)
+                ),
+                "recovered child did not start: {:?}",
+                running.session.agent_status
+            );
+            for handle in held.iter().skip(1).chain(std::iter::once(&recovered)) {
+                handle.expect_disconnection()?;
+            }
+            Ok(())
+        })
+        .await
+}

@@ -665,7 +665,7 @@ fn capability_sections(role: SessionRelationKind, tools: &AvailableTools) -> Vec
             text.push_str(" Send important findings and blockers to the parent.");
         }
         if has("agena.agent.followup") {
-            text.push_str(" Followup continues the existing child's profile and conversation; use it for additional work in that child's assignment.");
+            text.push_str(" Followup continues the existing child's profile and conversation; use it for additional work in that child's assignment instead of spawning a new child.");
         }
         if [
             "agena.agent.spawn",

@@ -88,6 +88,13 @@ fn bot_plugin_error(error: crate::AppError) -> PluginError {
     }
 }
 
+fn agent_plugin_error(error: crate::AppError) -> PluginError {
+    match error {
+        crate::AppError::Config(message) => PluginError::invalid_params(message),
+        other => plugin_error_from_app(other),
+    }
+}
+
 fn transcript_plugin_error(error: crate::AppError) -> PluginError {
     match error {
         crate::AppError::Config(message) => PluginError::invalid_params(message),
@@ -1075,7 +1082,7 @@ impl HostClient for RuntimeHostClient {
         self.session_manager()?
             .spawn_agent(session, call, req)
             .await
-            .map_err(plugin_error)
+            .map_err(agent_plugin_error)
     }
 
     async fn message_agent(
@@ -1086,7 +1093,7 @@ impl HostClient for RuntimeHostClient {
         self.session_manager()?
             .message_agent(session, call, req)
             .await
-            .map_err(plugin_error)
+            .map_err(agent_plugin_error)
     }
 
     async fn wait_agent(&self, req: AgentWaitRequest) -> Result<AgentWaitResponse, PluginError> {
@@ -1097,7 +1104,7 @@ impl HostClient for RuntimeHostClient {
         self.session_manager()?
             .wait_agent(session, Some(call), req)
             .await
-            .map_err(plugin_error)
+            .map_err(agent_plugin_error)
     }
 
     async fn followup_agent(&self, req: AgentMessageRequest) -> Result<AgentHandle, PluginError> {
@@ -1105,7 +1112,7 @@ impl HostClient for RuntimeHostClient {
         self.session_manager()?
             .followup_agent(session, call, req)
             .await
-            .map_err(plugin_error)
+            .map_err(agent_plugin_error)
     }
 
     async fn cancel_agent(
@@ -1116,7 +1123,7 @@ impl HostClient for RuntimeHostClient {
         self.session_manager()?
             .cancel_agent(session, call, req)
             .await
-            .map_err(plugin_error)
+            .map_err(agent_plugin_error)
     }
 
     async fn team_operation(

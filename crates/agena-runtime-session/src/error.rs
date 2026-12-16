@@ -476,7 +476,7 @@ impl AppError {
                 "The model returned an empty response. It may be temporarily unavailable or misconfigured; try again or choose another model."
             }
             Self::ModelTurnBudgetExhausted { .. } => {
-                "The run reached the configured model-turn cap and stopped. Send a new message to continue, or raise the cap via `session.max_turns` in the config (`0` means unlimited)."
+                "The run reached the configured model-turn cap and stopped. Continue the same session: a root session can send a new message, and a delegated agent should be continued with `agent.followup` instead of spawning a new agent. Raise the cap via `session.max_turns` in the config (`0` means unlimited)."
             }
             Self::NoActiveExecution(_) => "This session has no active response.",
             Self::BotNotFound(_) => "No active Bot; select a Bot or create one.",

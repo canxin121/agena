@@ -16,7 +16,7 @@ the selected role when creating a child agent.
 | `reviewer` | `all` | Independently review correctness, regressions, authorization boundaries, and test gaps. |
 | `verifier` | `subagent` | Run acceptance checks and report each outcome with evidence. |
 
-`explore`, `planner`, `reviewer`, and `verifier` have read-only filesystem defaults and a 40-turn limit.
+`explore`, `planner`, `reviewer`, and `verifier` have read-only filesystem defaults and use the default model-turn limit (`session.max_turns`, 500 turns unless configured).
 `explore` and `planner` use a read-only permission ceiling and can run read-only
 tools. `verifier` can run
 noninteractive shell checks within the effective permissions. When native sandboxing is
@@ -113,7 +113,14 @@ configured subagent default; an explicit empty value uses `worker`.
 
 Continue an existing assignment with `agent.followup`. Followup preserves the
 child's own profile, explicit settings, and permission boundaries. Delegation
-supports three levels of subagents, with up to eight direct children per parent.
+supports three levels of subagents, with up to eight concurrently active direct
+children per parent by default (`session.subagent_budget.max_active_subagents`
+can raise or lower that limit). Finished children keep their durable sessions for
+`agent.followup` but release their slot, so a parent can spawn new children
+after earlier ones finish. A run that reaches its model-turn limit ends with a
+final summarising round; when a delegated agent needs more work, tell the
+parent session to continue that same child with `agent.followup` instead of
+spawning a new child.
 An agent can message its parent, peers, and direct children and can follow up
 with or cancel its direct children. Use the returned ID when names overlap.
 

@@ -147,25 +147,26 @@ impl SessionManager {
         session: SessionId,
         config: &RuntimeSessionManagerConfig,
     ) -> Option<(usize, String)> {
-        let budget = config.subagent_budget.as_ref()?;
-        let mut effective: Option<(usize, String)> = None;
-        let mut tighten = |cap: usize, reason: String| {
-            let cap = cap.max(1);
-            match &effective {
-                Some((existing, _)) if *existing <= cap => {}
-                _ => effective = Some((cap, reason)),
-            }
+        let default_cap = super::agents::MAX_ACTIVE_AGENTS_PER_PARENT;
+        let mut effective: Option<(usize, String)> = Some((
+            default_cap,
+            format!(
+                "a parent may have at most {default_cap} active agents; wait for one to finish, reuse an existing agent with agent.followup, or raise session.subagent_budget.max_active_subagents"
+            ),
+        ));
+        let Some(budget) = config.subagent_budget.as_ref() else {
+            return effective;
         };
 
         if let Some(cap) = budget.max_active_subagents {
-            tighten(
+            let cap = cap.max(1);
+            effective = Some((
                 cap,
                 format!(
                     "subagent concurrency limit reached (at most {cap} active subagents configured by session.subagent_budget.max_active_subagents)"
                 ),
-            );
+            ));
         }
-
         if budget.on_exceed == BudgetExceedAction::ThrottleSubagents
             && budget.has_cumulative_limit()
         {
@@ -173,12 +174,17 @@ impl SessionManager {
             let used = self.session_tree_budget_usage(root);
             if let Some(exceeded) = subagent_budget_exceeded_reason(budget, used) {
                 let cap = budget.throttled_concurrency_cap.unwrap_or(1).max(1);
-                tighten(
-                    cap,
-                    format!(
-                        "{exceeded}; subagent concurrency throttled to at most {cap} active agents"
-                    ),
-                );
+                let tightened = effective
+                    .as_ref()
+                    .is_none_or(|(existing, _)| cap < *existing);
+                if tightened {
+                    effective = Some((
+                        cap,
+                        format!(
+                            "{exceeded}; subagent concurrency throttled to at most {cap} active agents"
+                        ),
+                    ));
+                }
             }
         }
 

@@ -108,9 +108,9 @@ impl SessionManager {
         caller: SessionId,
         message: &str,
     ) -> Result<serde_json::Value, AppError> {
-        if message.trim().is_empty() || message.len() > 12 * 1024 {
+        if message.trim().is_empty() || message.len() > 32 * 1024 {
             return Err(AppError::Config(
-                "agent message must contain 1–12288 bytes".into(),
+                "agent message must contain 1–32768 bytes".into(),
             ));
         }
         let config = self
@@ -501,7 +501,7 @@ impl SessionManager {
             self.kernel().reader.query_summaries(SummaryQuery {
                 parent_id: Some(parent),
                 agents_only: true,
-                limit: MAX_AGENTS_PER_PARENT,
+                limit: AGENT_ROSTER_LIMIT,
                 ..Default::default()
             })
         })

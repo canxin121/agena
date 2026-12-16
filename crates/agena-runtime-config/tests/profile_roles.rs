@@ -36,7 +36,7 @@ fn empty_configuration_has_executable_roles_and_role_specific_instructions() {
         serde_json::to_value(explore.permission).unwrap()["path"]["workspace"],
         "readonly"
     );
-    assert_eq!(explore.max_turns, Some(40));
+    assert_eq!(explore.max_turns, None);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn explicit_prompt_replacement_preserves_other_builtin_defaults() {
     assert_eq!(profile.max_turns, Some(6));
     assert!(!profile.permission.is_empty());
     assert!(!config.builtin_profiles["explore"].permission.is_empty());
-    assert_eq!(config.builtin_profiles["explore"].max_turns, Some(40));
+    assert_eq!(config.builtin_profiles["explore"].max_turns, None);
 }
 
 #[test]

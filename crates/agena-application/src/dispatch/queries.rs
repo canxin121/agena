@@ -44,6 +44,9 @@ pub async fn dispatch_query(
         )),
         Query::ReadParts(params) => Ok(QueryResult::Parts(state.read_parts(params).await?)),
         Query::ReadRuns(params) => Ok(QueryResult::Parts(state.read_runs(params).await?)),
+        Query::ReadMessageIndex(GetSessionParams { session_id }) => Ok(QueryResult::MessageIndex(
+            state.read_message_index(session_id).await?,
+        )),
         Query::ReadContent(params) => Ok(QueryResult::Content(
             state
                 .read_content(

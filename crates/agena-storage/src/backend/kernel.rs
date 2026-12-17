@@ -1041,6 +1041,7 @@ pub trait KernelBackend: Send + Sync {
         message_limit: usize,
         entry_limit: usize,
     ) -> Result<ReadView<MessageHistoryPage>>;
+    async fn message_index(&self, session: SessionId) -> Result<ReadView<MessageIndexPage>>;
     async fn history(
         &self,
         session: SessionId,

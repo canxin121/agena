@@ -22,6 +22,7 @@ pub enum QueryResult {
     /// Domain handlers serialize their public resource at the wire boundary.
     Data(serde_json::Value),
     Parts(crate::live::SessionPartsResource),
+    MessageIndex(crate::live::SessionMessageIndexResource),
     Content(agena_domain::ContentPage),
     ContentText(agena_domain::ContentTextPage),
     Health(HealthResponse),

@@ -42,6 +42,29 @@ pub struct MessageHistoryPage {
     pub has_more: bool,
 }
 
+/// Lightweight navigation entry for one visible message/run boundary in a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageIndexEntry {
+    /// 1-based user message ordinal for user turns, or `None` for non-user runs.
+    pub ordinal: Option<u64>,
+    /// Owning user message entry ID (`COALESCE(e.message_id, e.id)`).
+    pub message_id: EntryId,
+    /// Anchor part/entry ID that starts this message or run.
+    pub anchor_part_id: EntryId,
+    /// Run ID used by `message_history` / `history_window(message_ids)` (equals `anchor_part_id`).
+    pub run_id: EntryId,
+    /// `true` for user message boundaries, `false` for assistant/system runs.
+    pub is_user: bool,
+}
+
+/// Lightweight ordered navigation index of all visible message/run boundaries in a session.
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageIndexPage {
+    pub metadata: SessionMetadata,
+    pub entries: Vec<MessageIndexEntry>,
+    pub user_message_count: u64,
+}
+
 /// A keyset position in the plain-text transcript. An anchor is resolved
 /// against the session's current membership on every read.
 #[derive(Debug, Clone, Copy)]
@@ -119,5 +142,9 @@ impl KernelReader {
             .backend
             .message_history(session, before, message_limit, entry_limit)
             .await
+    }
+    /// Lightweight ordered index of all visible message/run boundaries in the session.
+    pub async fn message_index(&self, session: SessionId) -> Result<ReadView<MessageIndexPage>> {
+        self.0.backend.message_index(session).await
     }
 }

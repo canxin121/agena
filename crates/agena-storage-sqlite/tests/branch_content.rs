@@ -1366,3 +1366,127 @@ async fn inherited_event_pages_snapshots_losses_and_sources_stop_at_the_fork_cut
 
     runtime.ports.clone().shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn history_window_raises_run_expansion_limit_and_message_index_tracks_turns() {
+    let (runtime, session, attempt, round) = fixture("sqlite::memory:").await;
+    let reader = &runtime.ports.reader;
+
+    // Emit 300 entries in a single assistant run (> 256 general cap, <= 1024 run expansion cap).
+    let mut anchor = None;
+    for idx in 0..300usize {
+        let output = round
+            .begin_text(RequestId::new(), false)
+            .await
+            .unwrap()
+            .value;
+        if anchor.is_none() {
+            anchor = Some(output.entry_id());
+        }
+        output.append(&format!("p{idx}")).await.unwrap();
+        output.finish(RequestId::new()).await.unwrap();
+    }
+    let anchor = anchor.unwrap();
+    round.finish(RequestId::new(), None, true).await.unwrap();
+    attempt
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    // Expanding a specific run allows up to 1024 entries in one round-trip.
+    let expanded = reader
+        .history_window(session, None, &[anchor.get()], 1024)
+        .await
+        .unwrap();
+    assert_eq!(expanded.entries.len(), 300);
+    assert!(!expanded.has_more);
+    assert_eq!(expanded.next, None);
+
+    // General history_window without run_ids remains clamped at 256.
+    let general = reader
+        .history_window(session, None, &[], 1024)
+        .await
+        .unwrap();
+    assert_eq!(general.entries.len(), 256);
+    assert!(general.has_more);
+    drop((expanded, general));
+
+    // Add a second user turn + assistant reply.
+    let exec2 = runtime
+        .ports
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "Second turn".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+    let user2 = exec2.message_id;
+    let attempt2 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec2.id)
+        .await
+        .unwrap()
+        .value;
+    let round2 = attempt2
+        .begin_current_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let text2 = round2
+        .begin_text(RequestId::new(), false)
+        .await
+        .unwrap()
+        .value;
+    let anchor2 = text2.entry_id();
+    text2.append("Second reply").await.unwrap();
+    text2.finish(RequestId::new()).await.unwrap();
+    round2.finish(RequestId::new(), None, true).await.unwrap();
+    attempt2
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    let index = reader.message_index(session).await.unwrap();
+    assert_eq!(index.user_message_count, 2);
+    assert_eq!(index.entries.len(), 4);
+    assert_eq!(index.entries[0].ordinal, Some(1));
+    assert!(index.entries[0].is_user);
+    assert_eq!(index.entries[0].message_id, index.entries[0].anchor_part_id);
+    assert_eq!(index.entries[1].ordinal, None);
+    assert!(!index.entries[1].is_user);
+    assert_eq!(index.entries[1].message_id, index.entries[0].message_id);
+    assert_eq!(index.entries[1].anchor_part_id, anchor);
+    assert_eq!(index.entries[1].run_id, anchor);
+    assert_eq!(index.entries[2].ordinal, Some(2));
+    assert!(index.entries[2].is_user);
+    assert_eq!(index.entries[2].message_id, user2);
+    assert_eq!(index.entries[2].anchor_part_id, user2);
+    assert_eq!(index.entries[3].ordinal, None);
+    assert!(!index.entries[3].is_user);
+    assert_eq!(index.entries[3].message_id, user2);
+    assert_eq!(index.entries[3].anchor_part_id, anchor2);
+    assert_eq!(index.entries[3].run_id, anchor2);
+    drop(index);
+
+    // Truncating at user2 removes turn 2 from the index cleanly.
+    runtime
+        .ports
+        .sessions
+        .truncate(RequestId::new(), session, user2)
+        .await
+        .unwrap();
+    let after_rewind = reader.message_index(session).await.unwrap();
+    assert_eq!(after_rewind.user_message_count, 1);
+    assert_eq!(after_rewind.entries.len(), 2);
+    assert_eq!(after_rewind.entries[0].ordinal, Some(1));
+    assert_eq!(after_rewind.entries[1].run_id, anchor);
+    drop(after_rewind);
+
+    runtime.ports.clone().shutdown().await.unwrap();
+}

@@ -245,6 +245,31 @@ pub struct SessionPartsResource {
     pub page: super::pagination::PageInfo,
 }
 
+/// Lightweight navigation entry for one user or assistant message boundary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessageIndexEntryResource {
+    /// 1-based user message ordinal for user turns; omitted on non-user runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u64>,
+    /// Owning user message ID (equals `anchor_part_id` on user turns).
+    pub message_id: i64,
+    /// Anchor part ID that starts this message or run.
+    pub anchor_part_id: i64,
+    /// Run ID used with `/runs` and `/parts?run_ids=...`.
+    pub run_id: i64,
+    /// `"user"` for user turns, `"assistant"` for model/system runs.
+    pub role: String,
+}
+
+/// Lightweight ordered navigation index of all visible message boundaries in a session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionMessageIndexResource {
+    pub session_id: i64,
+    pub version: i64,
+    pub user_message_count: u64,
+    pub entries: Vec<MessageIndexEntryResource>,
+}
+
 /// A committed Part or session mutation. This observer
 /// notification is never persisted, replayed, or assigned a global sequence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

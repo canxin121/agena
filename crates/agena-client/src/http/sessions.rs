@@ -911,6 +911,22 @@ impl AgenaClient {
         part_limit: u64,
         cursor: Option<&str>,
     ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
+        self.session_run_window_until(session_id, limit, part_limit, cursor, None, None)
+            .await
+    }
+
+    /// Read bounded run membership windows, optionally paging older runs until
+    /// `until_part_id` or `until_user_message_ordinal` is included (capped at
+    /// 64 runs per request).
+    pub async fn session_run_window_until(
+        &self,
+        session_id: i64,
+        limit: u64,
+        part_limit: u64,
+        cursor: Option<&str>,
+        until_part_id: Option<i64>,
+        until_user_message_ordinal: Option<u64>,
+    ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
         let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/runs"));
         {
             let mut query = url.query_pairs_mut();
@@ -919,11 +935,27 @@ impl AgenaClient {
             if let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) {
                 query.append_pair("cursor", cursor);
             }
+            if let Some(part_id) = until_part_id {
+                query.append_pair("until_part_id", &part_id.to_string());
+            }
+            if let Some(ordinal) = until_user_message_ordinal {
+                query.append_pair("until_user_message_ordinal", &ordinal.to_string());
+            }
         }
         let response = self
             .send_request(reqwest::Method::GET, url, None, None)
             .await?;
         self.parse_json(response).await
+    }
+
+    /// Read the lightweight ordered navigation index of all visible message
+    /// boundaries in `session_id`.
+    pub async fn session_message_index(
+        &self,
+        session_id: i64,
+    ) -> Result<agena_api::live::SessionMessageIndexResource, ClientError> {
+        self.get_json(&format!("/api/v1/sessions/{session_id}/message-index"))
+            .await
     }
 
     /// Read a bounded child range in one or more runs. Visual grouping is

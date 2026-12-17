@@ -1799,6 +1799,21 @@ impl KernelBackend for Backend {
         let bytes = modeled_read_bytes(&value)?;
         self.wrap_read(session, value, bytes)
     }
+    async fn message_index(&self, session: SessionId) -> Result<ReadView<MessageIndexPage>> {
+        let _permit = self
+            .content_reads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| KernelError::Busy)?;
+        let value = history_views::message_index(
+            self.reader.get_sqlite_connection_pool(),
+            session,
+            self.live.diagnostics(),
+        )
+        .await?;
+        let bytes = modeled_read_bytes(&value)?;
+        self.wrap_read(session, value, bytes)
+    }
     async fn history(
         &self,
         session: SessionId,

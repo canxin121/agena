@@ -17,6 +17,12 @@ pub struct RunWindowQuery {
     /// UI language for human headlines. Stored part data stays English.
     #[serde(default)]
     pub locale: Option<String>,
+    /// Continue fetching older runs until this part/entry ID is included (capped at 64 runs).
+    #[serde(default)]
+    pub until_part_id: Option<i64>,
+    /// Continue fetching older runs until this 1-based user message ordinal is included (capped at 64 runs).
+    #[serde(default)]
+    pub until_user_message_ordinal: Option<u64>,
 }
 
 /// HTTP handler returning a paginated list of runs recorded for a session.
@@ -46,11 +52,30 @@ pub async fn read_session_runs(
                 .transpose()
                 .map_err(|_| ServerError::bad_request("Unknown Part section."))?
                 .unwrap_or_default(),
+            until_part_id: query.until_part_id,
+            until_user_message_ordinal: query.until_user_message_ordinal,
         })
         .await?;
     agena_application::part_locale::localize_part_headlines(
         &mut resource.parts,
         query.locale.as_deref(),
     );
+    read.json(resource).await
+}
+
+/// HTTP handler returning the lightweight ordered navigation index of all
+/// visible message boundaries in a session.
+pub async fn read_session_message_index(
+    crate::state::SessionScope(state): crate::state::SessionScope,
+    Path(session_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<impl axum::response::IntoResponse, ServerError> {
+    let read =
+        crate::revisions::ConditionalRead::new(&state, &format!("session:{session_id}:parts"))
+            .await?;
+    if let Some(response) = read.not_modified(&headers) {
+        return Ok(response);
+    }
+    let resource = state.application().read_message_index(session_id).await?;
     read.json(resource).await
 }

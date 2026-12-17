@@ -29,8 +29,8 @@ mod history_views;
 mod prompt;
 mod read;
 pub use history_views::{
-    MessageHistoryPage, MessageHistorySummary, OwnedToolCursor, OwnedToolPage, TranscriptPage,
-    TranscriptPosition,
+    MessageHistoryPage, MessageHistorySummary, MessageIndexEntry, MessageIndexPage,
+    OwnedToolCursor, OwnedToolPage, TranscriptPage, TranscriptPosition,
 };
 mod snapshot;
 pub use prompt::{PromptEntry, PromptReplay, PromptTool, PromptView};

@@ -45,6 +45,10 @@ pub(crate) fn routes() -> Router<AppState> {
             get(rest::list_session_parts),
         )
         .route("/sessions/{session_id}/runs", get(rest::read_session_runs))
+        .route(
+            "/sessions/{session_id}/message-index",
+            get(rest::read_session_message_index),
+        )
         .route("/sessions/{session_id}/plan", get(rest::get_session_plan))
         .route("/sessions/{session_id}/cost", get(rest::get_session_cost))
         .route(

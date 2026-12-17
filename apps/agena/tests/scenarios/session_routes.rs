@@ -408,3 +408,125 @@ async fn acp_session_permission_updates_rules_export_and_agent_routes() -> TestR
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_runs_targeted_window_and_message_index_routes() -> TestResult {
+    fixture()
+        .case_timeout(Duration::from_secs(90))
+        .run(|case| async move {
+            let user = case.user().new_session().await?;
+            for turn in 1..=4 {
+                let prompt = format!("Turn {turn} prompt");
+                let reply = format!("Turn {turn} reply");
+                let step = case
+                    .model()
+                    .expect(RequestMatch::user_text(&prompt))
+                    .reply(Reply::text(&reply));
+                user.send(&prompt)
+                    .await?
+                    .wait_settled()
+                    .await?
+                    .assert_succeeded()?;
+                step.finished().await?;
+            }
+
+            let sid = user.id();
+            let client = case.client().await;
+            let http = case.http().await;
+
+            // 1. Lightweight message navigation index returns all 4 user + 4 assistant turns.
+            let index = client.session_message_index(sid).await?;
+            assert_eq!(index.session_id, sid);
+            assert_eq!(index.user_message_count, 4);
+            assert_eq!(index.entries.len(), 8);
+            let user_entries: Vec<_> = index
+                .entries
+                .iter()
+                .filter(|entry| entry.role == "user")
+                .collect();
+            assert_eq!(user_entries.len(), 4);
+            for (idx, entry) in user_entries.iter().enumerate() {
+                assert_eq!(entry.ordinal, Some((idx + 1) as u64));
+                assert_eq!(entry.message_id, entry.anchor_part_id);
+                assert_eq!(entry.run_id, entry.anchor_part_id);
+            }
+            let assistant_entries: Vec<_> = index
+                .entries
+                .iter()
+                .filter(|entry| entry.role == "assistant")
+                .collect();
+            assert_eq!(assistant_entries.len(), 4);
+            for (idx, entry) in assistant_entries.iter().enumerate() {
+                assert_eq!(entry.ordinal, None);
+                assert_eq!(entry.message_id, user_entries[idx].message_id);
+                assert_eq!(entry.run_id, entry.anchor_part_id);
+            }
+
+            // 2. Initial bounded window loads only the newest 2 runs (turn 4).
+            let newest = client.session_run_window(sid, 2, 32, None).await?;
+            assert_eq!(newest.runs.len(), 2);
+            assert_eq!(newest.user_message_count, Some(4));
+            assert!(newest.page.has_more);
+            let cursor = newest
+                .page
+                .next_cursor
+                .as_deref()
+                .context("newest run window missing next_cursor")?;
+
+            // 3. Targeted fetch by until_part_id (turn 2 assistant anchor) stops once included.
+            let turn2_assistant_id = assistant_entries[1].anchor_part_id;
+            let until_turn2 = client
+                .session_run_window_until(sid, 1, 32, Some(cursor), Some(turn2_assistant_id), None)
+                .await?;
+            assert!(
+                until_turn2
+                    .runs
+                    .iter()
+                    .any(|r| r.run_id == turn2_assistant_id)
+            );
+            assert!(
+                until_turn2
+                    .parts
+                    .iter()
+                    .any(|p| p.part_id == turn2_assistant_id)
+            );
+            assert!(
+                !until_turn2
+                    .runs
+                    .iter()
+                    .any(|r| r.run_id == user_entries[0].run_id),
+                "should stop before fetching turn 1"
+            );
+            assert!(until_turn2.page.has_more);
+
+            // 4. Targeted fetch by until_user_message_ordinal=1 fetches continuously back to turn 1.
+            let until_first = client
+                .session_run_window_until(sid, 1, 32, Some(cursor), None, Some(1))
+                .await?;
+            assert_eq!(until_first.runs.len(), 6);
+            assert!(!until_first.page.has_more);
+            assert_eq!(until_first.runs[0].run_id, user_entries[0].run_id);
+            assert_eq!(until_first.page.returned, 6);
+
+            // 5. Higher-capacity run_ids parts fetch (limit=1024) succeeds cleanly.
+            let run_parts = client
+                .session_run_parts_window(sid, &[assistant_entries[3].run_id], 1024, None)
+                .await?;
+            assert!(!run_parts.parts.is_empty());
+            assert!(!run_parts.page.has_more);
+
+            // 6. Invalid target query params return 400 Bad Request.
+            for bad_query in [
+                "until_part_id=0",
+                "until_user_message_ordinal=0",
+                "until_part_id=1&until_user_message_ordinal=1",
+            ] {
+                let response = http
+                    .get(&format!("/api/v1/sessions/{sid}/runs?{bad_query}"))
+                    .await?;
+                assert_eq!(response.status, StatusCode::BAD_REQUEST, "{bad_query}");
+            }
+            Ok(())
+        })
+        .await
+}

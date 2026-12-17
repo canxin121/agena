@@ -323,6 +323,7 @@
 //! | GET | `/api/v1/sessions/{session_id}/inline-ui/{reference}` | `read_inline_ui_reference()` |
 //! | GET | `/api/v1/sessions/{session_id}/parts/{part_id}/tool-sections/{section}` | `get_session_tool_detail()` |
 //! | GET | `/api/v1/sessions/{session_id}/runs` | `read_session_runs()` |
+//! | GET | `/api/v1/sessions/{session_id}/message-index` | `read_session_message_index()` |
 //! | GET | `/api/v1/sessions/{session_id}/changes/stream` | `stream_session_changes()` |
 //! | POST | `/api/v1/sessions/{session_id}/messages` | `submit_message()` |
 //! | POST | `/api/v1/sessions/{session_id}/continue` | `continue_run()` |
@@ -412,6 +413,7 @@
 //! | GET | `/sessions/{session_id}/prompts/preview` | `get_session_prompt_preview()` |
 //! | GET | `/sessions/{session_id}/parts` | `list_session_parts()` |
 //! | GET | `/sessions/{session_id}/runs` | `read_session_runs()` |
+//! | GET | `/sessions/{session_id}/message-index` | `read_session_message_index()` |
 //! | GET | `/sessions/{session_id}/plan` | `get_session_plan()` |
 //! | GET | `/sessions/{session_id}/cost` | `get_session_cost()` |
 //! | GET | `/sessions/{session_id}/file-changes` | `get_session_file_changes()` |

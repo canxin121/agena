@@ -16,6 +16,7 @@ pub enum Query {
     Server(crate::server_control::ServerQuery),
     ReadParts(ReadPartsParams),
     ReadRuns(ReadRunsParams),
+    ReadMessageIndex(GetSessionParams),
     ReadContent(super::content::ReadContentParams),
     ReadContentText(super::content::ReadContentTextParams),
     Health,
@@ -97,6 +98,16 @@ pub struct ReadRunsParams {
     pub part_limit: Option<u64>,
     #[serde(default)]
     pub sections: Vec<super::live::ToolDetailSection>,
+    /// Optional target part/entry ID: when provided, fetches older runs
+    /// continuously until the run containing this part is included (capped at
+    /// 64 runs per request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_part_id: Option<i64>,
+    /// Optional 1-based user message ordinal target: when provided, fetches
+    /// older runs continuously until that user message turn is included (capped
+    /// at 64 runs per request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_user_message_ordinal: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +244,7 @@ impl Query {
             | Query::GetPermissionRule(_) => None,
             Query::ReadParts(params) => Some(params.session_id),
             Query::ReadRuns(params) => Some(params.session_id),
+            Query::ReadMessageIndex(params) => Some(params.session_id),
             Query::ReadContent(params) => Some(params.session_id),
             Query::ReadContentText(params) => Some(params.session_id),
             Query::GetSession(params)
@@ -270,5 +282,60 @@ mod provider_query_contract_tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn read_runs_and_message_index_wire_contracts_are_backwards_compatible() {
+        // Legacy ReadRuns payload without optional target fields still deserializes cleanly
+        // and omits absent optional fields when serialized.
+        let legacy: ReadRunsParams = serde_json::from_value(json!({
+            "session_id": 7,
+            "limit": 8,
+            "part_limit": 32
+        }))
+        .unwrap();
+        assert_eq!(legacy.until_part_id, None);
+        assert_eq!(legacy.until_user_message_ordinal, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("until_part_id").is_none());
+        assert!(serialized.get("until_user_message_ordinal").is_none());
+
+        // Targeted ReadRuns payload round-trips cleanly.
+        let targeted: ReadRunsParams = serde_json::from_value(json!({
+            "session_id": 7,
+            "cursor": "abc",
+            "until_part_id": 42
+        }))
+        .unwrap();
+        assert_eq!(targeted.until_part_id, Some(42));
+        assert_eq!(targeted.until_user_message_ordinal, None);
+
+        let by_ordinal: ReadRunsParams = serde_json::from_value(json!({
+            "session_id": 7,
+            "until_user_message_ordinal": 3
+        }))
+        .unwrap();
+        assert_eq!(by_ordinal.until_part_id, None);
+        assert_eq!(by_ordinal.until_user_message_ordinal, Some(3));
+
+        // ReadMessageIndex query round-trips and reports its session_id.
+        let index_query: Query = serde_json::from_value(json!({
+            "method": "read_message_index",
+            "params": {"session_id": 9}
+        }))
+        .unwrap();
+        assert_eq!(index_query.session_id(), Some(9));
+
+        // MessageIndexEntryResource omits ordinal when None.
+        let assistant_entry = crate::live::MessageIndexEntryResource {
+            ordinal: None,
+            message_id: 10,
+            anchor_part_id: 11,
+            run_id: 11,
+            role: "assistant".to_owned(),
+        };
+        let entry_json = serde_json::to_value(&assistant_entry).unwrap();
+        assert!(entry_json.get("ordinal").is_none());
+        assert_eq!(entry_json["run_id"], 11);
     }
 }

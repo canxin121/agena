@@ -4,7 +4,10 @@ use crate::{
     pagination::{decode_cursor, encode_cursor},
 };
 use agena_api::{
-    live::{RunSummaryResource, SessionPartsResource, ToolDetailSection},
+    live::{
+        MessageIndexEntryResource, RunSummaryResource, SessionMessageIndexResource,
+        SessionPartsResource, ToolDetailSection,
+    },
     part::PartResource,
     queries::{ReadPartsParams, ReadRunsParams},
 };
@@ -1121,12 +1124,17 @@ impl Application {
         let session = crate::kernel_session_id(request.session_id)?;
         let reader = &self.session_kernel()?.reader;
         let page = if request.ids.is_empty() {
+            let max_limit = if request.run_ids.is_empty() {
+                256
+            } else {
+                1024
+            };
             reader
                 .history_window(
                     session,
                     decode_part_cursor(request.session_id, request.cursor.as_deref())?,
                     &request.run_ids,
-                    request.limit.unwrap_or(64).clamp(1, 256) as usize,
+                    request.limit.unwrap_or(64).clamp(1, max_limit) as usize,
                 )
                 .await
         } else {
@@ -1170,38 +1178,125 @@ impl Application {
     }
 
     /// Reads a paginated slice of run summaries for a session.
+    ///
+    /// When `until_part_id` or `until_user_message_ordinal` is specified,
+    /// continues paging older runs until the target is included (capped at 64
+    /// runs and 2048 parts per request) and returns a single contiguous
+    /// `SessionPartsResource`.
     pub async fn read_runs(
         &self,
         request: ReadRunsParams,
     ) -> Result<SessionPartsResource, ApplicationError> {
+        const MAX_TARGETED_RUNS: usize = 64;
+        const MAX_TARGETED_PARTS: usize = 2048;
+
+        if request.until_part_id.is_some() && request.until_user_message_ordinal.is_some() {
+            return Err(ApplicationError::bad_request(
+                "Cannot combine until_part_id and until_user_message_ordinal.",
+            ));
+        }
+        if request.until_part_id.is_some_and(|id| id <= 0) {
+            return Err(ApplicationError::bad_request(
+                "Invalid target part identity.",
+            ));
+        }
+        if request.until_user_message_ordinal == Some(0) {
+            return Err(ApplicationError::bad_request(
+                "Target user message ordinal must be at least 1.",
+            ));
+        }
+
         let session = crate::kernel_session_id(request.session_id)?;
         let reader = &self.session_kernel()?.reader;
-        let page = reader
-            .message_history(
-                session,
-                decode_part_cursor(request.session_id, request.cursor.as_deref())?,
-                request.limit.unwrap_or(8).clamp(1, 32) as usize,
-                request.part_limit.unwrap_or(32).clamp(1, 128) as usize,
-            )
-            .await
-            .map_err(crate::kernel_error)?;
-        let mut parts = Vec::with_capacity(page.entries.len());
-        for entry in &page.entries {
-            parts.push(
-                self.project_entry(
-                    request.session_id,
-                    entry,
-                    requested_sections(&request.sections),
-                )
-                .await?,
-            );
+        let initial_cursor = decode_part_cursor(request.session_id, request.cursor.as_deref())?;
+        let page_limit = request.limit.unwrap_or(8).clamp(1, 32) as usize;
+        let part_limit = request.part_limit.unwrap_or(32).clamp(1, 128) as usize;
+        let sections = requested_sections(&request.sections);
+
+        let target: Option<(i64, i64)> = if let Some(ordinal) = request.until_user_message_ordinal {
+            let index = reader
+                .message_index(session)
+                .await
+                .map_err(crate::kernel_error)?;
+            index
+                .entries
+                .iter()
+                .find(|entry| entry.ordinal == Some(ordinal))
+                .map(|entry| (entry.anchor_part_id.get(), entry.run_id.get()))
+        } else if let Some(part_id) = request.until_part_id {
+            let lookup = reader
+                .history_by_ids(session, &[part_id])
+                .await
+                .map_err(crate::kernel_error)?;
+            lookup.entries.first().map(|entry| {
+                let run_id = entry.response_entry_id.unwrap_or(entry.id).get();
+                (part_id, run_id)
+            })
+        } else {
+            None
+        };
+
+        let mut pages = Vec::new();
+        let mut cursor = initial_cursor;
+        let mut total_runs = 0usize;
+        let mut total_parts = 0usize;
+        loop {
+            let remaining_runs = if target.is_some() {
+                MAX_TARGETED_RUNS.saturating_sub(total_runs)
+            } else {
+                page_limit
+            };
+            if remaining_runs == 0 {
+                break;
+            }
+            let chunk_limit = page_limit.min(remaining_runs);
+            let page = reader
+                .message_history(session, cursor, chunk_limit, part_limit)
+                .await
+                .map_err(crate::kernel_error)?;
+            let found = target.is_some_and(|(target_part_id, target_run_id)| {
+                page.entries
+                    .iter()
+                    .any(|entry| entry.id.get() == target_part_id)
+                    || page
+                        .messages
+                        .iter()
+                        .any(|message| message.id.get() == target_run_id)
+            });
+            total_runs += page.messages.len();
+            total_parts += page.entries.len();
+            let has_more = page.has_more;
+            let next = page.next;
+            pages.push(page);
+            if target.is_none()
+                || found
+                || !has_more
+                || next.is_none()
+                || total_parts >= MAX_TARGETED_PARTS
+            {
+                break;
+            }
+            cursor = next;
         }
-        append_execution_failures(reader, session, &page.entries, &mut parts).await?;
-        let runs = page
-            .messages
-            .iter()
-            .map(|message| {
-                Ok(RunSummaryResource {
+
+        let version = pages[0].metadata.metadata_version.get();
+        let user_message_count = pages[0].user_message_count;
+        let oldest = pages.last().expect("at least one page is fetched");
+        let has_more = oldest.has_more;
+        let next_cursor = encode_part_cursor(request.session_id, oldest.next)?;
+
+        let mut parts = Vec::with_capacity(total_parts);
+        let mut runs = Vec::with_capacity(total_runs);
+        for page in pages.iter().rev() {
+            for entry in &page.entries {
+                parts.push(
+                    self.project_entry(request.session_id, entry, sections)
+                        .await?,
+                );
+            }
+            append_execution_failures(reader, session, &page.entries, &mut parts).await?;
+            for message in &page.messages {
+                runs.push(RunSummaryResource {
                     run_id: message.id.get(),
                     part_count: message.entry_count,
                     page: agena_api::pagination::PageInfo {
@@ -1210,21 +1305,58 @@ impl Application {
                         next_cursor: encode_part_cursor(request.session_id, message.next)?,
                         ..Default::default()
                     },
-                })
-            })
-            .collect::<Result<Vec<_>, ApplicationError>>()?;
+                });
+            }
+        }
+
+        let returned = runs.len() as u64;
         Ok(SessionPartsResource {
             session_id: request.session_id,
-            version: page.metadata.metadata_version.get(),
+            version,
             parts,
             runs,
-            user_message_count: Some(page.user_message_count),
+            user_message_count: Some(user_message_count),
             page: agena_api::pagination::PageInfo {
-                returned: page.messages.len() as u64,
-                has_more: page.has_more,
-                next_cursor: encode_part_cursor(request.session_id, page.next)?,
+                returned,
+                has_more,
+                next_cursor,
                 ..Default::default()
             },
+        })
+    }
+
+    /// Reads the lightweight ordered navigation index of all visible message
+    /// boundaries in a session.
+    pub async fn read_message_index(
+        &self,
+        session_id: i64,
+    ) -> Result<SessionMessageIndexResource, ApplicationError> {
+        let session = crate::kernel_session_id(session_id)?;
+        let reader = &self.session_kernel()?.reader;
+        let page = reader
+            .message_index(session)
+            .await
+            .map_err(crate::kernel_error)?;
+        let entries = page
+            .entries
+            .iter()
+            .map(|entry| MessageIndexEntryResource {
+                ordinal: entry.ordinal,
+                message_id: entry.message_id.get(),
+                anchor_part_id: entry.anchor_part_id.get(),
+                run_id: entry.run_id.get(),
+                role: if entry.is_user {
+                    "user".to_owned()
+                } else {
+                    "assistant".to_owned()
+                },
+            })
+            .collect();
+        Ok(SessionMessageIndexResource {
+            session_id,
+            version: page.metadata.metadata_version.get(),
+            user_message_count: page.user_message_count,
+            entries,
         })
     }
 }

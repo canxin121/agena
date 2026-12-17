@@ -255,6 +255,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(rest::read_session_runs),
         )
         .route(
+            "/api/v1/sessions/{session_id}/message-index",
+            get(rest::read_session_message_index),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/changes/stream",
             get(rest::stream_session_changes),
         )

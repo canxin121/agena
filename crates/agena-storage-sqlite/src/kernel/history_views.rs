@@ -359,7 +359,13 @@ pub(super) async fn history_window(
     if message_ids.len() > 32 || message_ids.iter().any(|id| *id <= 0) {
         return Err(invalid("invalid message selection"));
     }
-    let limit = limit.clamp(1, 256);
+    let max_limit = if message_ids.is_empty() { 256 } else { 1024 };
+    let limit = limit.clamp(1, max_limit);
+    let max_bytes = if message_ids.is_empty() {
+        1024 * 1024
+    } else {
+        4 * 1024 * 1024
+    };
     let mut tx = pool.begin().await.map_err(storage)?;
     let metadata = reads::metadata(&mut tx, session).await?;
     validate(&mut tx, session, &metadata, before).await?;
@@ -375,7 +381,7 @@ pub(super) async fn history_window(
         let charge = usize::try_from(body_bytes)
             .map_err(storage)?
             .saturating_add(512);
-        if selected.len() == limit || bytes.saturating_add(charge) > 1024 * 1024 {
+        if selected.len() == limit || bytes.saturating_add(charge) > max_bytes {
             has_more = true;
             break;
         }
@@ -546,6 +552,51 @@ pub(super) async fn message_history(
         user_message_count: user_message_count as u64,
         next,
         has_more,
+    })
+}
+
+pub(super) async fn message_index(
+    pool: &SqlitePool,
+    session: SessionId,
+    diagnostics: &KernelDiagnostics,
+) -> Result<MessageIndexPage> {
+    let mut tx = pool.begin().await.map_err(storage)?;
+    let metadata = reads::metadata(&mut tx, session).await?;
+    let rows: Vec<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT owner_entry_id, entry_id, is_user
+         FROM agena_session_runs
+         WHERE session_id=?
+         ORDER BY owner_entry_id ASC, entry_id ASC",
+    )
+    .bind(session.get())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(sql_error)?;
+    metrics::add(&diagnostics.0.history_queries, 2);
+    metrics::add(&diagnostics.0.history_candidate_rows, rows.len());
+    let mut entries = Vec::with_capacity(rows.len());
+    let mut user_ordinal = 0u64;
+    for (owner_entry_id, entry_id, is_user) in rows {
+        let ordinal = if is_user {
+            user_ordinal += 1;
+            Some(user_ordinal)
+        } else {
+            None
+        };
+        let message_id = EntryId::try_from(owner_entry_id).map_err(storage)?;
+        let anchor_part_id = EntryId::try_from(entry_id).map_err(storage)?;
+        entries.push(MessageIndexEntry {
+            ordinal,
+            message_id,
+            anchor_part_id,
+            run_id: anchor_part_id,
+            is_user,
+        });
+    }
+    Ok(MessageIndexPage {
+        metadata,
+        entries,
+        user_message_count: user_ordinal,
     })
 }
 

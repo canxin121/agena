@@ -109,7 +109,14 @@ const showForkAction = computed(
 const showRevertAction = computed(
   () => role.value === 'user' && (props.canRevertMessage ? props.canRevertMessage(messageId.value) : true),
 )
-const messageNodeKey = computed(() => `message:${messageId.value}`)
+const messageNodeKey = computed(() => `msg:${messageId.value}`)
+const foldNodeKey = computed(() => `fold:${messageId.value}`)
+function partNodeKey(part: TranscriptDisplayPart): string {
+  return `part:${part.id || part.key}`
+}
+function rowTranscriptKey(row: TranscriptRow): string {
+  return row.kind === 'part' ? partNodeKey(row.part) : foldNodeKey.value
+}
 const runStatus = computed(() =>
   partStatusPresentation(String(props.message.info.runState || props.message.info.finish || '')),
 )
@@ -306,7 +313,7 @@ function selectMessageNode(event: PointerEvent) {
 // following its newest parts unless its own load controls asked for more.
 function togglePart(part: TranscriptDisplayPart) {
   emit('revealParts')
-  emit('nodeSelect', part.key)
+  emit('nodeSelect', partNodeKey(part))
   emit('partToggle', part, !props.isPartExpanded(part))
 }
 
@@ -329,7 +336,7 @@ function revealActivitySummary(
     requestedFoldKey.value = transcriptFoldKey(props.sessionId || '', row.fold)
     emit('foldExpand', row.fold, all)
   }
-  emit('nodeSelect', row.key)
+  emit('nodeSelect', rowTranscriptKey(row))
 }
 
 function revealSummary(row: Extract<TranscriptRow, { kind: 'summary' }>, all = false) {
@@ -378,7 +385,7 @@ function collapseParts() {
   emit('revealParts')
   visibility.value.count = undefined
   visibility.value.keepOpen = false
-  emit('nodeSelect', summaryKey.value)
+  emit('nodeSelect', foldNodeKey.value)
 }
 
 function restoreSummaryControlFocusAfterUpdate() {
@@ -402,7 +409,7 @@ function selectPartRow(row: TranscriptRow) {
   // controls change the part window, so a tap on the reply text (or on an
   // already expanded part) can no longer pin every later part visible.
   emit('revealParts')
-  emit('nodeSelect', row.key)
+  emit('nodeSelect', rowTranscriptKey(row))
 }
 
 function handlePartControlsKeydown(event: KeyboardEvent) {
@@ -433,7 +440,6 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
     ref="articleRef"
     :id="`${pane?.windowId.value || 'page'}-msg-${messageId}`"
     class="group/message relative min-w-0 scroll-mt-16 rounded-lg px-1 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    style="content-visibility: auto; contain-intrinsic-size: auto 120px"
     :class="[searchMatch(messageNodeKey) ? 'ring-1 ring-inset ring-amber-400/55' : '']"
     data-transcript-node="message"
     :data-transcript-key="messageNodeKey"
@@ -445,7 +451,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
     @pointerdown="selectMessageNode"
     @focus="$emit('nodeSelect', messageNodeKey)"
   >
-    <header class="flex min-h-5 items-center gap-2 px-1 text-[11px] text-muted-foreground">
+    <header class="flex min-h-6 items-center gap-2 px-1 text-[11px] text-muted-foreground">
       <span
         class="min-w-0 max-w-[60%] truncate font-semibold"
         :title="senderDetails || undefined"
@@ -478,7 +484,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
 
       <div
         v-if="role === 'user' || role === 'assistant'"
-        class="flex h-6 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
+        class="flex h-6 shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
         data-transcript-chrome="true"
       >
         <template v-if="actionsMounted">
@@ -661,9 +667,9 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
         v-for="row in transcriptRows"
         :key="row.key"
         class="min-w-0 scroll-mt-20 rounded-md px-1"
-        :class="[searchMatch(row.key) ? 'ring-1 ring-inset ring-amber-400/55' : '']"
+        :class="[searchMatch(rowTranscriptKey(row)) ? 'ring-1 ring-inset ring-amber-400/55' : '']"
         data-transcript-node="part"
-        :data-transcript-key="row.key"
+        :data-transcript-key="rowTranscriptKey(row)"
         :data-message-id="messageId"
         :data-part-id="row.kind === 'part' ? row.part.id : undefined"
         :data-part-kind="row.kind === 'part' ? row.part.kind : 'activity_summary'"
@@ -677,7 +683,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
         "
         tabindex="-1"
         @pointerdown="selectPartRow(row)"
-        @focus="$emit('nodeSelect', row.key)"
+        @focus="$emit('nodeSelect', rowTranscriptKey(row))"
       >
         <div
           v-if="row.kind === 'summary'"
@@ -762,7 +768,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
           :session-id="sessionId"
           :ordinal="row.ordinal"
           @toggle="togglePart(row.part)"
-          @select="$emit('nodeSelect', row.part.key)"
+          @select="$emit('nodeSelect', rowTranscriptKey(row))"
         />
       </div>
     </div>

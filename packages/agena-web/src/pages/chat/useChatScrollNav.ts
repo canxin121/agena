@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
 
 import { usePinnedScroll } from '@/composables/chat/usePinnedScroll'
 import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
@@ -6,11 +6,12 @@ import { useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { timelineCurrentOrdinal, timelineTotal, type NavigableMessage } from './timelineOrdinal'
 import { isQueueOnlyMessage } from './conversationMessages'
 import type { MessageLike } from '@/components/chat/messageList.types'
+import type { ListMessagesOptions } from '@/stores/chat/api'
 
 type UiLike = { isCompactLayout: boolean; isCompactTouch: boolean }
 type ChatPartValue = unknown
 type ChatMessageLike = {
-  info?: { role?: string; id?: string }
+  info?: { role?: string; id?: string; userMessageOrdinal?: number }
   parts?: ChatPartValue[]
 }
 
@@ -19,8 +20,11 @@ type ChatLike = {
   messages: ChatMessageLike[]
   messagesLoading: boolean
   selectedHistory: { loading: boolean; exhausted: boolean; userMessageCount?: number | null }
-  loadOlderMessages: (sid: string) => Promise<boolean>
+  loadOlderMessages: (sid: string, options?: ListMessagesOptions) => Promise<boolean>
 }
+
+export const NAV_TARGET_TOP_OFFSET_PX = 72
+const MAX_NAV_PREV_PAGES = 3
 
 export function useChatScrollNav(opts: {
   chat: ChatLike
@@ -80,108 +84,46 @@ export function useChatScrollNav(opts: {
 
   const navIndex = ref(0)
   let navRaf: number | null = null
-  let navLockUntil = 0
-  const pendingPrevAnchorId = ref('')
-  const pendingPrevSessionId = ref('')
-
-  function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      window.setTimeout(resolve, ms)
-    })
-  }
-
-  function clearPendingPrevNavigation() {
-    pendingPrevAnchorId.value = ''
-    pendingPrevSessionId.value = ''
-  }
-
-  async function waitForHistoryLoadToSettle(sessionId: string, maxWaitMs = 1400): Promise<boolean> {
-    const sid = String(sessionId || '').trim()
-    if (!sid) return false
-
-    const startedAt = Date.now()
-    let settledTicks = 0
-    while (Date.now() - startedAt < Math.max(80, Math.floor(maxWaitMs))) {
-      if (String(chat.selectedSessionId || '').trim() !== sid) return false
-      const loading = chat.selectedHistory.loading || loadingOlder.value
-      if (loading) {
-        settledTicks = 0
-      } else {
-        settledTicks += 1
-        if (settledTicks >= 2) return true
-      }
-      await nextTick()
-      await sleep(24)
-    }
-
-    return !chat.selectedHistory.loading && !loadingOlder.value
-  }
+  let navRequestGeneration = 0
+  let navPrevInFlight = false
 
   function messageElId(messageId: string) {
     return `${pane?.windowId.value || 'page'}-msg-${messageId}`
   }
 
-  function scrollToMessageId(messageId: string, behavior: ScrollBehavior = 'smooth') {
-    const el = document.getElementById(messageElId(messageId))
-    if (!el) return
-    el.scrollIntoView({ behavior, block: 'center' })
+  function resolveMessageElement(messageId: string): HTMLElement | null {
+    if (typeof document !== 'undefined') {
+      const byId = document.getElementById(messageElId(messageId))
+      if (byId) return byId
+    }
+    const scroller = scrollEl.value
+    if (scroller) {
+      const escaped =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(messageId)
+          : messageId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      return scroller.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`)
+    }
+    return null
   }
 
-  async function tryResolvePendingPrevNavigation(behavior: ScrollBehavior = 'smooth'): Promise<boolean> {
-    const sid = String(pendingPrevSessionId.value || '').trim()
-    const anchorId = String(pendingPrevAnchorId.value || '').trim()
-    if (!sid || !anchorId) return false
-
-    if (String(chat.selectedSessionId || '').trim() !== sid) {
-      clearPendingPrevNavigation()
-      return false
-    }
-
-    if (chat.selectedHistory.loading || loadingOlder.value) return false
-
-    await nextTick()
-    const ids = navigableMessageIds.value
-    const idx = ids.indexOf(anchorId)
-    if (idx < 0) {
-      clearPendingPrevNavigation()
-      return false
-    }
-    if (idx <= 0) {
-      if (chat.selectedHistory.exhausted) {
-        clearPendingPrevNavigation()
-      }
-      return false
-    }
-
-    const target = ids[idx - 1]
-    if (!target) return false
-
-    clearPendingPrevNavigation()
-    navIndex.value = idx - 1
-    suppressAutoLoadOlderUntil.value = Date.now() + 1400
-    navLockUntil = Date.now() + 1200
-    scrollToMessageId(target, behavior)
-    return true
-  }
-
-  function updateNavIndexFromScroll(scrollEl: HTMLElement | null) {
-    if (navRaf) return
+  function updateNavIndexFromScroll(el: HTMLElement | null) {
+    if (navRaf !== null) return
     navRaf = window.requestAnimationFrame(() => {
       navRaf = null
-      if (Date.now() < navLockUntil) return
-      const el = scrollEl
+      if (viewportMode.value === 'navigating_to_target' || navPrevInFlight) return
       if (!el) return
       const ids = navigableMessageIds.value
       if (!ids.length) return
 
-      // Choose the message closest to the viewport center.
-      // This stays stable with scrollIntoView({block:'center'}) and avoids index "flipping".
-      const targetY = el.getBoundingClientRect().top + el.clientHeight / 2
-      const center = (i: number) => {
-        const node = document.getElementById(messageElId(ids[i]!))
+      // Compare message tops against the deterministic navigation landing line
+      // (`viewportTop + NAV_TARGET_TOP_OFFSET_PX`) so jumping to a target never
+      // flips the index on the first subsequent scroll frame.
+      const targetY = el.getBoundingClientRect().top + NAV_TARGET_TOP_OFFSET_PX
+      const topOf = (i: number) => {
+        const node = resolveMessageElement(ids[i]!)
         if (!node) return Infinity
-        const bounds = node.getBoundingClientRect()
-        return bounds.top + bounds.height / 2
+        return node.getBoundingClientRect().top
       }
       // User anchors follow transcript order. Read O(log N) rectangles rather
       // than forcing every retained message to lay out on each scroll frame.
@@ -189,12 +131,14 @@ export function useChatScrollNav(opts: {
       let high = ids.length - 1
       while (low < high) {
         const middle = (low + high) >>> 1
-        if (center(middle) < targetY) low = middle + 1
+        if (topOf(middle) < targetY) low = middle + 1
         else high = middle
       }
-      navIndex.value = low > 0 && Math.abs(center(low - 1) - targetY) < Math.abs(center(low) - targetY) ? low - 1 : low
+      navIndex.value = low > 0 && Math.abs(topOf(low - 1) - targetY) < Math.abs(topOf(low) - targetY) ? low - 1 : low
     })
   }
+
+  let pendingOlderOptions: ListMessagesOptions | undefined
 
   const pinned = usePinnedScroll({
     bottomThresholdPx: 140,
@@ -214,7 +158,9 @@ export function useChatScrollNav(opts: {
     loadOlder: async () => {
       const sid = chat.selectedSessionId
       if (!sid) return false
-      return await chat.loadOlderMessages(sid)
+      const options = pendingOlderOptions
+      pendingOlderOptions = undefined
+      return options ? await chat.loadOlderMessages(sid, options) : await chat.loadOlderMessages(sid)
     },
   })
 
@@ -222,17 +168,27 @@ export function useChatScrollNav(opts: {
     scrollEl,
     contentEl,
     bottomEl,
+    viewportMode,
     isAtBottom,
     pendingInitialScrollSessionId,
-    suppressAutoLoadOlderUntil,
     requestInitialScroll,
     scrollToBottom,
     scheduleScrollToBottom,
     scrollToBottomOnceAfterLoad,
     loadOlderAndPreserveViewport,
+    runWithAnchorLock,
+    enterAnchoredReading,
+    navigateToTarget,
+    handleUserScrollIntent,
     handleScroll,
     handleWheel,
   } = pinned
+
+  function scrollToMessageId(messageId: string): boolean {
+    return navigateToTarget(() => resolveMessageElement(messageId), {
+      topOffsetPx: NAV_TARGET_TOP_OFFSET_PX,
+    })
+  }
 
   const navBottomOffset = computed(() => {
     const base = ui.isCompactTouch ? 96 : 112
@@ -247,123 +203,127 @@ export function useChatScrollNav(opts: {
   const navTotalLabel = computed(() => String(navTotal.value))
 
   /**
-   * Absolute 1-based position of the user message closest to the viewport
-   * centre. `navIndex` is only a position inside the loaded window, which is
-   * the newest suffix of the conversation; the server ordinal is what turns it
-   * into a true conversation index. When an ordinal has not arrived yet the
+   * Absolute 1-based position of the user message aligned with the viewport
+   * reading line. `navIndex` is only a position inside the loaded window, which
+   * is the newest suffix of the conversation; the server ordinal is what turns
+   * it into a true conversation index. When an ordinal has not arrived yet the
    * same value is derived from the authoritative total instead.
    */
   const navCurrentOrdinal = computed(() =>
     timelineCurrentOrdinal(navigableMessages.value, navIndex.value, navTotal.value),
   )
 
-  function navPrev() {
-    void (async () => {
+  function navPrev(): Promise<void> {
+    return (async () => {
       const ids = navigableMessageIds.value
       if (!ids.length) return
 
-      const sid = chat.selectedSessionId
+      const sid = String(chat.selectedSessionId || '').trim()
       if (!sid) return
 
-      // At the beginning of the loaded window: try to load older history first.
-      if (navIndex.value <= 0) {
-        if (chat.selectedHistory.exhausted || chat.selectedHistory.loading) return
+      const generation = ++navRequestGeneration
 
-        const currentId = ids[0] || ''
+      // At the beginning of the loaded window: target the previous user message
+      // ordinal in a single request when available, with a bounded fallback loop
+      // if ordinal metadata is missing or the server hit its per-request run cap.
+      if (navIndex.value <= 0) {
+        if (chat.selectedHistory.exhausted || chat.selectedHistory.loading || navPrevInFlight) return
+
+        const currentEntry = navigableMessages.value[0]
+        const currentId = currentEntry?.id || ''
         if (!currentId) return
 
-        pendingPrevSessionId.value = sid
-        pendingPrevAnchorId.value = currentId
+        const targetOrdinal =
+          typeof currentEntry?.ordinal === 'number' && currentEntry.ordinal > 1 ? currentEntry.ordinal - 1 : null
+        const targetOptions: ListMessagesOptions | undefined =
+          targetOrdinal !== null ? { untilUserMessageOrdinal: targetOrdinal } : undefined
 
-        navLockUntil = Date.now() + 1200
-        suppressAutoLoadOlderUntil.value = Date.now() + 1600
+        navPrevInFlight = true
+        try {
+          for (let page = 0; page < MAX_NAV_PREV_PAGES; page += 1) {
+            if (generation !== navRequestGeneration || String(chat.selectedSessionId || '').trim() !== sid) return
 
-        const maxAutoLoads = 6
-        for (let i = 0; i < maxAutoLoads; i += 1) {
-          if (pendingPrevSessionId.value !== sid || pendingPrevAnchorId.value !== currentId) return
+            pendingOlderOptions = targetOptions
+            let ok = false
+            try {
+              ok = await loadOlderAndPreserveViewport({ bypassThrottle: true })
+            } finally {
+              pendingOlderOptions = undefined
+            }
+            await nextTick()
 
-          const ok = await loadOlderAndPreserveViewport()
-          await waitForHistoryLoadToSettle(sid, ok ? 900 : 1400)
+            if (generation !== navRequestGeneration || String(chat.selectedSessionId || '').trim() !== sid) return
 
-          if (await tryResolvePendingPrevNavigation('smooth')) return
-          if (chat.selectedHistory.exhausted) {
-            clearPendingPrevNavigation()
-            return
+            const updatedIds = navigableMessageIds.value
+            const anchorIdx = updatedIds.indexOf(currentId)
+            if (anchorIdx > 0) {
+              const targetId = updatedIds[anchorIdx - 1]
+              if (targetId) {
+                navIndex.value = anchorIdx - 1
+                scrollToMessageId(targetId)
+              }
+              return
+            }
+
+            if (!ok || chat.selectedHistory.exhausted) return
           }
-
-          if (!ok) {
-            // Consistency-degraded responses can reconcile shortly after retry.
-            void (async () => {
-              await sleep(220)
-              await waitForHistoryLoadToSettle(sid, 1200)
-              await tryResolvePendingPrevNavigation('smooth')
-            })()
-            return
-          }
-
-          // `loadOlderAndPreserveViewport()` is throttled; pause before the next
-          // attempt so one click can advance across multiple sparse pages.
-          if (i + 1 < maxAutoLoads) {
-            await sleep(920)
-          }
+        } finally {
+          navPrevInFlight = false
         }
-
         return
       }
 
-      clearPendingPrevNavigation()
       const nextIdx = Math.max(0, navIndex.value - 1)
       const id = ids[nextIdx]
       if (!id) return
       navIndex.value = nextIdx
-      navLockUntil = Date.now() + 800
-      suppressAutoLoadOlderUntil.value = Date.now() + 900
-      scrollToMessageId(id, 'smooth')
+      scrollToMessageId(id)
     })()
   }
 
   function navNext() {
-    clearPendingPrevNavigation()
+    navRequestGeneration += 1
     const ids = navigableMessageIds.value
     if (!ids.length) return
     const nextIdx = Math.min(ids.length - 1, navIndex.value + 1)
     navIndex.value = nextIdx
     const id = ids[nextIdx]
     if (!id) return
-    navLockUntil = Date.now() + 800
-    suppressAutoLoadOlderUntil.value = Date.now() + 900
-    scrollToMessageId(id, 'smooth')
+    scrollToMessageId(id)
   }
 
   watch(
-    () => [
-      pendingPrevAnchorId.value,
-      pendingPrevSessionId.value,
-      chat.selectedSessionId,
-      navigableMessageIds.value.length,
-      chat.selectedHistory.loading,
-      chat.selectedHistory.exhausted,
-    ],
+    () => chat.selectedSessionId,
     () => {
-      if (!pendingPrevAnchorId.value) return
-      void tryResolvePendingPrevNavigation('smooth')
+      navRequestGeneration += 1
     },
-    { flush: 'post' },
   )
+
+  onScopeDispose(() => {
+    navRequestGeneration += 1
+    if (navRaf !== null) {
+      window.cancelAnimationFrame(navRaf)
+      navRaf = null
+    }
+  })
 
   return {
     loadingOlder,
     scrollEl,
     contentEl,
     bottomEl,
+    viewportMode,
     isAtBottom,
     pendingInitialScrollSessionId,
-    suppressAutoLoadOlderUntil,
     requestInitialScroll,
     scrollToBottom,
     scheduleScrollToBottom,
     scrollToBottomOnceAfterLoad,
     loadOlderAndPreserveViewport,
+    runWithAnchorLock,
+    enterAnchoredReading,
+    navigateToTarget,
+    handleUserScrollIntent,
     handleScroll,
     handleWheel,
     navigableMessageIds,

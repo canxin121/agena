@@ -1055,7 +1055,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
     }
   })
 
-  async function loadOlderMessages(sessionId: string) {
+  async function loadOlderMessages(sessionId: string, options?: chatApi.ListMessagesOptions) {
     const sid = (sessionId || '').trim()
     if (!sid) return false
 
@@ -1074,7 +1074,14 @@ const useChatStoreDefinition = defineStore('chat', () => {
     historyErrorBySession.value = { ...historyErrorBySession.value, [sid]: '' }
     try {
       const cursor = historyCursorBySession.value[sid] ?? null
-      const page = await chatApi.listMessages(sid, OLDER_MESSAGE_PAGE_SIZE, cursor, DEFAULT_TRANSCRIPT_PART_PAGE_SIZE)
+      const page = await chatApi.listMessages(
+        sid,
+        OLDER_MESSAGE_PAGE_SIZE,
+        cursor,
+        DEFAULT_TRANSCRIPT_PART_PAGE_SIZE,
+        false,
+        options,
+      )
       if (generation !== transcriptCacheGeneration) return false
       if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor)) {
         throw new Error(i18n.global.t('chat.errors.historyPaginationStalled'))
@@ -1090,8 +1097,10 @@ const useChatStoreDefinition = defineStore('chat', () => {
       historyOlderLoadedBySession.value = { ...historyOlderLoadedBySession.value, [sid]: true }
       historyCursorBySession.value = { ...historyCursorBySession.value, [sid]: page.nextCursor ?? null }
       historyExhaustedBySession.value = { ...historyExhaustedBySession.value, [sid]: page.hasMore !== true }
-      // This page may have started before the current interaction snapshot.
-      void reconcileExecutionParts(sid).catch(() => scheduleSessionStatusRefresh(sid))
+      // Only reconcile if any newly loaded historical entry has pending interactions or queued state.
+      if (needsExecutionReconcileForEntries(sid, normalized)) {
+        void reconcileExecutionParts(sid).catch(() => scheduleSessionStatusRefresh(sid))
+      }
       return normalized.length > 0
     } catch (error) {
       if (generation === transcriptCacheGeneration) {
@@ -1106,6 +1115,47 @@ const useChatStoreDefinition = defineStore('chat', () => {
         historyLoadingBySession.value = { ...historyLoadingBySession.value, [sid]: false }
       }
     }
+  }
+
+  function applyMessageFoldReplacement(
+    list: MessageEntry[],
+    previous: MessageFold,
+    next: MessageFold,
+  ): MessageEntry[] {
+    return list.map((entry) => {
+      const existingFolds = entry.folds
+      if (!existingFolds?.length) return entry
+      const matches = existingFolds.some(
+        (fold) => fold.runId === previous.runId && fold.anchorPartId === previous.anchorPartId,
+      )
+      if (!matches) return entry
+      const folds = existingFolds
+        .map((fold) => (fold.runId === previous.runId && fold.anchorPartId === previous.anchorPartId ? next : fold))
+        .filter((fold) => fold.hiddenCount > 0 && Boolean(fold.nextCursor))
+      if (folds.length) return { ...entry, folds }
+      const { folds: _dropped, ...rest } = entry
+      return rest
+    })
+  }
+
+  function needsExecutionReconcileForEntries(sid: string, entries: readonly MessageEntry[]): boolean {
+    const snapshot = interactiveBySession.value[sid]
+    if (!snapshot || !entries.length) return false
+    const queue = sessionExecutionBySession.value[sid]?.queued_messages ?? []
+    const queueIds = new Set(queue.map((item) => String(item.message_id)))
+    return entries.some((entry) => {
+      if (entry.info.role === 'user' && entry.info.runState === 'pending' && !queueIds.has(entry.info.id)) {
+        return true
+      }
+      return entry.parts.some((part) =>
+        pendingPartInteractions(part).some(
+          (request) =>
+            !snapshot.requests.some(
+              (pending) => pending.kind === request.kind && pending.requestId === request.requestId,
+            ),
+        ),
+      )
+    })
   }
 
   async function loadFoldedActivity(
@@ -1124,9 +1174,14 @@ const useChatStoreDefinition = defineStore('chat', () => {
     try {
       let cursor: string | null = fold.nextCursor
       let loadedAny = false
-      let activeFold = { ...fold }
+      let activeFold: MessageFold = { ...fold }
+      let originalFoldAnchor: MessageFold = { ...fold }
       const seenCursors = new Set<string>()
-      const requestedPageSize = all ? 50 : normalizeTranscriptPartPageSize(pageSize)
+      const requestedPageSize = all ? 1024 : normalizeTranscriptPartPageSize(pageSize)
+      const loadedIds = new Set(ensureSessionMessages(sid).flatMap((entry) => entry.parts.map((part) => part.id)))
+      const accumulatedEntries: MessageEntry[] = []
+      let finalFoldToApply: { previous: MessageFold; next: MessageFold } | null = null
+
       do {
         if (seenCursors.has(cursor)) throw new Error(i18n.global.t('chat.errors.replyPaginationStalled'))
         seenCursors.add(cursor)
@@ -1136,37 +1191,59 @@ const useChatStoreDefinition = defineStore('chat', () => {
           throw new Error(i18n.global.t('chat.errors.replyPaginationStalled'))
         }
         const normalized = normalizeMessageList(page.entries)
-        const loadedIds = new Set(ensureSessionMessages(sid).flatMap((entry) => entry.parts.map((part) => part.id)))
-        const merged = mergeMessageLists(normalized, ensureSessionMessages(sid))
-        setSessionMessages(sid, merged)
+        let fetchedContent = 0
+        for (const entry of normalized) {
+          for (const part of entry.parts) {
+            if (!loadedIds.has(part.id)) {
+              loadedIds.add(part.id)
+              fetchedContent += 1
+            }
+          }
+        }
+        accumulatedEntries.push(...normalized)
         loadedAny = true
-        const fetchedContent = normalized.reduce(
-          (total, entry) => total + entry.parts.filter((part) => !loadedIds.has(part.id)).length,
-          0,
-        )
+
         // A recent snapshot can advance the reply tail while this older page
         // is in flight. Merge its content but retain that newer gap's cursor.
-        const currentFold = merged
+        const liveFold = ensureSessionMessages(sid)
           .flatMap((entry) => entry.folds || [])
           .find((item) =>
             [item.runId, ...item.runIds].some((id) => [activeFold.runId, ...activeFold.runIds].includes(id)),
           )
-        if (!currentFold) break
-        const changedCursor: boolean = currentFold.nextCursor !== cursor
-        const remaining = Math.max(0, currentFold.hiddenCount - fetchedContent)
-        cursor = changedCursor ? currentFold.nextCursor : (page.nextCursor ?? null)
-        const nextAnchor = normalized.flatMap((entry) => entry.parts).at(0)?.id || currentFold.anchorPartId
+        if (!liveFold) {
+          finalFoldToApply = null
+          break
+        }
+        const changedCursor: boolean = liveFold.nextCursor !== originalFoldAnchor.nextCursor
+        const baseFold = changedCursor ? liveFold : activeFold
+        if (changedCursor) {
+          originalFoldAnchor = { ...liveFold }
+        }
+        const remaining = Math.max(0, baseFold.hiddenCount - fetchedContent)
+        cursor = changedCursor ? liveFold.nextCursor : (page.nextCursor ?? null)
+        const nextAnchor = normalized.flatMap((entry) => entry.parts).at(0)?.id || baseFold.anchorPartId
         const nextFold: MessageFold = {
-          ...currentFold,
-          anchorPartId: changedCursor ? currentFold.anchorPartId : String(nextAnchor),
+          ...baseFold,
+          anchorPartId: changedCursor ? liveFold.anchorPartId : String(nextAnchor),
           hiddenCount: changedCursor || page.hasMore ? remaining : 0,
           nextCursor: cursor,
         }
-        replaceMessageFold(sid, currentFold, nextFold)
+        finalFoldToApply = { previous: originalFoldAnchor, next: nextFold }
         activeFold = nextFold
         if (!cursor || nextFold.hiddenCount <= 0 || (!all && fetchedContent > 0)) break
       } while (cursor)
-      void reconcileExecutionParts(sid).catch(() => scheduleSessionStatusRefresh(sid))
+
+      // Perform a single atomic reactive commit for all fetched pages.
+      if (loadedAny && generation === transcriptCacheGeneration) {
+        let merged = mergeMessageLists(accumulatedEntries, ensureSessionMessages(sid))
+        if (finalFoldToApply) {
+          merged = applyMessageFoldReplacement(merged, finalFoldToApply.previous, finalFoldToApply.next)
+        }
+        setSessionMessages(sid, merged)
+        if (needsExecutionReconcileForEntries(sid, accumulatedEntries)) {
+          void reconcileExecutionParts(sid).catch(() => scheduleSessionStatusRefresh(sid))
+        }
+      }
       return loadedAny
     } catch (error) {
       if (generation === transcriptCacheGeneration) {
@@ -1181,21 +1258,6 @@ const useChatStoreDefinition = defineStore('chat', () => {
         foldLoadingByKey.value = { ...foldLoadingByKey.value, [key]: false }
       }
     }
-  }
-
-  function replaceMessageFold(sessionId: string, previous: MessageFold, next: MessageFold) {
-    const sid = (sessionId || '').trim()
-    if (!sid) return
-    const current = ensureSessionMessages(sid)
-    const target = current.find((entry) =>
-      (entry.folds || []).some((fold) => fold.runId === previous.runId && fold.anchorPartId === previous.anchorPartId),
-    )
-    if (!target) return
-    const folds = (target.folds || [])
-      .map((fold) => (fold.runId === previous.runId && fold.anchorPartId === previous.anchorPartId ? next : fold))
-      .filter((fold) => fold.hiddenCount > 0 && Boolean(fold.nextCursor))
-    if (folds.length) target.folds = folds
-    else delete target.folds
   }
 
   function setTranscriptPartPageSize(value: number) {
@@ -1393,9 +1455,18 @@ const useChatStoreDefinition = defineStore('chat', () => {
     const present = new Set(parts.map((part) => String(part.part_id)))
     let removed = removedParts.get(sid)
     if (!removed) removedParts.set(sid, (removed = new Set()))
-    for (const id of ids) if (!present.has(id)) removed.add(id)
-    mergeExecutionParts(sid, parts)
-    setSessionMessages(sid, ensureSessionMessages(sid))
+    let removedAny = false
+    for (const id of ids) {
+      if (!present.has(id) && !removed.has(id)) {
+        removed.add(id)
+        removedAny = true
+      }
+    }
+    if (parts.length) {
+      mergeExecutionParts(sid, parts)
+    } else if (removedAny) {
+      setSessionMessages(sid, ensureSessionMessages(sid))
+    }
   }
 
   function mergeExecutionParts(sid: string, parts: chatApi.AgenaPart[] | undefined) {

@@ -53,6 +53,96 @@ const props = withDefaults(
   },
 )
 
+const SYNC_MARKDOWN_CHAR_LIMIT = 8192
+const MARKDOWN_HTML_CACHE_MAX_ENTRIES = 512
+const MARKDOWN_HTML_CACHE_MAX_CHARS = 4 * 1024 * 1024
+
+type MarkdownHtmlCacheEntry = {
+  parts: string[]
+  chars: number
+}
+
+type MarkdownHtmlCacheState = {
+  entries: Map<string, MarkdownHtmlCacheEntry>
+  totalChars: number
+}
+
+function markdownHtmlCacheState(): MarkdownHtmlCacheState {
+  const g = globalThis as typeof globalThis & { __agenaMarkdownHtmlCacheState?: MarkdownHtmlCacheState }
+  if (!g.__agenaMarkdownHtmlCacheState) {
+    g.__agenaMarkdownHtmlCacheState = {
+      entries: new Map<string, MarkdownHtmlCacheEntry>(),
+      totalChars: 0,
+    }
+  }
+  return g.__agenaMarkdownHtmlCacheState
+}
+
+function getCachedMarkdownHtml(key: string): string[] | undefined {
+  const state = markdownHtmlCacheState()
+  const found = state.entries.get(key)
+  if (!found) return undefined
+  state.entries.delete(key)
+  state.entries.set(key, found)
+  return found.parts
+}
+
+function setCachedMarkdownHtml(key: string, parts: string[]) {
+  const state = markdownHtmlCacheState()
+  const existing = state.entries.get(key)
+  if (existing) {
+    state.totalChars -= existing.chars
+    state.entries.delete(key)
+  }
+  const chars = parts.reduce((sum, part) => sum + part.length, 0) + key.length
+  if (chars > MARKDOWN_HTML_CACHE_MAX_CHARS) return
+  state.entries.set(key, { parts, chars })
+  state.totalChars += chars
+  while (state.entries.size > MARKDOWN_HTML_CACHE_MAX_ENTRIES || state.totalChars > MARKDOWN_HTML_CACHE_MAX_CHARS) {
+    const oldest = state.entries.entries().next().value
+    if (!oldest) break
+    state.totalChars -= oldest[1].chars
+    state.entries.delete(oldest[0])
+  }
+}
+
+type MermaidCacheEntry = {
+  svg: string
+  width?: number
+  height?: number
+  bindFunctions?: (element: Element) => void
+}
+
+const MERMAID_CACHE_MAX_ENTRIES = 128
+
+function mermaidCacheMap(): Map<string, MermaidCacheEntry> {
+  const g = globalThis as typeof globalThis & { __agenaMermaidCacheMap?: Map<string, MermaidCacheEntry> }
+  if (!g.__agenaMermaidCacheMap) {
+    g.__agenaMermaidCacheMap = new Map<string, MermaidCacheEntry>()
+  }
+  return g.__agenaMermaidCacheMap
+}
+
+function getCachedMermaid(key: string): MermaidCacheEntry | undefined {
+  const cache = mermaidCacheMap()
+  const found = cache.get(key)
+  if (!found) return undefined
+  cache.delete(key)
+  cache.set(key, found)
+  return found
+}
+
+function setCachedMermaid(key: string, entry: MermaidCacheEntry) {
+  const cache = mermaidCacheMap()
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, entry)
+  while (cache.size > MERMAID_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey === undefined) break
+    cache.delete(oldestKey)
+  }
+}
+
 const html = ref<string[]>([])
 const markdownStreamKey = createMarkdownStreamKey()
 let renderedContent: string | undefined
@@ -400,36 +490,19 @@ function clearTimer() {
   }
 }
 
-async function updateNow() {
-  if (!nearViewport.value || (pane && !pane.isVisible.value)) return
-  parseController?.abort()
-  const request = new AbortController()
-  parseController = request
-  const version = ++renderVersion
-  const labels = buildMarkdownLabels()
-  const labelKey = JSON.stringify({
+function buildMarkdownOptionsKey(labels: Partial<MarkdownUiLabels>): string {
+  return JSON.stringify({
     ...labels,
     expandLinesTitle: labels.expandLinesTitle?.(1),
     references: props.references,
   })
-  if (renderedContent === props.content && renderedLabels === labelKey && html.value.length) {
-    scheduleHydrateMermaid()
-    return
-  }
-  const content = props.content
-  let rendered: string[]
-  try {
-    // Small code/math bodies can be expensive too, especially when opening a
-    // transcript with many parts. Keep all rich parsing on the shared worker.
-    rendered = import.meta.env.SSR
-      ? [renderMarkdown(content, labels, props.references)]
-      : await renderMarkdownAsync(content, labels, request.signal, markdownStreamKey, props.references)
-  } catch (error) {
-    if (request.signal.aborted) return
-    console.error('Markdown rendering failed', error)
-    rendered = [renderMarkdownPlainText(props.content)]
-  }
-  if (version !== renderVersion || request.signal.aborted) return
+}
+
+function markdownRenderCacheKey(content: string, optionsKey: string): string {
+  return `${optionsKey}\0${content}`
+}
+
+function commitRenderedMarkdown(content: string, labelKey: string, rendered: string[], hydrateAsync: boolean) {
   renderedContent = content
   renderedLabels = labelKey
   resetMermaid()
@@ -442,8 +515,67 @@ async function updateNow() {
   nextTick(() => {
     scanToc()
     hydrateWorkspaceMedia()
-    scheduleHydrateMermaid()
+    if (hydrateAsync) scheduleHydrateMermaid()
+    else hydrateMermaid(true)
   })
+}
+
+async function updateNow(allowAsyncWorker = true) {
+  const labels = buildMarkdownLabels()
+  const labelKey = buildMarkdownOptionsKey(labels)
+  const content = props.content
+  const cacheKey = markdownRenderCacheKey(content, labelKey)
+  const hydrateAsync = nearViewport.value && (!pane || pane.isVisible.value)
+
+  if (renderedContent === content && renderedLabels === labelKey && html.value.length) {
+    if (hydrateAsync) scheduleHydrateMermaid()
+    else hydrateMermaid(true)
+    return
+  }
+
+  const cached = getCachedMarkdownHtml(cacheKey)
+  if (cached) {
+    parseController?.abort()
+    parseController = undefined
+    ++renderVersion
+    commitRenderedMarkdown(content, labelKey, cached, hydrateAsync)
+    return
+  }
+
+  if (import.meta.env.SSR || content.length <= SYNC_MARKDOWN_CHAR_LIMIT) {
+    parseController?.abort()
+    parseController = undefined
+    ++renderVersion
+    let rendered: string[]
+    try {
+      rendered = [renderMarkdown(content, labels, props.references)]
+      setCachedMarkdownHtml(cacheKey, rendered)
+    } catch (error) {
+      console.error('Markdown rendering failed', error)
+      rendered = [renderMarkdownPlainText(content)]
+    }
+    commitRenderedMarkdown(content, labelKey, rendered, hydrateAsync)
+    return
+  }
+
+  if (!allowAsyncWorker || !nearViewport.value || (pane && !pane.isVisible.value)) return
+  parseController?.abort()
+  const request = new AbortController()
+  parseController = request
+  const version = ++renderVersion
+  let rendered: string[]
+  try {
+    rendered = await renderMarkdownAsync(content, labels, request.signal, markdownStreamKey, props.references)
+    if (!request.signal.aborted) {
+      setCachedMarkdownHtml(cacheKey, rendered)
+    }
+  } catch (error) {
+    if (request.signal.aborted) return
+    console.error('Markdown rendering failed', error)
+    rendered = [renderMarkdownPlainText(props.content)]
+  }
+  if (version !== renderVersion || request.signal.aborted) return
+  commitRenderedMarkdown(content, labelKey, rendered, true)
 }
 
 function setMarkdownImageStateClass(image: HTMLImageElement, state: 'pending' | 'loading' | 'loaded' | 'error') {
@@ -460,7 +592,7 @@ function applyCachedMarkdownImageDimensions(image: HTMLImageElement, src: string
   image.setAttribute('height', String(cached.height))
   image.style.removeProperty('width')
   image.style.removeProperty('min-height')
-  image.style.removeProperty('aspect-ratio')
+  image.style.setProperty('aspect-ratio', `${cached.width} / ${cached.height}`)
   return true
 }
 
@@ -468,7 +600,10 @@ function applyFallbackMarkdownImagePlaceholder(image: HTMLImageElement) {
   const width = Number(image.getAttribute('width') || '')
   const height = Number(image.getAttribute('height') || '')
   const hasExplicitSize = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
-  if (hasExplicitSize) return
+  if (hasExplicitSize) {
+    image.style.setProperty('aspect-ratio', `${width} / ${height}`)
+    return
+  }
 
   image.style.setProperty('width', '100%')
   image.style.setProperty('min-height', '140px')
@@ -597,6 +732,11 @@ function hydrateMarkdownImage(image: HTMLImageElement) {
       image.setAttribute('src', src)
     }
     setMarkdownImageStateClass(image, 'loaded')
+    return
+  }
+
+  if (hadCachedSize && hasMarkdownImageLoaded(src)) {
+    loadMarkdownImageElement(image)
     return
   }
 
@@ -794,15 +934,72 @@ function resetMermaid() {
   mermaidController = null
 }
 
-function hydrateMermaid() {
-  resetMermaid()
+function extractMermaidDimensions(renderEl: HTMLElement): { width?: number; height?: number } {
+  const svg = renderEl.querySelector('svg')
+  if (!svg) return {}
+  const rect = svg.getBoundingClientRect()
+  if (Number.isFinite(rect.width) && rect.width > 0 && Number.isFinite(rect.height) && rect.height > 0) {
+    return { width: Math.round(rect.width), height: Math.round(rect.height) }
+  }
+  const viewBox = svg.getAttribute('viewBox')
+  if (viewBox) {
+    const parts = viewBox.trim().split(/[\s,]+/).map(Number)
+    if (parts.length === 4 && Number.isFinite(parts[2]) && parts[2]! > 0 && Number.isFinite(parts[3]) && parts[3]! > 0) {
+      return { width: Math.round(parts[2]!), height: Math.round(parts[3]!) }
+    }
+  }
+  const widthAttr = Number.parseFloat(svg.getAttribute('width') || '')
+  const heightAttr = Number.parseFloat(svg.getAttribute('height') || '')
+  if (Number.isFinite(widthAttr) && widthAttr > 0 && Number.isFinite(heightAttr) && heightAttr > 0) {
+    return { width: Math.round(widthAttr), height: Math.round(heightAttr) }
+  }
+  return {}
+}
+
+function applyCachedMermaidToBlock(
+  block: HTMLElement,
+  renderEl: HTMLElement,
+  hashKey: string,
+  cached: MermaidCacheEntry,
+) {
+  if (cached.height && cached.height > 0) {
+    renderEl.style.minHeight = `${cached.height}px`
+  }
+  renderEl.innerHTML = cached.svg
+  cached.bindFunctions?.(renderEl)
+  block.dataset.ocMermaidHash = hashKey
+  block.dataset.ocMermaidStatus = 'rendered'
+}
+
+function hydrateMermaid(cachedOnly = false) {
+  if (!cachedOnly) resetMermaid()
   const root = rootEl.value
   if (!root) return
   const blocks = Array.from(root.querySelectorAll<HTMLElement>('[data-oc-mermaidblock]'))
   if (!blocks.length) return
+  const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'neutral'
+  const uncachedBlocks: HTMLElement[] = []
+
+  for (const block of blocks) {
+    const srcEl = block.querySelector<HTMLElement>('[data-oc-mermaid-source]')
+    const renderEl = block.querySelector<HTMLElement>('[data-oc-mermaid-render]')
+    if (!srcEl || !renderEl) continue
+    const source = (srcEl.textContent || '').trim()
+    if (!source) continue
+    const hashKey = `${theme}:${hashString(source)}`
+    if (block.dataset.ocMermaidHash === hashKey && block.dataset.ocMermaidStatus === 'rendered') continue
+    const cached = getCachedMermaid(`${theme}:${source}`)
+    if (cached) {
+      applyCachedMermaidToBlock(block, renderEl, hashKey, cached)
+      continue
+    }
+    uncachedBlocks.push(block)
+  }
+
+  if (cachedOnly || !uncachedBlocks.length) return
+
   const controller = new AbortController()
   mermaidController = controller
-  const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'neutral'
 
   async function renderBlock(block: HTMLElement) {
     const srcEl = block.querySelector<HTMLElement>('[data-oc-mermaid-source]')
@@ -810,17 +1007,29 @@ function hydrateMermaid() {
     if (!srcEl || !renderEl) return
     const source = (srcEl.textContent || '').trim()
     if (!source) return
-    const cacheKey = `${theme}:${hashString(source)}`
-    if (block.dataset.ocMermaidHash === cacheKey && block.dataset.ocMermaidStatus === 'rendered') return
+    const hashKey = `${theme}:${hashString(source)}`
+    if (block.dataset.ocMermaidHash === hashKey && block.dataset.ocMermaidStatus === 'rendered') return
+    const cacheKey = `${theme}:${source}`
+    const cached = getCachedMermaid(cacheKey)
+    if (cached) {
+      applyCachedMermaidToBlock(block, renderEl, hashKey, cached)
+      return
+    }
     block.dataset.ocMermaidStatus = 'pending'
     try {
       const out = await renderMermaid(source, theme, controller.signal)
       if (!out || controller.signal.aborted || !root?.contains(block)) return
       const svg = typeof out === 'string' ? out : out.svg
       if (!svg?.trim()) throw new Error(t('errors.markdown.mermaidEmptyOutput'))
+      const bindFunctions = typeof out === 'string' ? undefined : out.bindFunctions
       renderEl.innerHTML = svg
-      if (typeof out !== 'string') out.bindFunctions?.(renderEl)
-      block.dataset.ocMermaidHash = cacheKey
+      bindFunctions?.(renderEl)
+      const dims = extractMermaidDimensions(renderEl)
+      if (dims.height && dims.height > 0) {
+        renderEl.style.minHeight = `${dims.height}px`
+      }
+      setCachedMermaid(cacheKey, { svg, width: dims.width, height: dims.height, bindFunctions })
+      block.dataset.ocMermaidHash = hashKey
       block.dataset.ocMermaidStatus = 'rendered'
     } catch {
       if (!controller.signal.aborted) block.dataset.ocMermaidStatus = 'error'
@@ -828,7 +1037,7 @@ function hydrateMermaid() {
   }
 
   if (typeof IntersectionObserver === 'undefined') {
-    for (const block of blocks) void renderBlock(block)
+    for (const block of uncachedBlocks) void renderBlock(block)
     return
   }
   mermaidObserver = new IntersectionObserver(
@@ -841,14 +1050,23 @@ function hydrateMermaid() {
     },
     { rootMargin: '360px 0px' },
   )
-  for (const block of blocks) mermaidObserver.observe(block)
+  for (const block of uncachedBlocks) mermaidObserver.observe(block)
 }
 
 function scheduleHydrateMermaid() {
-  if (mermaidTimer) window.clearTimeout(mermaidTimer)
+  if (mermaidTimer) {
+    window.clearTimeout(mermaidTimer)
+    mermaidTimer = null
+  }
+  // Hydrate any cached Mermaid SVG synchronously right away with zero flicker.
+  hydrateMermaid(true)
+  if (!props.stream) {
+    hydrateMermaid(false)
+    return
+  }
   mermaidTimer = window.setTimeout(() => {
     mermaidTimer = null
-    void nextTick(() => hydrateMermaid())
+    void nextTick(() => hydrateMermaid(false))
   }, 50)
 }
 
@@ -997,7 +1215,12 @@ onMounted(() => {
   // Event delegation: rendered markdown comes from v-html.
   rootEl.value?.addEventListener('click', handleRootClick)
   rootEl.value?.addEventListener('keydown', handleResourceKeydown)
-  scheduleHydrateMermaid()
+  if (html.value.length) {
+    scanToc()
+    hydrateWorkspaceMedia()
+    if (nearViewport.value && (!pane || pane.isVisible.value)) scheduleHydrateMermaid()
+    else hydrateMermaid(true)
+  }
 })
 
 watch(
@@ -1014,17 +1237,11 @@ watch(
       !pane || pane.isVisible.value,
     ] as const,
   () => {
-    if (!nearViewport.value || (pane && !pane.isVisible.value)) {
-      clearTimer()
-      parseController?.abort()
-      resetMermaid()
-      imageObserver?.disconnect()
-      return
-    }
     if (props.mode !== 'markdown') {
       releaseMarkdownMedia(true)
       resetMermaid()
       clearTimer()
+      parseController?.abort()
       if (imageObserver) {
         imageObserver.disconnect()
         imageObserver = null
@@ -1032,10 +1249,19 @@ watch(
       html.value = []
       return
     }
-    if (!props.stream) {
+    if (!nearViewport.value || (pane && !pane.isVisible.value)) {
       clearTimer()
-      updateNow()
-      scheduleHydrateMermaid()
+      parseController?.abort()
+      resetMermaid()
+      imageObserver?.disconnect()
+      // Still render synchronously if normal-sized or cached so offscreen
+      // messages keep their exact layout height without plain-text swaps.
+      void updateNow(false)
+      return
+    }
+    if (!props.stream || !html.value.length) {
+      clearTimer()
+      void updateNow(true)
       return
     }
     // A continuous stream must repaint at a bounded rate instead of
@@ -1044,8 +1270,7 @@ watch(
     const delay = Math.max(0, Math.floor(props.streamDebounceMs || 0))
     timer = window.setTimeout(() => {
       timer = null
-      updateNow()
-      scheduleHydrateMermaid()
+      void updateNow(true)
     }, delay)
   },
   { immediate: true },

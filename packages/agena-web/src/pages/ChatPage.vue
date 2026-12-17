@@ -49,6 +49,7 @@ import {
 import { getComposerInput, type ComposerExpose, type ComposerInput, type ComposerSegment } from './chat/composerInput'
 import { attachmentPlaceholder } from './chat/attachmentPlaceholder'
 import { useChatScrollNav } from './chat/useChatScrollNav'
+import { findVisibleAnchorElementForPart } from '@/composables/chat/transcriptScrollAnchor'
 import { useChatComposerLayout } from './chat/useChatComposerLayout'
 import { useChatModelSelection } from './chat/useChatModelSelection'
 import { useChatCommands, matchSlashCommand, isExternalAgentCommandInvocation } from './chat/useChatCommands'
@@ -1244,6 +1245,8 @@ const {
   handleScroll,
   handleWheel,
   loadOlderAndPreserveViewport,
+  runWithAnchorLock,
+  enterAnchoredReading,
   navigableMessageIds,
   navIndex,
   navBottomOffset,
@@ -1465,7 +1468,12 @@ function setTranscriptPartExpanded(part: TranscriptDisplayPart, expanded: boolea
 function loadFoldedActivity(fold: MessageFold, all: boolean) {
   const sid = chat.selectedSessionId
   if (!sid) return
-  void chat.loadFoldedActivity(sid, fold, all, chat.transcriptPartPageSize).catch(() => {})
+  const scroller = scrollEl.value
+  const preferredAnchorEl = scroller ? findVisibleAnchorElementForPart(scroller, fold.anchorPartId) : null
+  void runWithAnchorLock(
+    () => chat.loadFoldedActivity(sid, fold, all, chat.transcriptPartPageSize),
+    preferredAnchorEl,
+  ).catch(() => {})
 }
 
 function setTranscriptPartPageSize(size: number) {
@@ -3398,7 +3406,7 @@ const viewCtx = {
   handleWheel,
   loadOlderHistory: loadOlderAndPreserveViewport,
   preparePartReveal: () => {
-    isAtBottom.value = false
+    enterAnchoredReading()
   },
   isAtBottom,
   navigableMessageIds,

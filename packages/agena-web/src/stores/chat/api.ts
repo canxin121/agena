@@ -130,6 +130,22 @@ export type AgenaSessionParts = {
   }
 }
 
+export type AgenaMessageIndexEntry = {
+  ordinal?: number | null
+  message_id: number
+  anchor_part_id: number
+  run_id: number
+  role: string
+}
+
+/** SessionMessageIndexResource — GET /api/v1/sessions/{id}/message-index. */
+export type AgenaSessionMessageIndex = {
+  session_id: number
+  version: number
+  user_message_count: number
+  entries: AgenaMessageIndexEntry[]
+}
+
 /** SessionExecutionResource — GET /api/v1/sessions/{id}/state. */
 export type QueuedMessage = { execution_id: string; message_id: number }
 
@@ -1111,6 +1127,24 @@ export async function getToolPartDetail(
   return { ...value, observation }
 }
 
+/** GET /api/v1/sessions/{id}/message-index — lightweight message anchor index. */
+export async function getSessionMessageIndex(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<AgenaSessionMessageIndex> {
+  const sid = String(sessionId || '').trim()
+  if (!sid) throw new Error(i18n.global.t('chat.errors.sessionIdRequired'))
+  return await apiJson<AgenaSessionMessageIndex>(
+    `${sessionApiPath(sid)}/message-index`,
+    signal ? { signal } : { signal: AbortSignal.timeout(30_000) },
+  )
+}
+
+export type ListMessagesOptions = {
+  untilPartId?: number | null
+  untilUserMessageOrdinal?: number | null
+}
+
 /**
  * Load a session's collapsed transcript as MessageEntry[].
  * The server returns bounded factual run windows. Grouping and disclosure
@@ -1122,6 +1156,7 @@ export async function listMessages(
   cursor?: string | null,
   activityLimit?: number,
   force = false,
+  options?: ListMessagesOptions,
 ): Promise<TranscriptMessageListResponse> {
   const sid = String(sessionId || '').trim()
   if (!sid) return { entries: [], hasMore: false, nextCursor: null, userMessageCount: 0 }
@@ -1136,6 +1171,15 @@ export async function listMessages(
       : DEFAULT_TRANSCRIPT_PART_PAGE_SIZE
   params.set('part_limit', String(Math.max(1, Math.min(128, partLimit))))
   if (typeof cursor === 'string' && cursor.trim()) params.set('cursor', cursor.trim())
+  if (typeof options?.untilPartId === 'number' && Number.isFinite(options.untilPartId)) {
+    params.set('until_part_id', String(Math.floor(options.untilPartId)))
+  }
+  if (
+    typeof options?.untilUserMessageOrdinal === 'number' &&
+    Number.isFinite(options.untilUserMessageOrdinal)
+  ) {
+    params.set('until_user_message_ordinal', String(Math.max(0, Math.floor(options.untilUserMessageOrdinal))))
+  }
   const { value: parts, observation } = await conditionalJsonObserved<AgenaSessionParts>(
     `session:${sid}:parts`,
     withInterfaceLocale(`${sessionApiPath(sid)}/runs?${params.toString()}`),
@@ -1210,7 +1254,7 @@ export async function listTranscriptRunParts(
   const sid = String(sessionId || '').trim()
   if (!sid || !Number.isFinite(runId)) return { entries: [], hasMore: false, nextCursor: null }
   const params = new URLSearchParams()
-  params.set('limit', String(Math.max(1, Math.min(50, Math.floor(limit || 5)))))
+  params.set('limit', String(Math.max(1, Math.min(1024, Math.floor(limit || 5)))))
   if (typeof cursor === 'string' && cursor.trim()) params.set('cursor', cursor.trim())
   const parts = await apiJson<AgenaSessionParts>(
     withInterfaceLocale(
@@ -1236,7 +1280,7 @@ export async function listTranscriptFoldParts(
   const ids = runIds.filter((runId) => Number.isFinite(runId))
   if (!sid || !ids.length) return { entries: [], hasMore: false, nextCursor: null }
   const params = new URLSearchParams()
-  params.set('limit', String(Math.max(1, Math.min(50, Math.floor(limit || 5)))))
+  params.set('limit', String(Math.max(1, Math.min(1024, Math.floor(limit || 5)))))
   if (typeof cursor === 'string' && cursor.trim()) params.set('cursor', cursor.trim())
   const parts = await apiJson<AgenaSessionParts>(
     withInterfaceLocale(

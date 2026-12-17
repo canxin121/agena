@@ -147,10 +147,15 @@ impl App {
                     TranscriptMoveDirection::Down
                 };
                 let count = self.transcript_motion_count();
-                self.transcript
+                let moved = self
+                    .transcript
                     .move_cursor_by_messages(width, height, direction, count);
                 if direction == TranscriptMoveDirection::Up {
-                    self.request_older_transcript_parts_if_needed();
+                    if !moved && self.transcript.transcript_has_more {
+                        self.request_older_transcript_parts_for_previous_message(width);
+                    } else {
+                        self.request_older_transcript_parts_if_needed();
+                    }
                 }
             }
             Some(KeyAction::LineStart) => {

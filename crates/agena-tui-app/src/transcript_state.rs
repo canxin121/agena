@@ -160,6 +160,7 @@ impl TranscriptState {
             transcript_revealed_part_ids: BTreeSet::new(),
             transcript_fold_loads: BTreeMap::new(),
             transcript_fold_errors: BTreeMap::new(),
+            pending_fold_expand_all: BTreeMap::new(),
             tool_detail_loads: BTreeMap::new(),
             tool_detail_tasks: BTreeMap::new(),
             content_reads: BTreeMap::new(),
@@ -172,6 +173,8 @@ impl TranscriptState {
             transcript_fold_seen_cursors: BTreeMap::new(),
             refresh_failures: 0,
             viewport: TranscriptViewport::default(),
+            pending_viewport_anchor: None,
+            pending_nav_target: None,
             interaction: TranscriptInteraction::default(),
             search_query: String::new(),
             search_match_index: None,
@@ -226,6 +229,7 @@ impl TranscriptState {
         self.transcript_revealed_part_ids.clear();
         self.transcript_fold_loads.clear();
         self.transcript_fold_errors.clear();
+        self.pending_fold_expand_all.clear();
         self.tool_detail_loads.clear();
         for task in self.tool_detail_tasks.values() {
             task.abort();
@@ -241,6 +245,8 @@ impl TranscriptState {
         self.transcript_fold_seen_cursors.clear();
         self.refresh_failures = 0;
         self.viewport.reduce(TranscriptAction::Reset);
+        self.pending_viewport_anchor = None;
+        self.pending_nav_target = None;
         self.interaction = TranscriptInteraction::default();
         self.execution = None;
         self.last_event_seq = None;
@@ -287,6 +293,7 @@ impl TranscriptState {
         self.transcript_revealed_part_ids = cache.transcript_revealed_part_ids;
         self.transcript_fold_loads.clear();
         self.transcript_fold_errors.clear();
+        self.pending_fold_expand_all.clear();
         self.tool_detail_loads.clear();
         for task in self.tool_detail_tasks.values() {
             task.abort();
@@ -312,6 +319,8 @@ impl TranscriptState {
         self.reconcile_loaded_parts = true;
         self.removed_part_ids.clear();
         self.viewport.reduce(TranscriptAction::Reset);
+        self.pending_viewport_anchor = None;
+        self.pending_nav_target = None;
         self.interaction = TranscriptInteraction::default();
         self.invalidate_render();
     }
@@ -889,13 +898,18 @@ impl TranscriptState {
                 retarget(&mut block.key);
             }
         }
+        // Capture a stable anchor (preferring a non-fold node at or below the
+        // fold) before mutating parts and invalidating the render cache so
+        // newly revealed older parts grow upward while the user's reading
+        // position stays at the exact same screen row.
+        self.capture_stable_fold_anchor();
         self.invalidate_render();
         true
     }
 
     /// Prepend one older cursor page and keep the same logical content under
-    /// the user's viewport. The caller is responsible for updating the page
-    /// cursor after the request completes.
+    /// the user's viewport via semantic viewport anchoring. The caller is
+    /// responsible for updating the page cursor after the request completes.
     pub(crate) fn prepend_transcript_parts(
         &mut self,
         older: Vec<agena_api::part::PartResource>,
@@ -906,18 +920,19 @@ impl TranscriptState {
         if older.is_empty() {
             return false;
         }
-        let previous_top = self.viewport.top;
-        let previous_lines = self.rendered(width).lines.len();
+        // Materialize the current frame if needed and capture its semantic
+        // viewport anchor before merging older history so concurrent tail
+        // streaming cannot skew the re-projected viewport offset.
+        self.rendered(width);
+        self.viewport.follow_tail = false;
+        self.capture_viewport_anchor();
         let mut combined = older;
         combined.extend(self.parts.clone());
         self.merge_parts(combined);
         self.transcript_older_pages_loaded = true;
         self.merge_transcript_folds(folds);
 
-        let next_lines = self.rendered(width).lines.len();
-        let added_lines = next_lines.saturating_sub(previous_lines);
-        self.viewport.follow_tail = false;
-        self.viewport.top = previous_top.saturating_add(added_lines);
+        self.rendered(width);
         self.clamp_scroll(width, height);
         true
     }
@@ -1344,18 +1359,18 @@ impl TranscriptState {
     /// Jump directly to the adjacent message. This is intentionally separate
     /// from block navigation so `Ctrl+K`/`Ctrl+J` always skip exactly one
     /// message, independent of the number of Markdown or activity blocks it
-    /// contains.
+    /// contains. Returns `true` if the cursor moved to another loaded message.
     pub(crate) fn move_cursor_by_messages(
         &mut self,
         width: u16,
         height: u16,
         direction: TranscriptMoveDirection,
         count: usize,
-    ) {
+    ) -> bool {
         self.push_jump_mark(width);
         self.ensure_visual_focus(width, height);
         let Some(cursor) = self.interaction.cursor.clone() else {
-            return;
+            return false;
         };
 
         let target_line = {
@@ -1380,7 +1395,7 @@ impl TranscriptState {
                     .iter()
                     .position(|node| node.key.entry_id() == message_id)
             }) else {
-                return;
+                return false;
             };
             let mut target_index = current_index;
             for _ in 0..count.max(1) {
@@ -1395,30 +1410,8 @@ impl TranscriptState {
                 };
                 target_index = next;
             }
-            (target_index != current_index).then(|| {
-                let message = message_nodes[target_index];
-                // A folded assistant reply begins with a synthetic activity
-                // summary ("N older parts hidden"). Message
-                // jumps should land on the newest visible real part instead
-                // of making Ctrl+J/K stop on that expansion affordance.
-                let target_part = rendered.nodes.iter().rev().find(|node| {
-                    !node.key.is_entry_container()
-                        && node.key.entry_id() == message.key.entry_id()
-                        && !matches!(
-                            node.key,
-                            TranscriptNodeKey::ActivitySummary { .. }
-                                | TranscriptNodeKey::ActivitySection { .. }
-                        )
-                });
-                target_part
-                    .and_then(|node| {
-                        (node.start_line..node.end_line)
-                            .find(|line| transcript_rendered_line_is_focusable(rendered, *line))
-                    })
-                    // If every real part is hidden, use the message header;
-                    // never use the folded summary as a Ctrl+J/K destination.
-                    .unwrap_or(message.start_line)
-            })
+            (target_index != current_index)
+                .then(|| message_target_line(rendered, message_nodes[target_index]))
         };
 
         if let Some(target_line) = target_line {
@@ -1430,6 +1423,99 @@ impl TranscriptState {
                 0,
                 TranscriptRevealPolicy::Minimal,
             );
+            true
+        } else {
+            false
         }
     }
+
+    /// Build a deferred cross-page navigation target for stepping to the
+    /// previous message above the currently loaded transcript window.
+    pub(crate) fn plan_previous_message_cross_page_nav(
+        &mut self,
+        width: u16,
+    ) -> Option<crate::PendingNavTarget> {
+        const CROSS_PAGE_NAV_SCREEN_ROW: usize = 2;
+
+        let cursor = self.interaction.cursor.clone();
+        let current_entry_id = {
+            let rendered = self.rendered(width);
+            let message_nodes = rendered
+                .nodes
+                .iter()
+                .filter(|node| node.key.is_entry_container())
+                .collect::<Vec<_>>();
+            cursor
+                .as_ref()
+                .and_then(|cursor| {
+                    cursor
+                        .block_cursor
+                        .as_ref()
+                        .map(|block| block.key.entry_id())
+                        .or_else(|| {
+                            message_nodes
+                                .iter()
+                                .find(|node| {
+                                    cursor.line >= node.start_line && cursor.line < node.end_line
+                                })
+                                .map(|node| node.key.entry_id())
+                        })
+                })
+                .or_else(|| message_nodes.first().map(|node| node.key.entry_id()))
+        };
+
+        let current_ordinal = current_entry_id
+            .and_then(|entry_id| match entry_id {
+                agena_tui_transcript::TranscriptEntryId::StoredMessage(id) => self
+                    .parts
+                    .iter()
+                    .find(|part| part.part_id == id || part.message_id == Some(id))
+                    .and_then(|part| part.user_message_ordinal),
+                _ => None,
+            })
+            .or_else(|| {
+                self.parts
+                    .iter()
+                    .find_map(|part| part.user_message_ordinal)
+            });
+
+        let target_ordinal = current_ordinal
+            .filter(|ordinal| *ordinal > 1)
+            .map(|ordinal| ordinal - 1);
+        if current_entry_id.is_none() && target_ordinal.is_none() {
+            return None;
+        }
+        Some(crate::PendingNavTarget {
+            user_message_ordinal: target_ordinal,
+            previous_before_entry_id: current_entry_id,
+            screen_row: CROSS_PAGE_NAV_SCREEN_ROW,
+        })
+    }
+}
+
+pub(super) fn message_target_line(
+    rendered: &RenderedTranscript,
+    message: &RenderedTranscriptNode,
+) -> usize {
+    // A folded assistant reply begins with a synthetic activity summary
+    // ("N older parts hidden"). Message jumps should land on the newest
+    // visible real part instead of making Ctrl+J/K stop on that expansion
+    // affordance.
+    let target_part = rendered.nodes.iter().rev().find(|node| {
+        !node.key.is_entry_container()
+            && node.key.entry_id() == message.key.entry_id()
+            && !matches!(
+                node.key,
+                TranscriptNodeKey::ActivitySummary { .. }
+                    | TranscriptNodeKey::ActivitySection { .. }
+            )
+    });
+    target_part
+        .and_then(|node| {
+            (node.start_line..node.end_line)
+                .find(|line| transcript_rendered_line_is_focusable(rendered, *line))
+        })
+        // If every real part is hidden, use the message header; never use the
+        // folded summary as a Ctrl+J/K destination.
+        .unwrap_or(message.start_line)
 }

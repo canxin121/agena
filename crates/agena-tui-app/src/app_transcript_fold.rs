@@ -142,6 +142,7 @@ impl TranscriptState {
         for key in agena_tui_transcript::entry_activity_summary_keys(&entry) {
             self.activity_summary_visible_counts.insert(key, desired);
         }
+        self.capture_stable_fold_anchor();
         self.invalidate_render();
         self.ensure_visual_focus(width, height);
         self.fold_requests_in_window(width, entry_id)
@@ -260,7 +261,7 @@ impl App {
         let folds = self.transcript.transcript_folds.clone();
         self.transcript.expand_all_transcript_parts(width, height);
         for fold in folds {
-            self.request_transcript_fold_parts(fold, true, 50);
+            self.request_transcript_fold_parts(fold, true, 1024);
         }
     }
 

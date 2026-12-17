@@ -1,6 +1,191 @@
 //! Transcript frame rendering and entry render-cache management.
 
 use super::*;
+use crate::{PendingNavTarget, ViewportAnchor};
+
+fn resolve_pending_nav_target(
+    rendered: &RenderedTranscript,
+    parts: &[agena_api::part::PartResource],
+    target: &PendingNavTarget,
+) -> Option<usize> {
+    let message_nodes = rendered
+        .nodes
+        .iter()
+        .filter(|node| node.key.is_entry_container())
+        .collect::<Vec<_>>();
+    if let Some(before_id) = target.previous_before_entry_id
+        && let Some(index) = message_nodes
+            .iter()
+            .position(|node| node.key.entry_id() == before_id)
+        && index > 0
+    {
+        return Some(message_target_line(rendered, message_nodes[index - 1]));
+    }
+    if let Some(ordinal) = target.user_message_ordinal
+        && let Some(part) = parts
+            .iter()
+            .find(|part| part.user_message_ordinal == Some(ordinal))
+    {
+        let entry_id = agena_tui_transcript::TranscriptEntryId::StoredMessage(
+            part.message_id.unwrap_or(part.part_id),
+        );
+        let message = message_nodes
+            .iter()
+            .copied()
+            .find(|node| {
+                node.key.entry_id() == entry_id
+                    || node.key.entry_id()
+                        == agena_tui_transcript::TranscriptEntryId::StoredMessage(part.part_id)
+            })
+            .or_else(|| {
+                let owner_entry_id = rendered.nodes.iter().find_map(|node| match node.key {
+                    TranscriptNodeKey::Activity {
+                        content_id: TranscriptContentId::StoredPart(id),
+                        ..
+                    } if id == part.part_id => Some(node.key.entry_id()),
+                    _ => None,
+                })?;
+                message_nodes
+                    .iter()
+                    .copied()
+                    .find(|node| node.key.entry_id() == owner_entry_id)
+            })?;
+        return Some(message_target_line(rendered, message));
+    }
+    None
+}
+
+fn is_fold_marker_key(key: &TranscriptNodeKey) -> bool {
+    matches!(
+        key,
+        TranscriptNodeKey::ActivitySummary { .. }
+            | TranscriptNodeKey::Activity {
+                content_id: TranscriptContentId::TranscriptFold { .. },
+                ..
+            }
+    )
+}
+
+fn fallback_entry_id_for_key(key: &TranscriptNodeKey) -> Option<i64> {
+    match key.entry_id() {
+        agena_tui_transcript::TranscriptEntryId::StoredMessage(id) => Some(id),
+        _ => None,
+    }
+}
+
+fn node_for_viewport_line(
+    rendered: &RenderedTranscript,
+    line: usize,
+    skip_fold_markers: bool,
+) -> Option<&RenderedTranscriptNode> {
+    if let Some(node) = rendered
+        .line_nodes
+        .get(line)
+        .copied()
+        .flatten()
+        .and_then(|idx| rendered.nodes.get(idx))
+        && (!skip_fold_markers || !is_fold_marker_key(&node.key))
+    {
+        return Some(node);
+    }
+    rendered
+        .nodes
+        .iter()
+        .find(|node| node.key.is_entry_container() && node.start_line == line)
+}
+
+fn capture_viewport_anchor_from(
+    rendered: &RenderedTranscript,
+    top: usize,
+    skip_fold_markers: bool,
+) -> Option<ViewportAnchor> {
+    if rendered.lines.is_empty() {
+        return None;
+    }
+    let top = top.min(rendered.lines.len().saturating_sub(1));
+    if let Some(node) = node_for_viewport_line(rendered, top, skip_fold_markers) {
+        return Some(ViewportAnchor {
+            node_key: node.key.clone(),
+            line_offset_in_node: top.saturating_sub(node.start_line),
+            screen_row: 0,
+            fallback_entry_id: fallback_entry_id_for_key(&node.key),
+        });
+    }
+    for line in (top.saturating_add(1))..rendered.lines.len() {
+        if let Some(node) = node_for_viewport_line(rendered, line, skip_fold_markers) {
+            return Some(ViewportAnchor {
+                node_key: node.key.clone(),
+                line_offset_in_node: line.saturating_sub(node.start_line),
+                screen_row: line.saturating_sub(top),
+                fallback_entry_id: fallback_entry_id_for_key(&node.key),
+            });
+        }
+    }
+    if skip_fold_markers {
+        return capture_viewport_anchor_from(rendered, top, false);
+    }
+    rendered
+        .nodes
+        .iter()
+        .find(|node| node.start_line <= top && top < node.end_line)
+        .map(|node| ViewportAnchor {
+            node_key: node.key.clone(),
+            line_offset_in_node: top.saturating_sub(node.start_line),
+            screen_row: 0,
+            fallback_entry_id: fallback_entry_id_for_key(&node.key),
+        })
+}
+
+fn capture_cursor_semantic_anchor(
+    rendered: &RenderedTranscript,
+    cursor: &TranscriptCursor,
+) -> Option<(TranscriptNodeKey, usize)> {
+    if let Some(anchor) = cursor.anchor.as_ref() {
+        return Some((anchor.key.clone(), anchor.line_offset));
+    }
+    let line = cursor.line.min(rendered.lines.len().saturating_sub(1));
+    rendered
+        .line_nodes
+        .get(line)
+        .copied()
+        .flatten()
+        .and_then(|idx| rendered.nodes.get(idx))
+        .map(|node| (node.key.clone(), line.saturating_sub(node.start_line)))
+}
+
+fn resolve_node_line(
+    rendered: &RenderedTranscript,
+    key: &TranscriptNodeKey,
+    line_offset: usize,
+    fallback_entry_id: Option<i64>,
+) -> Option<usize> {
+    if let Some(node) = rendered.nodes.iter().find(|node| &node.key == key) {
+        let max_offset = node
+            .end_line
+            .saturating_sub(node.start_line)
+            .saturating_sub(1);
+        return Some(node.start_line.saturating_add(line_offset.min(max_offset)));
+    }
+    let target_entry_id = fallback_entry_id
+        .map(agena_tui_transcript::TranscriptEntryId::StoredMessage)
+        .unwrap_or_else(|| key.entry_id());
+    rendered
+        .nodes
+        .iter()
+        .find(|node| {
+            node.key
+                == TranscriptNodeKey::Entry {
+                    entry_id: target_entry_id,
+                }
+        })
+        .or_else(|| {
+            rendered
+                .nodes
+                .iter()
+                .find(|node| node.key.entry_id() == target_entry_id)
+        })
+        .map(|node| node.start_line)
+}
 
 impl TranscriptState {
     pub(crate) fn rendered(&mut self, width: u16) -> &RenderedTranscript {
@@ -43,6 +228,32 @@ impl TranscriptState {
             rendered.remote_image_generation = remote_image_generation;
             return rendered;
         }
+
+        // Capture the semantic viewport and cursor anchors before rebuilding
+        // lines and nodes so any layout shift above the viewport preserves the
+        // exact screen row of the anchored content.
+        let explicit_viewport_anchor = self.pending_viewport_anchor.is_some();
+        let viewport_anchor = if self.viewport.follow_tail {
+            self.pending_viewport_anchor = None;
+            None
+        } else {
+            self.pending_viewport_anchor.take().or_else(|| {
+                self.rendered.as_ref().and_then(|rendered| {
+                    capture_viewport_anchor_from(rendered, self.viewport.top, false)
+                })
+            })
+        };
+        let cursor_anchor = self.interaction.cursor.as_ref().and_then(|cursor| {
+            cursor
+                .anchor
+                .as_ref()
+                .map(|anchor| (anchor.key.clone(), anchor.line_offset))
+                .or_else(|| {
+                    self.rendered
+                        .as_ref()
+                        .and_then(|rendered| capture_cursor_semantic_anchor(rendered, cursor))
+                })
+        });
 
         // Terminal-cell endpoints cannot be carried safely through Markdown
         // reflow. Keep the semantic cursor anchor, but retire the transient
@@ -420,10 +631,181 @@ impl TranscriptState {
             line_nodes,
             math,
         });
+
+        // Resolve a deferred cross-page navigation target directly on the
+        // rebuilt frame so the viewport and cursor land on the newly loaded
+        // message in a single frame with zero intermediate jump.
+        let resolved_nav = self.pending_nav_target.as_ref().and_then(|target| {
+            self.rendered.as_ref().and_then(|new_rendered| {
+                resolve_pending_nav_target(new_rendered, &self.parts, target)
+                    .map(|line| (line, target.screen_row))
+            })
+        });
+        if let Some((target_line, screen_row)) = resolved_nav {
+            self.pending_nav_target = None;
+            if let Some(new_rendered) = self.rendered.as_ref() {
+                let total_lines = new_rendered.lines.len();
+                if total_lines == 0 {
+                    self.viewport.top = 0;
+                    self.interaction.cursor = None;
+                } else {
+                    let clamped_line = target_line.min(total_lines.saturating_sub(1));
+                    self.viewport.follow_tail = false;
+                    self.viewport.top = clamped_line.saturating_sub(screen_row);
+                    let node_anchor = new_rendered
+                        .line_nodes
+                        .get(clamped_line)
+                        .copied()
+                        .flatten()
+                        .and_then(|idx| new_rendered.nodes.get(idx))
+                        .map(|node| TranscriptCursorAnchor {
+                            key: node.key.clone(),
+                            line_offset: clamped_line.saturating_sub(node.start_line),
+                            action: None,
+                        });
+                    let preferred_screen_row = clamped_line.saturating_sub(self.viewport.top);
+                    self.interaction.cursor = Some(TranscriptCursor {
+                        line: clamped_line,
+                        column: 0,
+                        preferred_column: 0,
+                        anchor: node_anchor,
+                        block_cursor: None,
+                        preferred_screen_row,
+                    });
+                }
+            }
+        } else if let Some(new_rendered) = self.rendered.as_ref() {
+            let total_lines = new_rendered.lines.len();
+            let mut anchored_target_line = None;
+            if total_lines == 0 {
+                self.viewport.top = 0;
+            } else if !self.viewport.follow_tail {
+                if let Some(anchor) = viewport_anchor {
+                    if let Some(new_line) = resolve_node_line(
+                        new_rendered,
+                        &anchor.node_key,
+                        anchor.line_offset_in_node,
+                        anchor.fallback_entry_id,
+                    ) {
+                        let clamped_line = new_line.min(total_lines.saturating_sub(1));
+                        anchored_target_line = Some(clamped_line);
+                        self.viewport.top = clamped_line.saturating_sub(anchor.screen_row);
+                    } else {
+                        self.viewport.top = self.viewport.top.min(total_lines.saturating_sub(1));
+                    }
+                } else {
+                    self.viewport.top = self.viewport.top.min(total_lines.saturating_sub(1));
+                }
+            }
+            if total_lines == 0 {
+                self.interaction.cursor = None;
+            } else if let Some(cursor) = self.interaction.cursor.as_mut() {
+                if let Some((key, line_offset)) = cursor_anchor {
+                    let fallback_id = fallback_entry_id_for_key(&key);
+                    if let Some(new_line) =
+                        resolve_node_line(new_rendered, &key, line_offset, fallback_id)
+                    {
+                        cursor.line = new_line.min(total_lines.saturating_sub(1));
+                    } else {
+                        cursor.line = cursor.line.min(total_lines.saturating_sub(1));
+                    }
+                } else {
+                    cursor.line = cursor.line.min(total_lines.saturating_sub(1));
+                }
+                if !self.viewport.follow_tail
+                    && explicit_viewport_anchor
+                    && cursor.line < self.viewport.top
+                    && let Some(anchor_line) = anchored_target_line
+                {
+                    cursor.line = anchor_line;
+                }
+                if let Some(node) = new_rendered
+                    .line_nodes
+                    .get(cursor.line)
+                    .copied()
+                    .flatten()
+                    .and_then(|idx| new_rendered.nodes.get(idx))
+                {
+                    let action = cursor
+                        .anchor
+                        .as_ref()
+                        .filter(|existing| existing.key == node.key)
+                        .and_then(|existing| existing.action.clone());
+                    cursor.anchor = Some(TranscriptCursorAnchor {
+                        key: node.key.clone(),
+                        line_offset: cursor.line.saturating_sub(node.start_line),
+                        action,
+                    });
+                }
+                if !self.viewport.follow_tail && cursor.line >= self.viewport.top {
+                    cursor.preferred_screen_row = cursor.line.saturating_sub(self.viewport.top);
+                }
+            }
+        }
         self.rendered.as_ref().expect("render cache should exist")
     }
 
+    /// Capture the current visible viewport's semantic anchor before dropping
+    /// the rendered frame. Preserves any explicit anchor already pending.
+    pub(crate) fn capture_viewport_anchor(&mut self) {
+        if self.viewport.follow_tail || self.pending_viewport_anchor.is_some() {
+            return;
+        }
+        if let Some(rendered) = self.rendered.as_ref() {
+            self.pending_viewport_anchor =
+                capture_viewport_anchor_from(rendered, self.viewport.top, false);
+            if let Some(cursor) = self.interaction.cursor.as_mut()
+                && cursor.anchor.is_none()
+                && let Some((key, line_offset)) = capture_cursor_semantic_anchor(rendered, cursor)
+            {
+                cursor.anchor = Some(TranscriptCursorAnchor {
+                    key,
+                    line_offset,
+                    action: None,
+                });
+            }
+        }
+    }
+
+    /// Capture an anchor that skips fold markers (`ActivitySummary` /
+    /// `TranscriptFold`), preferring the node immediately below a visible fold
+    /// marker so newly revealed older parts grow upward while the reading
+    /// position below the fold stays at the exact same screen row.
+    pub(crate) fn capture_stable_fold_anchor(&mut self) {
+        if self.viewport.follow_tail {
+            return;
+        }
+        let Some(rendered) = self.rendered.as_ref() else {
+            return;
+        };
+        if rendered.lines.is_empty() {
+            return;
+        }
+        let top = self.viewport.top.min(rendered.lines.len().saturating_sub(1));
+        let anchor_below_fold = rendered
+            .nodes
+            .iter()
+            .filter(|node| is_fold_marker_key(&node.key) && node.end_line > top)
+            .min_by_key(|node| node.start_line)
+            .and_then(|fold_node| {
+                (fold_node.end_line..rendered.lines.len()).find_map(|line| {
+                    node_for_viewport_line(rendered, line, true).map(|node| ViewportAnchor {
+                        node_key: node.key.clone(),
+                        line_offset_in_node: line.saturating_sub(node.start_line),
+                        screen_row: line.saturating_sub(top),
+                        fallback_entry_id: fallback_entry_id_for_key(&node.key),
+                    })
+                })
+            });
+        if let Some(anchor) =
+            anchor_below_fold.or_else(|| capture_viewport_anchor_from(rendered, top, true))
+        {
+            self.pending_viewport_anchor = Some(anchor);
+        }
+    }
+
     pub(crate) fn invalidate_render(&mut self) {
+        self.capture_viewport_anchor();
         self.rendered = None;
         self.projected_entries = None;
         self.projected_resource_ids.clear();
@@ -439,6 +821,7 @@ impl TranscriptState {
         &mut self,
         entry_ids: &BTreeSet<agena_tui_transcript::TranscriptEntryId>,
     ) {
+        self.capture_viewport_anchor();
         self.rendered = None;
         self.projected_entries = None;
         self.projected_resource_ids.clear();
@@ -473,6 +856,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn invalidate_content_render(&mut self) {
+        self.capture_viewport_anchor();
         self.rendered = None;
     }
 

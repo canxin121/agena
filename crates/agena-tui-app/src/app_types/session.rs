@@ -199,6 +199,39 @@ pub(crate) enum PendingComposerSubmit {
     Steer,
 }
 
+/// Semantic viewport anchor used to preserve the user's exact reading position
+/// (`screen_row`) across render-cache rebuilds, history prepends, fold
+/// expansions, async tool/content loads, and terminal width resizes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewportAnchor {
+    pub(crate) node_key: TranscriptNodeKey,
+    pub(crate) line_offset_in_node: usize,
+    pub(crate) screen_row: usize,
+    pub(crate) fallback_entry_id: Option<i64>,
+}
+
+/// Deferred cross-page navigation target resolved directly during the next
+/// render rebuild after older history is prepended, so the viewport and cursor
+/// land on the newly loaded message at a deterministic screen row in a single
+/// frame with zero intermediate jump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingNavTarget {
+    pub(crate) user_message_ordinal: Option<u64>,
+    pub(crate) previous_before_entry_id: Option<agena_tui_transcript::TranscriptEntryId>,
+    pub(crate) screen_row: usize,
+}
+
+/// Pending page buffer for a `zR` (`expand_all`) fold fetch so multi-page
+/// server responses are merged and committed once instead of causing a layout
+/// jump on every 50-part page.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PendingFoldExpandAll {
+    pub(crate) anchor_part_id: i64,
+    pub(crate) parts: Vec<agena_api::part::PartResource>,
+    pub(crate) next_cursor: Option<String>,
+    pub(crate) has_more: bool,
+}
+
 pub(crate) struct TranscriptState {
     pub(crate) inline_reads: BTreeMap<String, crate::app_inline_ui::InlineUiRead>,
     pub(crate) inline_pointer: Option<crate::app_inline_ui::native::InlinePointer>,
@@ -242,6 +275,7 @@ pub(crate) struct TranscriptState {
     pub(crate) transcript_revealed_part_ids: BTreeSet<i64>,
     pub(crate) transcript_fold_loads: BTreeMap<(i64, i64), Instant>,
     pub(crate) transcript_fold_errors: BTreeMap<i64, String>,
+    pub(crate) pending_fold_expand_all: BTreeMap<i64, PendingFoldExpandAll>,
     /// One request per detail, tied to both the request and tool state.
     pub(crate) tool_detail_loads:
         BTreeMap<(i64, agena_api::live::ToolDetailSection), (Instant, (String, i64, i64))>,
@@ -260,6 +294,8 @@ pub(crate) struct TranscriptState {
     pub(crate) refresh_failures: u32,
     pub(crate) last_history_load_at: Option<Instant>,
     pub(crate) viewport: TranscriptViewport,
+    pub(crate) pending_viewport_anchor: Option<ViewportAnchor>,
+    pub(crate) pending_nav_target: Option<PendingNavTarget>,
     pub(crate) interaction: TranscriptInteraction,
     pub(crate) search_query: String,
     pub(crate) search_match_index: Option<usize>,

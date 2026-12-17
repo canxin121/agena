@@ -649,3 +649,632 @@ fn a_write_acknowledgement_still_updates_loaded_parts_and_appends_new_ones() {
     assert_eq!(state.parts[1].content["text"], "answer two, longer");
     assert_eq!(state.parts[2].content["text"], "question three");
 }
+
+fn distinct_part(id: i64, run: i64, role: &str, kind: &str, text: &str) -> PartResource {
+    let mut result = part(id, run, role, kind, text);
+    result.message_id = Some(run);
+    result
+}
+
+fn find_line_containing(state: &mut TranscriptState, width: u16, needle: &str) -> usize {
+    state
+        .rendered(width)
+        .lines
+        .iter()
+        .position(|line| line.text.contains(needle) || line.copy_text.contains(needle))
+        .unwrap_or_else(|| panic!("missing rendered line containing {needle:?}"))
+}
+
+fn terminal_row_containing(
+    terminal: &ratatui::Terminal<ratatui::backend::TestBackend>,
+    needle: &str,
+) -> usize {
+    let buffer = terminal.backend().buffer();
+    for y in buffer.area.y..buffer.area.bottom() {
+        let mut row = String::new();
+        let mut x = buffer.area.x;
+        while x < buffer.area.right() {
+            let symbol = buffer[(x, y)].symbol();
+            row.push_str(symbol);
+            x = x.saturating_add(symbol.width().max(1) as u16);
+        }
+        if row.contains(needle) {
+            return usize::from(y);
+        }
+    }
+    panic!("missing terminal row containing {needle:?}");
+}
+
+#[test]
+fn viewport_anchor_survives_prepend_while_bottom_streaming_concurrently() {
+    let width = 80;
+    let height = 10;
+    let mut state = TranscriptState {
+        session_id: Some(1),
+        ..TranscriptState::default()
+    };
+    let mut initial = Vec::new();
+    for id in 100..112 {
+        let role = if id % 2 == 0 { "user" } else { "assistant" };
+        initial.push(part(id, id, role, "text", &format!("turn-marker-{id}")));
+    }
+    state.merge_parts(initial);
+    state.clamp_scroll(width, height);
+
+    // Scroll up into the middle of the transcript so follow_tail is off and
+    // place the cursor on an anchored line inside the viewport.
+    let anchor_text = "turn-marker-104";
+    let anchor_line_before = find_line_containing(&mut state, width, anchor_text);
+    let top_before = anchor_line_before.saturating_sub(2);
+    state.viewport.follow_tail = false;
+    state.viewport.top = top_before;
+    state.install_cursor(width, height, anchor_line_before, None, false);
+    state.ensure_visual_focus(width, height);
+    let screen_row_before = find_line_containing(&mut state, width, anchor_text)
+        .checked_sub(state.viewport_top())
+        .expect("anchored line must be visible before prepend");
+
+    // Simultaneously stream extra lines onto the tail part AND prepend older
+    // history above the viewport. A naive global line-count diff would shift
+    // the viewport downward by the streamed tail lines.
+    let mut streamed_tail = part(
+        111,
+        111,
+        "assistant",
+        "text",
+        "turn-marker-111\nstreamed line 1\nstreamed line 2\nstreamed line 3\nstreamed line 4\nstreamed line 5",
+    );
+    streamed_tail.revision = 2;
+    streamed_tail.updated_at_ms = 2;
+    state.parts.pop();
+    state.parts.push(streamed_tail);
+
+    let older = (50..60)
+        .map(|id| {
+            let role = if id % 2 == 0 { "user" } else { "assistant" };
+            part(id, id, role, "text", &format!("older-history-{id}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(state.prepend_transcript_parts(older, vec![], width, height));
+
+    let anchor_line_after = find_line_containing(&mut state, width, anchor_text);
+    let screen_row_after = anchor_line_after
+        .checked_sub(state.viewport_top())
+        .expect("anchored line must stay visible after prepend");
+    assert_eq!(screen_row_after, screen_row_before);
+    assert_eq!(state.interaction_line(), Some(anchor_line_after));
+    assert!(!state.viewport.follow_tail);
+}
+
+#[test]
+fn viewport_anchor_survives_fold_expansion_and_grows_upward() {
+    let width = 100;
+    let height = 14;
+    let mut state = TranscriptState {
+        session_id: Some(1),
+        detail_expanded_by_default: TranscriptDetailDefaults {
+            activity_default_expanded: true,
+            kind_defaults: BTreeMap::new(),
+        },
+        ..TranscriptState::default()
+    };
+    let mut parts = vec![distinct_part(1, 1, "assistant", "think", "step 1")];
+    for id in 38..=40 {
+        parts.push(distinct_part(
+            id,
+            1,
+            "assistant",
+            "think",
+            &format!("step {id}"),
+        ));
+    }
+    parts.push(distinct_part(
+        41,
+        1,
+        "assistant",
+        "text",
+        "final-answer-below-fold",
+    ));
+    for id in 50..58 {
+        parts.push(distinct_part(
+            id,
+            id,
+            "user",
+            "text",
+            &format!("followup-{id}"),
+        ));
+    }
+    state.parts = parts;
+    state.transcript_folds.push(agena_tui_transcript::TranscriptFold {
+        run_id: 1,
+        run_ids: vec![1],
+        anchor_part_id: 38,
+        hidden_count: 36,
+        next_cursor: Some("older-38".into()),
+    });
+    state.invalidate_render();
+
+    // Position the viewport so the fold marker is at the top of the screen and
+    // `step 38` is immediately below it.
+    let fold_line = state
+        .rendered(width)
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(
+                node.key,
+                TranscriptNodeKey::Activity {
+                    content_id: TranscriptContentId::TranscriptFold { .. },
+                    ..
+                }
+            )
+        })
+        .expect("fold marker node")
+        .start_line;
+    state.viewport.follow_tail = false;
+    state.viewport.top = fold_line;
+    state.install_cursor(width, height, fold_line, None, false);
+    state.ensure_visual_focus(width, height);
+
+    let anchor_text = "step 38";
+    let screen_row_before = find_line_containing(&mut state, width, anchor_text)
+        .checked_sub(state.viewport_top())
+        .expect("step 38 must be visible before fold expand");
+
+    // Partial fold reveal inserts older parts above `step 38`.
+    let revealed_batch = (28..=37)
+        .map(|id| distinct_part(id, 1, "assistant", "think", &format!("step {id}")))
+        .collect::<Vec<_>>();
+    assert!(state.merge_fold_parts(1, 38, revealed_batch, Some("older-28".into()), true));
+    state.ensure_visual_focus(width, height);
+
+    let screen_row_after_partial = find_line_containing(&mut state, width, anchor_text)
+        .checked_sub(state.viewport_top())
+        .expect("step 38 must stay visible after partial fold expand");
+    assert_eq!(screen_row_after_partial, screen_row_before);
+
+    // Full fold reveal removes the fold marker completely.
+    let remaining_batch = (2..=27)
+        .map(|id| distinct_part(id, 1, "assistant", "think", &format!("step {id}")))
+        .collect::<Vec<_>>();
+    assert!(state.merge_fold_parts(1, 28, remaining_batch, None, false));
+    state.ensure_visual_focus(width, height);
+
+    let screen_row_after_full = find_line_containing(&mut state, width, anchor_text)
+        .checked_sub(state.viewport_top())
+        .expect("step 38 must stay visible after full fold expand");
+    assert_eq!(screen_row_after_full, screen_row_before);
+}
+
+#[tokio::test]
+async fn expand_all_fold_batches_pages_into_single_commit_and_flushes_on_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let backend = crate::TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+    let mut app = crate::App::new_with_backend(
+        backend,
+        crate::LaunchOptions::default(),
+        I18n::english(),
+    );
+    app.transcript.session_id = Some(7);
+    app.transcript.detail_expanded_by_default.activity_default_expanded = true;
+    app.layout.transcript_body = ratatui::layout::Rect::new(0, 0, 100, 16);
+
+    let mut parts = vec![distinct_part(1, 1, "assistant", "think", "step 1")];
+    for id in 38..=40 {
+        parts.push(distinct_part(
+            id,
+            1,
+            "assistant",
+            "think",
+            &format!("step {id}"),
+        ));
+    }
+    parts.push(distinct_part(
+        41,
+        1,
+        "assistant",
+        "text",
+        "anchor-after-fold",
+    ));
+    for id in 50..60 {
+        let role = if id % 2 == 0 { "user" } else { "assistant" };
+        parts.push(distinct_part(
+            id,
+            id,
+            role,
+            "text",
+            &format!("followup-{id}"),
+        ));
+    }
+    app.transcript.parts = parts;
+    app.transcript
+        .transcript_folds
+        .push(agena_tui_transcript::TranscriptFold {
+            run_id: 1,
+            run_ids: vec![1],
+            anchor_part_id: 38,
+            hidden_count: 10,
+            next_cursor: Some("cursor-1".into()),
+        });
+    app.transcript.invalidate_render();
+
+    let anchor_text = "step 38";
+    let anchor_line = find_line_containing(&mut app.transcript, 100, anchor_text);
+    app.transcript.viewport.follow_tail = false;
+    app.transcript.viewport.top = anchor_line.saturating_sub(2);
+    app.transcript
+        .install_cursor(100, 16, anchor_line, None, false);
+    app.transcript.ensure_visual_focus(100, 16);
+    let screen_row_before = find_line_containing(&mut app.transcript, 100, anchor_text)
+        .checked_sub(app.transcript.viewport_top())
+        .unwrap();
+
+    // First page arrives with has_more=true: must buffer without mutating parts.
+    let initial_part_count = app.transcript.parts.len();
+    app.handle_transcript_fold_parts_loaded(
+        7,
+        1,
+        38,
+        true,
+        Ok(crate::app_backend::SessionTranscriptPage {
+            parts: (33..=37)
+                .map(|id| distinct_part(id, 1, "assistant", "think", &format!("step {id}")))
+                .collect(),
+            folds: vec![],
+            next_cursor: Some("cursor-2".into()),
+            has_more: true,
+        }),
+    );
+    assert_eq!(app.transcript.parts.len(), initial_part_count);
+    assert!(app.transcript.pending_fold_expand_all.contains_key(&1));
+
+    // Final page arrives with has_more=false: commits all buffered pages once
+    // while keeping `step 38` at the exact same screen row.
+    app.handle_transcript_fold_parts_loaded(
+        7,
+        1,
+        38,
+        true,
+        Ok(crate::app_backend::SessionTranscriptPage {
+            parts: (28..=32)
+                .map(|id| distinct_part(id, 1, "assistant", "think", &format!("step {id}")))
+                .collect(),
+            folds: vec![],
+            next_cursor: None,
+            has_more: false,
+        }),
+    );
+    assert!(!app.transcript.pending_fold_expand_all.contains_key(&1));
+    assert!(app.transcript.transcript_folds.is_empty());
+    assert_eq!(app.transcript.parts.len(), initial_part_count + 10);
+    app.transcript.ensure_visual_focus(100, 16);
+    let screen_row_after = find_line_containing(&mut app.transcript, 100, anchor_text)
+        .checked_sub(app.transcript.viewport_top())
+        .unwrap();
+    assert_eq!(screen_row_after, screen_row_before);
+
+    // Error flush path: buffer one page for a second fold, then fail the next
+    // page; the buffered parts must flush cleanly without losing progress.
+    app.transcript
+        .transcript_folds
+        .push(agena_tui_transcript::TranscriptFold {
+            run_id: 2,
+            run_ids: vec![2],
+            anchor_part_id: 200,
+            hidden_count: 6,
+            next_cursor: Some("c2-1".into()),
+        });
+    app.transcript
+        .parts
+        .push(part(200, 2, "assistant", "think", "run2-step-200"));
+    app.transcript.invalidate_render();
+    app.handle_transcript_fold_parts_loaded(
+        7,
+        2,
+        200,
+        true,
+        Ok(crate::app_backend::SessionTranscriptPage {
+            parts: vec![part(198, 2, "assistant", "think", "run2-step-198")],
+            folds: vec![],
+            next_cursor: Some("c2-2".into()),
+            has_more: true,
+        }),
+    );
+    assert!(app.transcript.pending_fold_expand_all.contains_key(&2));
+    app.handle_transcript_fold_parts_loaded(
+        7,
+        2,
+        200,
+        true,
+        Err(crate::UiFailure::internal("network timeout")),
+    );
+    assert!(!app.transcript.pending_fold_expand_all.contains_key(&2));
+    assert!(app.transcript.parts.iter().any(|p| p.part_id == 198));
+    assert!(app.transcript.transcript_fold_errors.contains_key(&2));
+}
+
+#[test]
+fn viewport_anchor_survives_async_tool_detail_expansion_above_viewport() {
+    let width = 90;
+    let height = 10;
+    let mut state = TranscriptState {
+        session_id: Some(1),
+        detail_expanded_by_default: TranscriptDetailDefaults {
+            activity_default_expanded: true,
+            kind_defaults: BTreeMap::new(),
+        },
+        ..TranscriptState::default()
+    };
+    let mut tool_part = distinct_part(10, 10, "assistant", "tool_call", "");
+    tool_part.content = json!({
+        "name": "shell.exec",
+        "call_id": 1,
+        "state": "completed",
+        "lifecycle": { "start_ms": 0 },
+    });
+    let mut parts = vec![tool_part];
+    for id in 20..30 {
+        let role = if id % 2 == 0 { "user" } else { "assistant" };
+        parts.push(distinct_part(
+            id,
+            id,
+            role,
+            "text",
+            &format!("below-tool-msg-{id}"),
+        ));
+    }
+    state.merge_parts(parts);
+    // Expand the tool's Details and Output sections before the async detail
+    // payload arrives so the newly loaded output expands above the viewport.
+    if let Some(details_key) = state
+        .rendered(width)
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(
+                node.key,
+                TranscriptNodeKey::ActivitySection {
+                    section: agena_tui_transcript::TranscriptActivitySection::TechnicalDetails,
+                    ..
+                }
+            )
+        })
+        .map(|node| node.key.clone())
+    {
+        state.node_expansions.insert(details_key, true);
+        state.invalidate_render();
+    }
+    if let Some(output_key) = state
+        .rendered(width)
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(
+                node.key,
+                TranscriptNodeKey::ActivitySection {
+                    section: agena_tui_transcript::TranscriptActivitySection::Output,
+                    ..
+                }
+            )
+        })
+        .map(|node| node.key.clone())
+    {
+        state.node_expansions.insert(output_key, true);
+        state.invalidate_render();
+    }
+    state.clamp_scroll(width, height);
+
+    let anchor_text = "below-tool-msg-24";
+    let anchor_line_before = find_line_containing(&mut state, width, anchor_text);
+    state.viewport.follow_tail = false;
+    state.viewport.top = anchor_line_before.saturating_sub(2);
+    state.install_cursor(width, height, anchor_line_before, None, false);
+    state.ensure_visual_focus(width, height);
+    let screen_row_before = find_line_containing(&mut state, width, anchor_text)
+        .checked_sub(state.viewport_top())
+        .expect("anchored message must be visible before tool detail load");
+
+    // Expand the tool output section above the viewport with 20 lines of text.
+    let big_output = (1..=20)
+        .map(|i| format!("stdout line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.finish_tool_detail_load(agena_api::live::ToolDetailResource {
+        part_id: 10,
+        revision: 2,
+        updated_at_ms: 2,
+        section: ToolDetailSection::Output,
+        part_state: Some("completed".into()),
+        value: json!({
+            "payload": { "text": big_output },
+            "truncated": false,
+        }),
+    });
+    state.ensure_visual_focus(width, height);
+
+    let anchor_line_after = find_line_containing(&mut state, width, anchor_text);
+    assert!(
+        anchor_line_after > anchor_line_before,
+        "tool detail above viewport should increase line indices below it"
+    );
+    let screen_row_after = anchor_line_after
+        .checked_sub(state.viewport_top())
+        .expect("anchored message must stay visible after tool detail load");
+    assert_eq!(screen_row_after, screen_row_before);
+}
+
+#[test]
+fn viewport_anchor_survives_terminal_width_resize_reflowing_markdown_above() {
+    let temp = tempfile::tempdir().unwrap();
+    let backend = crate::TuiBackend::isolated_test_backend(temp.path().to_path_buf());
+    let mut app = crate::App::new_with_backend(
+        backend,
+        crate::LaunchOptions::default(),
+        I18n::english(),
+    );
+    app.transcript.session_id = Some(1);
+    app.transcript.session_title = "Resize Anchor".into();
+
+    let long_markdown = (1..=6)
+        .map(|i| {
+            format!(
+                "Paragraph {i}: semantic viewport anchoring must survive terminal width resize reflow without shifting the user's visible reading line."
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut parts = vec![
+        distinct_part(1, 1, "user", "text", "explain reflow"),
+        distinct_part(2, 2, "assistant", "text", &long_markdown),
+    ];
+    for id in 3..14 {
+        let role = if id % 2 == 1 { "user" } else { "assistant" };
+        parts.push(distinct_part(
+            id,
+            id,
+            role,
+            "text",
+            &format!("anchor-row-{id}"),
+        ));
+    }
+    app.transcript.merge_parts(parts);
+
+    let height = 24;
+    let wide_width = 100;
+    let narrow_width = 48;
+    let body_wide = wide_width - 1;
+    let anchor_text = "anchor-row-6";
+
+    let anchor_line_wide = find_line_containing(&mut app.transcript, body_wide, anchor_text);
+    app.transcript.viewport.follow_tail = false;
+    app.transcript.viewport.top = anchor_line_wide.saturating_sub(3);
+    app.transcript
+        .install_cursor(body_wide, height, anchor_line_wide, None, false);
+
+    let mut wide_terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(wide_width, height)).unwrap();
+    wide_terminal
+        .draw(|frame| {
+            let area = frame.area();
+            app.render_transcript_surface(frame, area);
+        })
+        .unwrap();
+    let y_before = terminal_row_containing(&wide_terminal, anchor_text);
+
+    // Resize terminal narrower so the Markdown paragraphs above the viewport
+    // reflow into many more lines.
+    let mut narrow_terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(narrow_width, height)).unwrap();
+    narrow_terminal
+        .draw(|frame| {
+            let area = frame.area();
+            app.render_transcript_surface(frame, area);
+        })
+        .unwrap();
+    let y_after = terminal_row_containing(&narrow_terminal, anchor_text);
+    let anchor_line_narrow = find_line_containing(&mut app.transcript, narrow_width - 1, anchor_text);
+
+    assert!(
+        anchor_line_narrow > anchor_line_wide,
+        "narrower width must reflow Markdown above the viewport into more lines (narrow={anchor_line_narrow}, wide={anchor_line_wide})"
+    );
+    assert_eq!(
+        y_after, y_before,
+        "anchored line must remain at the exact same terminal screen row across resize"
+    );
+}
+
+#[test]
+fn pending_nav_target_lands_deterministically_on_prepended_previous_message() {
+    let width = 100;
+    let height = 16;
+    let mut state = TranscriptState {
+        session_id: Some(1),
+        ..TranscriptState::default()
+    };
+
+    let mut initial_parts = Vec::new();
+    for (idx, id) in (104..114).enumerate() {
+        let is_user = idx % 2 == 0;
+        let role = if is_user { "user" } else { "assistant" };
+        let mut p = distinct_part(id, id, role, "text", &format!("loaded-msg-{id}"));
+        if is_user {
+            p.user_message_ordinal = Some(4 + (idx as u64 / 2));
+        }
+        initial_parts.push(p);
+    }
+    state.merge_parts(initial_parts);
+    state.transcript_has_more = true;
+
+    let top_line = find_line_containing(&mut state, width, "loaded-msg-104");
+    state.viewport.follow_tail = false;
+    state.viewport.top = 0;
+    state.install_cursor(width, height, top_line, None, false);
+
+    // Already at the topmost loaded message: in-page previous-message jump
+    // reports no movement and plans a cross-page target.
+    assert!(!state.move_cursor_by_messages(width, height, TranscriptMoveDirection::Up, 1));
+    let planned = state
+        .plan_previous_message_cross_page_nav(width)
+        .expect("should plan cross-page previous-message navigation target");
+    assert_eq!(planned.user_message_ordinal, Some(3));
+    assert_eq!(
+        planned.previous_before_entry_id,
+        Some(agena_tui_transcript::TranscriptEntryId::StoredMessage(104))
+    );
+    assert_eq!(planned.screen_row, 2);
+
+    state.pending_nav_target = Some(planned);
+
+    // An intermediate render before older history arrives must preserve
+    // pending_nav_target rather than consuming it prematurely.
+    state.invalidate_render();
+    let _ = state.rendered(width);
+    assert!(state.pending_nav_target.is_some());
+
+    // Prepend older turns (ordinals 2 and 3, ending with assistant reply 103
+    // right before 104).
+    let mut older = Vec::new();
+    for (idx, id) in (98..=103).enumerate() {
+        let is_user = idx % 2 == 0;
+        let role = if is_user { "user" } else { "assistant" };
+        let mut p = distinct_part(id, id, role, "text", &format!("older-msg-{id}"));
+        if is_user {
+            p.user_message_ordinal = Some(1 + (idx as u64 / 2));
+        }
+        older.push(p);
+    }
+    assert!(state.prepend_transcript_parts(older, vec![], width, height));
+
+    assert!(
+        state.pending_nav_target.is_none(),
+        "pending_nav_target should be consumed on the single post-prepend render"
+    );
+    let expected_line = {
+        let rendered = state.rendered(width);
+        let target_node = rendered
+            .nodes
+            .iter()
+            .find(|node| {
+                node.key
+                    == TranscriptNodeKey::Entry {
+                        entry_id: agena_tui_transcript::TranscriptEntryId::StoredMessage(103),
+                    }
+            })
+            .expect("prepended previous message 103 should be rendered");
+        let line = message_target_line(rendered, target_node);
+        assert!(
+            rendered.lines[line].text.contains("older-msg-103"),
+            "target line should be inside older-msg-103, got: {:?}",
+            rendered.lines[line].text
+        );
+        line
+    };
+    assert_eq!(state.interaction_line(), Some(expected_line));
+    assert_eq!(
+        expected_line.checked_sub(state.viewport_top()),
+        Some(2),
+        "newly loaded previous message should land at deterministic screen_row = 2"
+    );
+    assert!(!state.viewport.follow_tail);
+}

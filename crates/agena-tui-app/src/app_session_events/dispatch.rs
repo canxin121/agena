@@ -468,6 +468,7 @@ impl App {
                 if page.has_more
                     && (page.next_cursor.is_none() || page.next_cursor == previous_cursor)
                 {
+                    self.transcript.pending_nav_target = None;
                     self.transcript.transcript_older_error =
                         Some(self.i18n.text("transcript-history-stalled"));
                     return;
@@ -478,6 +479,7 @@ impl App {
                     self.layout.transcript_body.width,
                     self.layout.transcript_body.height,
                 );
+                self.transcript.pending_nav_target = None;
                 self.transcript
                     .set_transcript_page(page.next_cursor, page.has_more);
                 self.transcript.transcript_older_pages_loaded = true;
@@ -486,6 +488,7 @@ impl App {
                 }
             }
             Err(error) => {
+                self.transcript.pending_nav_target = None;
                 self.transcript.transcript_older_error = Some(error.to_string());
                 self.flash_error(error);
             }
@@ -506,23 +509,30 @@ impl App {
         self.transcript
             .transcript_fold_loads
             .remove(&(run_id, anchor_part_id));
-        self.transcript.invalidate_render();
         match result {
             Ok(page) => {
                 let next_cursor = page.next_cursor.clone();
                 let has_more = page.has_more;
+                let requested_cursor = self
+                    .transcript
+                    .pending_fold_expand_all
+                    .get(&run_id)
+                    .and_then(|pending| pending.next_cursor.clone())
+                    .or_else(|| {
+                        self.transcript
+                            .transcript_folds
+                            .iter()
+                            .find(|fold| {
+                                fold.run_id == run_id && fold.anchor_part_id == anchor_part_id
+                            })
+                            .and_then(|fold| fold.next_cursor.clone())
+                    });
                 let seen = self
                     .transcript
                     .transcript_fold_seen_cursors
                     .entry(run_id)
                     .or_default();
-                if let Some(cursor) = self
-                    .transcript
-                    .transcript_folds
-                    .iter()
-                    .find(|fold| fold.run_id == run_id && fold.anchor_part_id == anchor_part_id)
-                    .and_then(|fold| fold.next_cursor.clone())
-                {
+                if let Some(cursor) = requested_cursor {
                     seen.insert(cursor);
                 }
                 if has_more
@@ -530,14 +540,78 @@ impl App {
                         .as_ref()
                         .is_none_or(|cursor| seen.contains(cursor))
                 {
+                    if let Some(pending) = self.transcript.pending_fold_expand_all.remove(&run_id) {
+                        self.transcript.capture_stable_fold_anchor();
+                        if self.transcript.merge_fold_parts(
+                            run_id,
+                            pending.anchor_part_id,
+                            pending.parts,
+                            pending.next_cursor,
+                            pending.has_more,
+                        ) && let Some(execution) = self.transcript.execution.as_mut()
+                        {
+                            execution.parts = self.transcript.parts.clone();
+                        }
+                    }
                     self.transcript
                         .transcript_fold_errors
                         .insert(run_id, self.i18n.text("transcript-history-stalled"));
+                    self.transcript.invalidate_render();
                     return;
                 }
+                if expand_all {
+                    let entry = self
+                        .transcript
+                        .pending_fold_expand_all
+                        .entry(run_id)
+                        .or_insert_with(|| crate::PendingFoldExpandAll {
+                            anchor_part_id,
+                            parts: Vec::new(),
+                            next_cursor: None,
+                            has_more: false,
+                        });
+                    entry.parts.extend(page.parts);
+                    entry.next_cursor = next_cursor.clone();
+                    entry.has_more = has_more;
+
+                    if has_more
+                        && let Some(cursor) = next_cursor
+                        && let Some(mut next_fold) = self
+                            .transcript
+                            .transcript_folds
+                            .iter()
+                            .find(|fold| fold.run_id == run_id || fold.run_ids.contains(&run_id))
+                            .cloned()
+                    {
+                        next_fold.next_cursor = Some(cursor);
+                        self.request_transcript_fold_parts(next_fold, true, 1024);
+                        return;
+                    }
+
+                    if let Some(pending) = self.transcript.pending_fold_expand_all.remove(&run_id) {
+                        self.transcript.capture_stable_fold_anchor();
+                        let loaded = self.transcript.merge_fold_parts(
+                            run_id,
+                            pending.anchor_part_id,
+                            pending.parts,
+                            pending.next_cursor,
+                            pending.has_more,
+                        );
+                        if loaded {
+                            if let Some(execution) = self.transcript.execution.as_mut() {
+                                execution.parts = self.transcript.parts.clone();
+                            }
+                        } else {
+                            self.transcript.invalidate_render();
+                        }
+                    }
+                    return;
+                }
+
                 let entry_id = self
                     .transcript
                     .fold_entry_id(self.layout.transcript_body.width, run_id);
+                self.transcript.capture_stable_fold_anchor();
                 let loaded = self.transcript.merge_fold_parts(
                     run_id,
                     anchor_part_id,
@@ -549,17 +623,7 @@ impl App {
                     if let Some(execution) = self.transcript.execution.as_mut() {
                         execution.parts = self.transcript.parts.clone();
                     }
-                    if expand_all
-                        && page.has_more
-                        && let Some(next_fold) = self
-                            .transcript
-                            .transcript_folds
-                            .iter()
-                            .find(|fold| fold.run_id == run_id || fold.run_ids.contains(&run_id))
-                            .cloned()
-                    {
-                        self.request_transcript_fold_parts(next_fold, expand_all, 50);
-                    } else if !expand_all && let Some(entry_id) = entry_id {
+                    if let Some(entry_id) = entry_id {
                         let requests = self
                             .transcript
                             .fold_requests_in_window(self.layout.transcript_body.width, entry_id);
@@ -567,12 +631,28 @@ impl App {
                             self.request_transcript_fold_parts(fold, false, count);
                         }
                     }
+                } else {
+                    self.transcript.invalidate_render();
                 }
             }
             Err(error) => {
+                if let Some(pending) = self.transcript.pending_fold_expand_all.remove(&run_id) {
+                    self.transcript.capture_stable_fold_anchor();
+                    if self.transcript.merge_fold_parts(
+                        run_id,
+                        pending.anchor_part_id,
+                        pending.parts,
+                        pending.next_cursor,
+                        pending.has_more,
+                    ) && let Some(execution) = self.transcript.execution.as_mut()
+                    {
+                        execution.parts = self.transcript.parts.clone();
+                    }
+                }
                 self.transcript
                     .transcript_fold_errors
                     .insert(run_id, error.to_string());
+                self.transcript.invalidate_render();
                 self.flash_error(error);
             }
         }

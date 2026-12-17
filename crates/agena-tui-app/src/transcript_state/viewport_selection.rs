@@ -724,6 +724,8 @@ impl TranscriptState {
 
     pub(crate) fn scroll_to_bottom(&mut self, width: u16, height: u16) {
         self.push_jump_mark(width);
+        self.pending_viewport_anchor = None;
+        self.pending_nav_target = None;
         let total_lines = self.rendered(width).lines.len();
         if total_lines == 0 {
             self.interaction = TranscriptInteraction::default();
@@ -743,6 +745,8 @@ impl TranscriptState {
 
     pub(crate) fn scroll_to_top(&mut self, width: u16, height: u16) {
         self.push_jump_mark(width);
+        self.pending_viewport_anchor = None;
+        self.pending_nav_target = None;
         if self.rendered(width).lines.is_empty() {
             self.interaction = TranscriptInteraction::default();
             return;
@@ -1819,6 +1823,7 @@ impl TranscriptState {
         for key in summary_keys {
             self.activity_summary_visible_counts.insert(key, usize::MAX);
         }
+        self.capture_stable_fold_anchor();
         self.invalidate_render();
         self.ensure_visual_focus(width, height);
     }

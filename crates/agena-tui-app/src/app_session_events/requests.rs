@@ -323,6 +323,28 @@ impl App {
         {
             return;
         }
+        self.dispatch_older_transcript_parts_request(None);
+    }
+
+    pub(crate) fn request_older_transcript_parts_for_previous_message(&mut self, width: u16) {
+        if !self.transcript.transcript_has_more {
+            return;
+        }
+        let target = self.transcript.plan_previous_message_cross_page_nav(width);
+        let until_user_message_ordinal = target
+            .as_ref()
+            .and_then(|target| target.user_message_ordinal);
+        self.transcript.pending_nav_target = target;
+        if self.transcript.transcript_older_loading {
+            return;
+        }
+        self.dispatch_older_transcript_parts_request(until_user_message_ordinal);
+    }
+
+    fn dispatch_older_transcript_parts_request(
+        &mut self,
+        until_user_message_ordinal: Option<u64>,
+    ) {
         let Some(session_id) = self.transcript.session_id else {
             return;
         };
@@ -339,10 +361,12 @@ impl App {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let result = application
-                .list_session_transcript_page(
+                .list_session_transcript_page_until(
                     session_id,
                     crate::app_backend::OLDER_TRANSCRIPT_PAGE_SIZE,
                     cursor.as_str(),
+                    None,
+                    until_user_message_ordinal,
                 )
                 .await
                 .map_err(crate::UiFailure::from_backend);
@@ -381,10 +405,15 @@ impl App {
             .transcript_fold_loads
             .insert((fold.run_id, fold.anchor_part_id), requested_at);
         self.transcript.transcript_fold_errors.remove(&fold.run_id);
+        self.transcript.capture_stable_fold_anchor();
         self.transcript.invalidate_render();
         let application = self.application.clone();
         let tx = self.tx.clone();
-        let reveal_count = reveal_count.clamp(1, 50) as u64;
+        let reveal_count = if expand_all {
+            1024
+        } else {
+            reveal_count.clamp(1, 50) as u64
+        };
         tokio::spawn(async move {
             let run_ids = if fold.run_ids.is_empty() {
                 vec![fold.run_id]

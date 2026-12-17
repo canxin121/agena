@@ -360,9 +360,28 @@ impl TuiBackend {
         limit: u64,
         cursor: &str,
     ) -> Result<SessionTranscriptPage> {
+        self.list_session_transcript_page_until(session_id, limit, cursor, None, None)
+            .await
+    }
+
+    pub(crate) async fn list_session_transcript_page_until(
+        &self,
+        session_id: i64,
+        limit: u64,
+        cursor: &str,
+        until_part_id: Option<i64>,
+        until_user_message_ordinal: Option<u64>,
+    ) -> Result<SessionTranscriptPage> {
         let page_resource = self
             .client()
-            .session_run_window(session_id, limit, TRANSCRIPT_PART_PAGE_SIZE, Some(cursor))
+            .session_run_window_until(
+                session_id,
+                limit,
+                TRANSCRIPT_PART_PAGE_SIZE,
+                Some(cursor),
+                until_part_id,
+                until_user_message_ordinal,
+            )
             .await?;
         let folds = agena_tui_transcript::folds_from_run_window(&page_resource);
         let mut page = SessionTranscriptPage {

@@ -33,8 +33,8 @@ const visibleIds = computed(() => {
 })
 
 watch(
-  () => [ui.workspaceWindows.map((tab) => tab.id), [...visibleIds.value]] as const,
-  ([openIds, visible]) => {
+  () => [ui.workspaceWindows.map((tab) => tab.id), [...visibleIds.value], ui.sidebarOwnerWindowId] as const,
+  ([openIds, visible, sidebarOwnerId]) => {
     const open = new Set(openIds)
     for (const id of mountedWindowIds.value) {
       if (open.has(id)) {
@@ -54,6 +54,7 @@ watch(
     }
     const mounted = new Set(mountedWindowIds.value)
     for (const id of visible) if (open.has(id)) mounted.add(id)
+    if (sidebarOwnerId && open.has(sidebarOwnerId)) mounted.add(sidebarOwnerId)
     if (mounted.size !== mountedWindowIds.value.length) mountedWindowIds.value = [...mounted]
   },
   { immediate: true },

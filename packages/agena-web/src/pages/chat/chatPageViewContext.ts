@@ -270,14 +270,15 @@ export type ChatPageViewContext = {
   queueBusy: MaybeRef<boolean>
   queueStopChoiceOpen: MaybeRef<boolean>
   queueAction: (action: 'pause' | 'resume' | 'clear' | 'remove', executionId?: string) => Promise<void>
+  recallQueuedMessage: (executionId: string) => Promise<void>
   keepQueueStopped: () => void
   showComposerStopAction: MaybeRef<boolean>
   composerStopDisabled: MaybeRef<boolean>
   composerPrimaryDisabled: MaybeRef<boolean>
   handleComposerPrimaryAction: () => void
   handleComposerStopAction: () => void
-  canSteerExternalAgent: ComputedRef<boolean>
-  steerExternalAgent: () => Promise<void>
+  canSteerActiveRun: ComputedRef<boolean>
+  steerActiveRun: () => Promise<void>
   aborting: MaybeRef<boolean>
   sending: MaybeRef<boolean>
 

@@ -48,7 +48,6 @@ import OptionMenu from '@/components/ui/OptionMenu.vue'
 import ToolbarChipButton from '@/components/ui/ToolbarChipButton.vue'
 import ContextUsageChip from '@/components/chat/ContextUsageChip.vue'
 import ExternalAgentComposerChips from '@/components/chat/ExternalAgentComposerChips.vue'
-import ExternalAgentDetailsChip from '@/components/chat/ExternalAgentDetailsChip.vue'
 import AgentProfileChip from '@/components/settings/AgentProfileChip.vue'
 import type { ChatPageViewContext } from './chatPageViewContext'
 import { externalAgentSuggestionLabel } from './acpSessionControls'
@@ -278,6 +277,7 @@ const {
   queueBusy,
   queueStopChoiceOpen,
   queueAction,
+  recallQueuedMessage,
   keepQueueStopped,
   sessionUsage,
   showComposerStopAction,
@@ -311,8 +311,10 @@ const {
 
 const attachmentsTriggerRef = ref<OverlayAnchor>(null)
 const skillTriggerRef = ref<OverlayAnchor>(null)
+const sendTriggerRef = ref<OverlayAnchor>(null)
 const skillPickerOpen = ref(false)
 const skillPickerQuery = ref('')
+const sendActionMenuOpen = ref(false)
 const pickerOpenAt = ref<'first' | 'last'>()
 const { width: viewportWidth } = useWindowSize()
 // The composer's context chip owns its popover, like the other session chips.
@@ -381,6 +383,38 @@ const activePickerAnchor = computed(() => {
 
 const activeAttachmentsAnchor = computed(() => resolveOverlayAnchorElement(unref(attachmentsTriggerRef)))
 const activeSkillAnchor = computed(() => resolveOverlayAnchorElement(unref(skillTriggerRef)))
+const activeSendActionAnchor = computed(() => resolveOverlayAnchorElement(unref(sendTriggerRef)))
+const sendActionMenuGroups = computed(() => [
+  {
+    id: 'send-actions',
+    items: [
+      {
+        id: 'queue',
+        label: String(t('chat.page.primary.queueAction')),
+        description: String(
+          t(
+            ui.hasHardwareKeyboard
+              ? 'chat.page.primary.queueActionDescriptionShortcut'
+              : 'chat.page.primary.queueActionDescription',
+          ),
+        ),
+        icon: RiSendPlane2Line,
+      },
+      {
+        id: 'steer',
+        label: String(t('chat.page.primary.steerAction')),
+        description: String(
+          t(
+            ui.hasHardwareKeyboard
+              ? 'chat.page.primary.steerActionDescriptionShortcut'
+              : 'chat.page.primary.steerActionDescription',
+          ),
+        ),
+        icon: RiCornerDownRightLine,
+      },
+    ],
+  },
+])
 const skillPickerGroups = computed(() => [
   {
     id: 'skills',
@@ -399,6 +433,7 @@ function setSkillPickerOpen(open: boolean) {
   skillPickerOpen.value = open
   if (open) {
     setComposerPickerOpen(false)
+    sendActionMenuOpen.value = false
     closeAttachmentsPanel()
     closePromptHistory()
     closeCommandPalette()
@@ -407,6 +442,43 @@ function setSkillPickerOpen(open: boolean) {
     skillPickerQuery.value = ''
   }
 }
+
+function setSendActionMenuOpen(open: boolean) {
+  sendActionMenuOpen.value = open
+  if (open) {
+    setComposerPickerOpen(false)
+    setSkillPickerOpen(false)
+    closeAttachmentsPanel()
+    closePromptHistory()
+    closeCommandPalette()
+  }
+}
+
+function handleSendButtonClick() {
+  if (unref(composerPrimaryDisabled)) return
+  if (unref(showComposerStopAction) && ctx.canSteerActiveRun.value) {
+    setSendActionMenuOpen(!sendActionMenuOpen.value)
+    return
+  }
+  sendActionMenuOpen.value = false
+  handleComposerPrimaryAction()
+}
+
+function selectSendActionOption(item: OptionMenuItem) {
+  sendActionMenuOpen.value = false
+  if (item.id === 'steer') {
+    void ctx.steerActiveRun()
+    return
+  }
+  handleComposerPrimaryAction()
+}
+
+watch(
+  [() => unref(showComposerStopAction), () => unref(composerPrimaryDisabled), () => ctx.canSteerActiveRun.value],
+  ([showStop, disabled, canSteer]) => {
+    if (!showStop || disabled || !canSteer) sendActionMenuOpen.value = false
+  },
+)
 
 function toggleFooterPicker(kind: ComposerPickerKind | 'skills', event?: KeyboardEvent) {
   if (ctx.acpIsReadOnly.value) return
@@ -847,18 +919,6 @@ const mobileHeaderSubtitle = computed(() => {
                   {{ externalAgentSuggestionLabel(suggestion) }}
                 </button>
               </div>
-              <QueuedMessages
-                :messages="queuedMessages"
-                :session-id="chat.selectedSessionId"
-                :paused="queuePaused"
-                :busy="queueBusy"
-                :stop-choice-open="queueStopChoiceOpen"
-                @remove="queueAction('remove', $event)"
-                @clear="queueAction('clear')"
-                @pause="queueAction('pause')"
-                @resume="queueAction('resume')"
-                @keep-stopped="keepQueueStopped"
-              />
             </div>
           </div>
         </div>
@@ -978,16 +1038,6 @@ const mobileHeaderSubtitle = computed(() => {
                       <RiStackLine class="h-3 w-3" />
                       <span :class="modelChipTextClass">{{ modelStatusLabel }}</span>
                     </button>
-                    <ExternalAgentDetailsChip
-                      v-if="externalAgentLabel && chat.selectedSessionId"
-                      :key="chat.selectedSessionId"
-                      :session-id="chat.selectedSessionId"
-                      :label="externalAgentLabel"
-                      :details="chat.selectedSessionExecution?.external_agent_details"
-                      :suggestion-enabled="ctx.canFillExternalAgentSuggestion.value"
-                      :busy="currentPhase !== 'idle'"
-                      @suggestion="ctx.fillExternalAgentSuggestion"
-                    />
                     <span
                       v-if="(!externalAgentLabel || ctx.acpSupportsSystemPrompt.value) && chat.selectedSessionId"
                       ref="profileTriggerRef"
@@ -1062,6 +1112,20 @@ const mobileHeaderSubtitle = computed(() => {
                   </span>
                 </template>
                 <template #bottomLeft>
+                  <QueuedMessages
+                    v-if="queuedMessages.length > 0"
+                    :messages="queuedMessages"
+                    :session-id="chat.selectedSessionId"
+                    :paused="queuePaused"
+                    :busy="queueBusy"
+                    :stop-choice-open="queueStopChoiceOpen"
+                    @recall="recallQueuedMessage($event)"
+                    @remove="queueAction('remove', $event)"
+                    @clear="queueAction('clear')"
+                    @pause="queueAction('pause')"
+                    @resume="queueAction('resume')"
+                    @keep-stopped="keepQueueStopped"
+                  />
                   <PlanSection
                     v-if="ctx.planVisible.value"
                     :state="ctx.planViewer"
@@ -1190,6 +1254,23 @@ const mobileHeaderSubtitle = computed(() => {
                       @select="handleComposerPickerSelect"
                     />
 
+                    <OptionMenu
+                      :open="sendActionMenuOpen"
+                      :groups="sendActionMenuGroups"
+                      :title="t('chat.page.primary.sendMenuTitle')"
+                      :mobile-title="t('chat.page.primary.sendMenuTitle')"
+                      :searchable="false"
+                      :is-compact-touch="ui.isCompactTouch"
+                      :desktop-fixed="true"
+                      :desktop-anchor-el="activeSendActionAnchor"
+                      :desktop-gap-px="COMPOSER_DESKTOP_MENU_GAP_PX"
+                      :desktop-viewport-margin-px="COMPOSER_DESKTOP_MENU_VIEWPORT_MARGIN_PX"
+                      desktop-placement="top-end"
+                      desktop-class="w-72 max-w-[calc(100vw-1rem)]"
+                      @update:open="setSendActionMenuOpen"
+                      @select="selectSendActionOption"
+                    />
+
                     <div
                       class="composer-controls-surface flex w-full flex-row items-center justify-between gap-2 rounded-b-xl border-t border-border/60 bg-background/60 p-2 sm:px-2.5"
                     >
@@ -1267,18 +1348,6 @@ const mobileHeaderSubtitle = computed(() => {
 
                       <!-- Region 3: Stop & Send Actions -->
                       <div class="flex-none flex items-center gap-1.5">
-                        <button
-                          v-if="ctx.canSteerExternalAgent.value"
-                          type="button"
-                          class="inline-flex h-8 items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          :title="t('chat.page.primary.steerTooltip')"
-                          :aria-label="t('chat.page.primary.steer')"
-                          :aria-keyshortcuts="ui.hasHardwareKeyboard ? 'Alt+Enter' : undefined"
-                          @click="ctx.steerExternalAgent"
-                        >
-                          <RiCornerDownRightLine class="h-3.5 w-3.5 shrink-0" />
-                          <span>{{ t('chat.page.primary.steer') }}</span>
-                        </button>
                         <IconButton
                           v-if="showComposerStopAction"
                           variant="outline"
@@ -1296,14 +1365,29 @@ const mobileHeaderSubtitle = computed(() => {
                         </IconButton>
 
                         <IconButton
+                          ref="sendTriggerRef"
                           variant="outline"
                           class="h-8 w-8"
+                          :class="sendActionMenuOpen ? 'bg-secondary/60 text-foreground' : ''"
                           data-oc-keyboard-tap="blur"
-                          :tooltip="t('chat.page.primary.send')"
+                          :tooltip="
+                            showComposerStopAction && ctx.canSteerActiveRun.value
+                              ? t('chat.page.primary.sendMenuTooltip')
+                              : t('chat.page.primary.send')
+                          "
                           :is-touch-pointer="ui.isTouchPointer"
-                          :aria-label="t('chat.page.primary.sendMessage')"
+                          :aria-label="
+                            showComposerStopAction && ctx.canSteerActiveRun.value
+                              ? t('chat.page.primary.sendMenuTitle')
+                              : t('chat.page.primary.sendMessage')
+                          "
+                          :aria-haspopup="showComposerStopAction && ctx.canSteerActiveRun.value ? 'menu' : undefined"
+                          :aria-expanded="
+                            showComposerStopAction && ctx.canSteerActiveRun.value ? sendActionMenuOpen : undefined
+                          "
                           :disabled="composerPrimaryDisabled"
-                          @click="handleComposerPrimaryAction"
+                          @mousedown.prevent
+                          @click.stop="handleSendButtonClick"
                         >
                           <RiLoader4Line v-if="sending" class="h-4 w-4 animate-spin" />
                           <RiSendPlane2Line v-else class="h-4 w-4" />

@@ -22,9 +22,14 @@ import {
   orderExtraAcpOptions,
   shouldAutoFetchAcpOptions,
   shouldAutoRefreshMissingModel,
+  shouldHideAcpComposerOption,
   shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
-import { resolveAgentSessionBlock } from '@/pages/chat/transcriptPartPresentation'
+import {
+  noticeStatusOverride,
+  resolveAgentSessionBlock,
+} from '@/pages/chat/transcriptPartPresentation'
+import { projectLocalPart } from '@/pages/chat/transcriptProjection'
 import type { ExternalAgentOptions } from '@/types/chat'
 
 function makeStatus(overrides: Partial<NativeSessionStatus> = {}): NativeSessionStatus {
@@ -492,5 +497,45 @@ describe('acpSessionControls', () => {
         autoRefreshedSession: '',
       }),
     ).toEqual({ load: true, refresh: true })
+  })
+
+  it('hides Antigravity mode composer option while preserving other options and agents', () => {
+    expect(shouldHideAcpComposerOption('antigravity', 'mode')).toBe(true)
+    expect(shouldHideAcpComposerOption('antigravity', 'model')).toBe(false)
+    expect(shouldHideAcpComposerOption('antigravity', 'thought_level')).toBe(false)
+    expect(shouldHideAcpComposerOption('antigravity', 'boolean')).toBe(false)
+
+    expect(shouldHideAcpComposerOption('claude-code', 'mode')).toBe(false)
+    expect(shouldHideAcpComposerOption('codex', 'mode')).toBe(false)
+    expect(shouldHideAcpComposerOption('gemini-cli', 'mode')).toBe(false)
+    expect(shouldHideAcpComposerOption(undefined, 'mode')).toBe(false)
+  })
+
+  it('expands external_agent_steer notices by default with a dedicated status indicator', () => {
+    const projected = projectLocalPart(
+      {
+        id: 'part-steer-1',
+        type: 'tool',
+        agenaKind: 'notice',
+        agenaRole: 'assistant',
+        agenaContent: {
+          kind: 'external_agent_steer',
+          title: 'Additional instruction',
+          detail: 'Switch to bun test instead',
+        },
+      },
+      'assistant',
+    )
+
+    expect(projected.kind).toBe('notice')
+    expect(projected.defaultExpanded).toBe(true)
+    expect(projected.title).toBe('Additional instruction')
+    expect(projected.summary).toBe('Switch to bun test instead')
+    expect(noticeStatusOverride(projected)).toMatchObject({
+      icon: '↳',
+      tone: 'pending',
+      spinning: false,
+      terminal: true,
+    })
   })
 })

@@ -172,3 +172,9 @@ test('ACP shell process and inline-ui endpoints route through sessionApiPath', a
   expect(inlineScope('42', 'ui_1')).toContain('/api/v1/sessions/42/inline-ui/ui_1')
   expect(inlineScope(acpId, 'ui_1')).toContain(`/api/v1/acp/sessions/${acpId}/inline-ui/ui_1`)
 })
+
+test('ACP local fork and rewind routes resolve under /api/v1/acp/sessions', () => {
+  const acpId = String(2 ** 52 + 88)
+  expect(`${sessionApiPath(acpId)}/fork`).toBe(`/api/v1/acp/sessions/${acpId}/fork`)
+  expect(`${sessionApiPath(acpId)}/rewind`).toBe(`/api/v1/acp/sessions/${acpId}/rewind`)
+})

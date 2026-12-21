@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { RiArrowLeftSLine, RiPlayListAddLine, RiQuestionLine, RiSettings3Line } from '@remixicon/vue'
@@ -148,16 +148,16 @@ function getRememberedSettingsRoute(): string {
   return '/settings/models-providers'
 }
 
-function openSettings() {
-  ui.setSessionSwitcherOpen(false)
-  if (!ui.isCompactLayout) {
-    ui.setSidebarOpen(true, { preserveWidth: true })
-  }
+async function openSettings() {
   if (ui.isCompactLayout) {
-    void router.push(getRememberedSettingsRoute())
-  } else {
-    void workspaceNavigation.openMainTab('settings', { path: getRememberedSettingsRoute() })
+    await router.push(getRememberedSettingsRoute()).catch(() => {})
+    await nextTick()
+    if (isSettingsRoute.value) ui.setSessionSwitcherOpen(true)
+    return
   }
+  ui.setSessionSwitcherOpen(false)
+  ui.setSidebarOpen(true, { preserveWidth: true })
+  await workspaceNavigation.openMainTab('settings', { path: getRememberedSettingsRoute() })
 }
 
 function openHelpDialog() {

@@ -7,7 +7,9 @@ import {
   RiEqualizerLine,
   RiFlashlightLine,
   RiLoader4Line,
+  RiRefreshLine,
   RiSettings3Line,
+  RiSpeedUpLine,
   RiStackLine,
 } from '@remixicon/vue'
 
@@ -17,11 +19,22 @@ import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { optionOpenEdge } from '@/lib/keyboardNavigation'
 import {
+  fetchExternalAgentQuota,
+  formatQuotaResetRelative,
+  formatQuotaWindowLabel,
+  pickQuotaSummaryBucket,
+  quotaRemainingPercent,
+  quotaSeverityTone,
+  shouldShowAcpQuotaChip,
+  type ExternalAgentQuota,
+} from '@/pages/chat/acpQuota'
+import {
   canPerformAcpComposerAction,
   groupAcpOptionChoices,
   mergeLiveAcpOptions,
   orderExtraAcpOptions,
   shouldAutoFetchAcpOptions,
+  shouldHideAcpComposerOption,
   shouldRefreshAcpOptionsForMenu,
 } from '@/pages/chat/acpSessionControls'
 import { useToastsStore } from '@/stores/toasts'
@@ -72,9 +85,18 @@ const modelTriggerRef = ref<HTMLElement | null>(null)
 const thinkingTriggerRef = ref<HTMLElement | null>(null)
 const modeTriggerRef = ref<HTMLElement | null>(null)
 
+const quota = ref<ExternalAgentQuota | null>(null)
+const quotaLoading = ref(false)
+const quotaError = ref('')
+const quotaOpen = ref(false)
+const quotaTriggerRef = ref<HTMLElement | null>(null)
+const quotaPopoverRef = ref<HTMLElement | null>(null)
+
 let loadController: AbortController | null = null
 let requestToken = 0
 let autoRefreshedMissingModelSession = ''
+let quotaController: AbortController | null = null
+let quotaRequestToken = 0
 
 const rows = computed<OptionRow[]>(() => {
   if (!options.value) return []
@@ -98,7 +120,7 @@ const rows = computed<OptionRow[]>(() => {
       },
     ]
   })
-  return [...advertised, ...missing]
+  return [...advertised, ...missing].filter((row) => !shouldHideAcpComposerOption(props.agent, row.kind))
 })
 
 const modelRow = computed(() => rows.value.find((row) => row.kind === 'model') ?? null)
@@ -321,6 +343,7 @@ function anchorForKind(kind: string, event?: Event): HTMLElement | null {
 
 function toggleOptionMenu(kind: string, event?: Event) {
   if (!canPerformAcpComposerAction(props.disabled, 'option_change')) return
+  quotaOpen.value = false
   if (openKind.value === kind) {
     closeMenu()
     return
@@ -460,9 +483,120 @@ watch(
   { immediate: true },
 )
 
+const showQuotaChip = computed(() => shouldShowAcpQuotaChip(props.agent))
+const quotaSummary = computed(() => pickQuotaSummaryBucket(quota.value, modelDisplayLabel.value))
+const quotaToneClass = computed(() => {
+  if (!quotaSummary.value) return ''
+  if (quotaSummary.value.tone === 'critical') return 'text-destructive'
+  if (quotaSummary.value.tone === 'warn') return 'text-amber-500'
+  return ''
+})
+
+function quotaBarFillClass(remainingFraction: number): string {
+  const tone = quotaSeverityTone(remainingFraction)
+  if (tone === 'critical') return 'bg-destructive'
+  if (tone === 'warn') return 'bg-amber-500'
+  return 'bg-primary'
+}
+
+async function loadQuota(refresh = false) {
+  if (!props.agent || !shouldShowAcpQuotaChip(props.agent)) return
+  quotaController?.abort()
+  const controller = new AbortController()
+  quotaController = controller
+  const token = ++quotaRequestToken
+  quotaLoading.value = true
+  quotaError.value = ''
+  try {
+    const result = await fetchExternalAgentQuota(props.agent, {
+      refresh,
+      signal: controller.signal,
+    })
+    if (token !== quotaRequestToken) return
+    quota.value = result
+  } catch (err) {
+    if (token !== quotaRequestToken || controller.signal.aborted) return
+    quotaError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    if (token === quotaRequestToken) {
+      quotaLoading.value = false
+    }
+  }
+}
+
+function closeQuotaPopover() {
+  quotaOpen.value = false
+}
+
+function toggleQuotaPopover() {
+  if (props.disabled) return
+  closeMenu()
+  quotaOpen.value = !quotaOpen.value
+  if (quotaOpen.value && !quota.value && !quotaLoading.value) {
+    void loadQuota(false)
+  }
+}
+
+function handleQuotaOutsidePointer(event: MouseEvent) {
+  if (!quotaOpen.value) return
+  const target = event.target as Node | null
+  if (
+    target &&
+    (quotaTriggerRef.value?.contains(target) || quotaPopoverRef.value?.contains(target))
+  ) {
+    return
+  }
+  closeQuotaPopover()
+}
+
+function handleQuotaKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && quotaOpen.value) {
+    event.stopPropagation()
+    closeQuotaPopover()
+  }
+}
+
+watch(quotaOpen, (open) => {
+  if (typeof window === 'undefined') return
+  if (open) {
+    window.addEventListener('mousedown', handleQuotaOutsidePointer)
+    window.addEventListener('keydown', handleQuotaKeydown)
+  } else {
+    window.removeEventListener('mousedown', handleQuotaOutsidePointer)
+    window.removeEventListener('keydown', handleQuotaKeydown)
+  }
+})
+
+watch(
+  () => [props.agent, props.executionReady, props.disabled] as const,
+  ([agent, ready, isDisabled], [prevAgent]) => {
+    if (agent !== prevAgent) {
+      closeQuotaPopover()
+      quota.value = null
+      quotaError.value = ''
+    }
+    if (isDisabled) {
+      closeQuotaPopover()
+      quotaController?.abort()
+      quotaController = null
+      return
+    }
+    if (agent && shouldShowAcpQuotaChip(agent) && ready && !quota.value && !quotaLoading.value) {
+      void loadQuota(false)
+    }
+  },
+  { immediate: true },
+)
+
 onBeforeUnmount(() => {
   loadController?.abort()
   loadController = null
+  quotaController?.abort()
+  quotaController = null
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('mousedown', handleQuotaOutsidePointer)
+    window.removeEventListener('keydown', handleQuotaKeydown)
+  }
 })
 </script>
 
@@ -616,6 +750,112 @@ onBeforeUnmount(() => {
           {{ displayLabelForRow(row) }}
         </span>
       </button>
+    </template>
+
+    <!-- Antigravity live quota chip & popover -->
+    <template v-if="showQuotaChip">
+      <span class="text-muted-foreground/50">|</span>
+      <span class="relative inline-flex items-center">
+        <button
+          ref="quotaTriggerRef"
+          type="button"
+          data-oc-keyboard-tap="blur"
+          class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
+          :class="[
+            disabled
+              ? 'cursor-not-allowed opacity-50'
+              : 'hover:bg-secondary/50 hover:text-foreground',
+            !disabled && quotaOpen ? 'bg-secondary/60 text-foreground' : '',
+            quotaToneClass,
+          ]"
+          :disabled="disabled"
+          :title="
+            quotaSummary
+              ? `${quotaSummary.groupName} (${formatQuotaWindowLabel(quotaSummary.bucket.window)}): ${quotaSummary.percent}%`
+              : t('settings.tabs.usage')
+          "
+          :aria-label="t('settings.tabs.usage')"
+          aria-haspopup="dialog"
+          :aria-expanded="!disabled && quotaOpen"
+          @mousedown.prevent
+          @click.stop="toggleQuotaPopover"
+        >
+          <RiLoader4Line v-if="quotaLoading && !quotaSummary" class="h-3 w-3 shrink-0 animate-spin" />
+          <RiSpeedUpLine v-else class="h-3 w-3 shrink-0" />
+          <span class="font-mono text-[11px] font-medium">
+            {{ quotaSummary ? `${quotaSummary.percent}%` : t('settings.tabs.usage') }}
+          </span>
+        </button>
+
+        <div
+          v-if="!disabled && quotaOpen"
+          ref="quotaPopoverRef"
+          role="dialog"
+          :aria-label="t('settings.tabs.usage')"
+          class="pointer-events-auto absolute bottom-full right-0 z-50 mb-2 w-72 max-w-[calc(100vw-1rem)] whitespace-normal rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+          @click.stop
+        >
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-foreground">
+              {{ label }} · {{ t('settings.tabs.usage') }}
+            </span>
+            <button
+              type="button"
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary/60 hover:text-foreground disabled:opacity-50"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              :disabled="quotaLoading"
+              @click="loadQuota(true)"
+            >
+              <RiRefreshLine class="h-3.5 w-3.5" :class="{ 'animate-spin': quotaLoading }" />
+            </button>
+          </div>
+
+          <div v-if="quotaError" class="space-y-2 text-xs text-muted-foreground">
+            <p class="break-words text-destructive">{{ quotaError }}</p>
+            <button
+              type="button"
+              class="rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary/60"
+              @click="loadQuota(true)"
+            >
+              {{ t('common.retry') }}
+            </button>
+          </div>
+
+          <div v-else-if="quotaLoading && !quota" class="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+            <RiLoader4Line class="h-3.5 w-3.5 animate-spin" />
+            <span>{{ t('common.loading') }}</span>
+          </div>
+
+          <div v-else-if="quota && quota.groups.length > 0" class="space-y-3">
+            <div v-for="group in quota.groups" :key="group.name" class="space-y-1.5">
+              <div class="truncate text-[11px] font-semibold text-foreground" :title="group.description || group.name">
+                {{ group.name }}
+              </div>
+              <div v-for="bucket in group.buckets" :key="bucket.id" class="space-y-1">
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="font-mono">{{ formatQuotaWindowLabel(bucket.window) }}</span>
+                  <span class="flex items-center gap-1.5 font-mono">
+                    <span v-if="formatQuotaResetRelative(bucket.reset_time)" class="text-[10px] opacity-80">
+                      {{ formatQuotaResetRelative(bucket.reset_time) }}
+                    </span>
+                    <span class="font-medium text-foreground">
+                      {{ quotaRemainingPercent(bucket.remaining_fraction) }}%
+                    </span>
+                  </span>
+                </div>
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                  <div
+                    class="h-full rounded-full transition-all"
+                    :class="quotaBarFillClass(bucket.remaining_fraction)"
+                    :style="{ width: `${quotaRemainingPercent(bucket.remaining_fraction)}%` }"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </span>
     </template>
 
     <!-- Single-level direct OptionMenu matching Agena Chat composer picker -->

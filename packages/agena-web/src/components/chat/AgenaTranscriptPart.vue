@@ -356,7 +356,7 @@ async function openAttachment(attachment: AttachmentPresentation, path: string, 
     <DeferredPartBody
       :active="expanded"
       class="transcript-content bg-muted/[0.08]"
-      :class="part.role === 'user' ? 'border-primary/35' : ''"
+      :class="part.role === 'user' || (part.kind === 'notice' && content.kind === 'external_agent_steer') ? 'border-primary/35' : ''"
     >
       <div v-if="assistantBlocks.length" class="space-y-2 py-0.5 text-sm leading-snug">
         <template v-for="(block, index) in assistantBlocks" :key="String(block.id ?? index)">

@@ -118,6 +118,7 @@ const query = ref('')
 const recheckingAgent = ref(false)
 const creatingProjectId = ref('')
 const openingRowKey = ref('')
+let openingController: AbortController | null = null
 const busyRowKey = ref('')
 
 // Add directory dialog
@@ -836,6 +837,15 @@ function findOpenTabForSession(sessionId: string) {
   )
 }
 
+function openSessionIdForRow(row: AcpConversationRowModel): string {
+  if (row.kind === 'draft' || row.kind === 'child') {
+    return String(row.sessionId || '').trim()
+  }
+  const existingSid = row.sessionId || (row.nativeId ? sessionIdByNativeId.value.get(row.nativeId) || '' : '')
+  if (!existingSid) return ''
+  return findOpenTabForSession(existingSid) ? existingSid : ''
+}
+
 async function openBlankAcpTab() {
   if (lifetime.signal.aborted) return
   await navigation.openWorkspaceLocation('acp', {
@@ -918,8 +928,12 @@ async function newSessionInProject(directory: DirectoryEntry) {
 }
 
 async function openRow(row: AcpConversationRowModel, options: { forceReload?: boolean } = {}) {
-  if (openingRowKey.value || busyRowKey.value) return
+  if (busyRowKey.value) return
+  if (openingRowKey.value === row.key) return
   if ((row.kind === 'draft' || row.kind === 'child') && row.sessionId) {
+    openingController?.abort()
+    openingController = null
+    openingRowKey.value = ''
     await navigateToSession(row.sessionId, row.title)
     return
   }
@@ -932,17 +946,25 @@ async function openRow(row: AcpConversationRowModel, options: { forceReload?: bo
     if (existingSid) {
       const existingTab = findOpenTabForSession(existingSid)
       if (existingTab) {
+        openingController?.abort()
+        openingController = null
+        openingRowKey.value = ''
         await navigateToSession(existingSid, row.title)
         return
       }
     }
   }
 
+  // Cancel any slow in-flight open on another row so clicking a different
+  // conversation immediately switches instead of being silently ignored.
+  openingController?.abort()
+  const controller = new AbortController()
+  openingController = controller
   openingRowKey.value = row.key
   try {
     const previousSid = row.sessionId || sessionIdByNativeId.value.get(row.nativeId) || ''
-    const id = await openNativeAgentSession(row.workspaceId, row.agent, row.nativeId, lifetime.signal)
-    if (lifetime.signal.aborted) return
+    const id = await openNativeAgentSession(row.workspaceId, row.agent, row.nativeId, controller.signal)
+    if (lifetime.signal.aborted || controller.signal.aborted) return
     const sid = String(id)
     linkNativeSession(sid, row.nativeId)
     rememberAcpViewBinding({
@@ -967,10 +989,13 @@ async function openRow(row: AcpConversationRowModel, options: { forceReload?: bo
     }
     await navigateToSession(sid, row.title)
   } catch (failure) {
-    if (!lifetime.signal.aborted) {
+    if (!lifetime.signal.aborted && !controller.signal.aborted) {
       toasts.push('error', failure instanceof Error ? failure.message : String(failure))
     }
   } finally {
+    if (openingController === controller) {
+      openingController = null
+    }
     if (openingRowKey.value === row.key) openingRowKey.value = ''
   }
 }
@@ -1037,10 +1062,7 @@ function statusForRow(row: AcpConversationRowModel): NativeSessionStatus | undef
 
 function canRenameRow(row: AcpConversationRowModel): boolean {
   if (row.kind === 'child') return false
-  if (row.kind === 'draft') return true
-  if (row.capabilities?.title) return true
-  const status = statusForRow(row)
-  return Boolean(status?.session && status.capabilities.title)
+  return true
 }
 
 function canDeleteRow(row: AcpConversationRowModel): boolean {
@@ -1360,12 +1382,34 @@ async function saveRename() {
       const openTab = findOpenTabForSession(effectiveSessionId)
       if (openTab) ui.setWorkspaceWindowTitle(openTab.id, nextTitle)
     } else if (row.nativeId) {
-      const saved = await renameNativeAgentSession(row.workspaceId, row.agent, row.nativeId, nextTitle)
-      if (effectiveSessionId) {
-        const cached = chat.getSessionById(effectiveSessionId)
-        if (cached) cached.title = saved.title
-        const openTab = findOpenTabForSession(effectiveSessionId)
-        if (openTab) ui.setWorkspaceWindowTitle(openTab.id, saved.title)
+      const supportsNativeTitle = Boolean(
+        row.capabilities?.title || statusForRow(row)?.capabilities.title,
+      )
+      if (supportsNativeTitle) {
+        const saved = await renameNativeAgentSession(row.workspaceId, row.agent, row.nativeId, nextTitle)
+        if (effectiveSessionId) {
+          const cached = chat.getSessionById(effectiveSessionId)
+          if (cached) cached.title = saved.title
+          const openTab = findOpenTabForSession(effectiveSessionId)
+          if (openTab) ui.setWorkspaceWindowTitle(openTab.id, saved.title)
+        }
+      } else {
+        let sid = effectiveSessionId
+        if (!sid) {
+          const openedId = await openNativeAgentSession(
+            row.workspaceId,
+            row.agent,
+            row.nativeId,
+            lifetime.signal,
+          )
+          sid = String(openedId)
+          linkNativeSession(sid, row.nativeId)
+        }
+        await chat.renameSession(sid, nextTitle)
+        const cached = chat.getSessionById(sid)
+        if (cached) cached.title = nextTitle
+        const openTab = findOpenTabForSession(sid)
+        if (openTab) ui.setWorkspaceWindowTitle(openTab.id, nextTitle)
       }
       await loadProject(String(row.workspaceId), false)
     }
@@ -1700,6 +1744,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unsubscribeAuth()
+  openingController?.abort()
+  openingController = null
   abortAllProjectRequests()
   lifetime.abort()
 })
@@ -1897,6 +1943,7 @@ onBeforeUnmount(() => {
                       :row="row"
                       :selected="isRowSelected(row)"
                       :ui-is-compact-layout="ui.isCompactLayout"
+                      :open-session-id="openSessionIdForRow(row)"
                       :opening="openingRowKey === row.key"
                       :busy="busyRowKey === row.key"
                       :can-rename="canRenameRow(row)"

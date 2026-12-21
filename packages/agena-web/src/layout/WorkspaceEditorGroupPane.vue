@@ -22,10 +22,12 @@ import {
   hasWorkspaceWindowDragDataTransfer,
   readWorkspaceWindowDragIdFromDataTransfer,
   readWorkspaceWindowTemplateFromDataTransfer,
+  resolveWorkspaceWindowTemplateDragData,
   writeWorkspaceWindowTemplateToDataTransfer,
   type WorkspaceWindowTemplateDragData,
 } from '@/layout/workspaceWindowDrag'
 import { cn } from '@/lib/utils'
+import { useToastsStore } from '@/stores/toasts'
 import { useUiStore, type WorkspaceWindowTab } from '@/stores/ui'
 import { useWorkspacePaneHosts } from '@/layout/workspacePaneHosts'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
@@ -37,6 +39,7 @@ const props = defineProps<{
 }>()
 
 const ui = useUiStore()
+const toasts = useToastsStore()
 const paneHosts = useWorkspacePaneHosts()
 const workspaceNavigation = useWorkspaceNavigation()
 const { t } = useI18n()
@@ -265,6 +268,7 @@ function getWorkspaceWindowGroupId(windowId: string): string {
 
 function matchKeysForTab(tab: MainTabId): string[] {
   if (tab === 'chat') return ['sessionId']
+  if (tab === 'acp') return ['sessionId']
   if (tab === 'bot') return ['botId']
   if (tab === 'plugins') return ['sessionId']
   if (tab === 'files') return ['filePath']
@@ -298,6 +302,7 @@ function normalizeTemplateSource(source: WorkspaceWindowTemplateDragData): Works
     ...(windowId ? { windowId } : {}),
     ...(Object.keys(query).length ? { query } : {}),
     ...(title ? { title } : {}),
+    ...(source.acpOpen ? { acpOpen: source.acpOpen } : {}),
     matchKeys: matchKeys.length ? matchKeys : matchKeysForTab(tab),
   }
 }
@@ -612,11 +617,25 @@ async function handleTabStripDrop(event: DragEvent) {
   if (source.kind === 'window') {
     sourceWindowId = source.windowId
   } else {
-    sourceWindowId = ui.openWorkspaceWindow(source.data.tab, {
+    let templateData = source.data
+    if (templateData.tab === 'acp' && templateData.acpOpen && !templateData.query?.sessionId) {
+      try {
+        const resolved = await resolveWorkspaceWindowTemplateDragData(templateData)
+        if (!resolved) {
+          toasts.push('error', String(t('header.windowTabs.splitDropFailed')))
+          return
+        }
+        templateData = resolved
+      } catch (failure) {
+        toasts.push('error', failure instanceof Error ? failure.message : String(failure))
+        return
+      }
+    }
+    sourceWindowId = ui.openWorkspaceWindow(templateData.tab, {
       activate: false,
-      query: source.data.query,
-      title: source.data.title,
-      matchKeys: source.data.matchKeys,
+      query: templateData.query,
+      title: templateData.title,
+      matchKeys: templateData.matchKeys,
       reuseExisting: false,
     })
   }

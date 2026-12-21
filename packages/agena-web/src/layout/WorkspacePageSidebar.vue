@@ -26,17 +26,23 @@ const route = useRoute()
 const pane = useWorkspacePaneContext()
 const ui = useUiStore()
 const host = useWorkspaceSidebarHost()
+const isDesktopHosted = computed(
+  () => !ui.isCompactLayout && Boolean(host?.value) && (props.mode === 'page' || props.mode === 'hosted-only'),
+)
+const isPaneEligible = computed(() => {
+  if (!pane) return true
+  if (isDesktopHosted.value) {
+    return ui.sidebarTab === props.panel && ui.sidebarOwnerWindowId === pane.windowId.value
+  }
+  return pane.isFocused.value
+})
 const eligible = computed(
   () =>
     props.visible &&
-    (!pane || pane.isFocused.value) &&
+    isPaneEligible.value &&
     (props.mode === 'embedded' || props.mode === 'local' || !isEmbeddedWorkspacePaneContext(route.query)),
 )
-const target = computed(() =>
-  eligible.value && !ui.isCompactLayout && (props.mode === 'page' || props.mode === 'hosted-only')
-    ? host?.value
-    : undefined,
-)
+const target = computed(() => (eligible.value && isDesktopHosted.value ? host?.value : undefined))
 const localDesktop = computed(() => !target.value && !ui.isCompactLayout && props.mode !== 'embedded')
 const shown = computed(() => {
   if (!eligible.value) return false

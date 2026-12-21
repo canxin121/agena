@@ -1,13 +1,24 @@
+import { openNativeAgentSession } from '@/features/sessions/api/nativeAgentSessions'
+import { rememberAcpViewBinding } from '@/lib/acpViewRecovery'
+import type { ExternalAgent } from '@/types/chat'
+
 export const WORKSPACE_WINDOW_DRAG_MIME = 'application/x-agena-workspace-window-id'
 export const WORKSPACE_WINDOW_TEMPLATE_DRAG_MIME = 'application/x-agena-workspace-window-template'
 const WORKSPACE_WINDOW_TEMPLATE_TEXT_PREFIX = 'agena-workspace-window-template:'
 
+export type WorkspaceWindowTemplateAcpOpen = {
+  workspaceId: number
+  agent: ExternalAgent
+  nativeId: string
+}
+
 export type WorkspaceWindowTemplateDragData = {
-  tab: 'chat' | 'files' | 'preview' | 'browser' | 'terminal' | 'git' | 'settings' | 'plugins'
+  tab: 'chat' | 'acp' | 'files' | 'preview' | 'browser' | 'terminal' | 'git' | 'settings' | 'plugins'
   query?: Record<string, string>
   title?: string
   matchKeys?: string[]
   windowId?: string
+  acpOpen?: WorkspaceWindowTemplateAcpOpen
 }
 
 function templatePayloadToText(payload: WorkspaceWindowTemplateDragData): string {
@@ -70,6 +81,7 @@ function normalizeTemplateTab(raw: unknown): WorkspaceWindowTemplateDragData['ta
   const value = String(raw || '').trim()
   if (
     value === 'chat' ||
+    value === 'acp' ||
     value === 'files' ||
     value === 'preview' ||
     value === 'browser' ||
@@ -83,6 +95,20 @@ function normalizeTemplateTab(raw: unknown): WorkspaceWindowTemplateDragData['ta
   return ''
 }
 
+function normalizeAcpOpen(raw: unknown): WorkspaceWindowTemplateAcpOpen | null {
+  if (!raw || typeof raw !== 'object') return null
+  const source = raw as Record<string, unknown>
+  const workspaceId = Number(source.workspaceId)
+  const agent = String(source.agent || '').trim() as ExternalAgent
+  const nativeId = String(source.nativeId || '').trim()
+  if (!Number.isInteger(workspaceId) || workspaceId <= 0 || !agent || !nativeId) return null
+  return {
+    workspaceId,
+    agent,
+    nativeId,
+  }
+}
+
 function normalizeTemplatePayload(raw: unknown): WorkspaceWindowTemplateDragData | null {
   if (!raw || typeof raw !== 'object') return null
   const source = raw as Record<string, unknown>
@@ -93,6 +119,7 @@ function normalizeTemplatePayload(raw: unknown): WorkspaceWindowTemplateDragData
   const title = String(source.title || '').trim()
   const matchKeys = normalizeMatchKeys(source.matchKeys)
   const windowId = String(source.windowId || '').trim()
+  const acpOpen = tab === 'acp' ? normalizeAcpOpen(source.acpOpen) : null
 
   return {
     tab,
@@ -100,6 +127,49 @@ function normalizeTemplatePayload(raw: unknown): WorkspaceWindowTemplateDragData
     ...(title ? { title } : {}),
     ...(matchKeys.length ? { matchKeys } : {}),
     ...(windowId ? { windowId } : {}),
+    ...(acpOpen ? { acpOpen } : {}),
+  }
+}
+
+export type ResolveWorkspaceWindowTemplateDeps = {
+  openNativeSession?: typeof openNativeAgentSession
+  rememberBinding?: typeof rememberAcpViewBinding
+}
+
+export async function resolveWorkspaceWindowTemplateDragData(
+  template: WorkspaceWindowTemplateDragData,
+  deps: ResolveWorkspaceWindowTemplateDeps = {},
+): Promise<WorkspaceWindowTemplateDragData | null> {
+  if (template.tab !== 'acp') return template
+
+  const existingSid = String(template.query?.sessionId || '').trim()
+  if (existingSid || !template.acpOpen) return template
+
+  const openNativeSession = deps.openNativeSession ?? openNativeAgentSession
+  const rememberBinding = deps.rememberBinding ?? rememberAcpViewBinding
+  const { workspaceId, agent, nativeId } = template.acpOpen
+
+  const id = await openNativeSession(workspaceId, agent, nativeId)
+  const sid = String(id || '').trim()
+  if (!sid) return null
+
+  rememberBinding({
+    sessionId: sid,
+    workspaceId,
+    agent,
+    nativeId,
+    title: template.title,
+  })
+
+  return {
+    tab: 'acp',
+    query: {
+      ...(template.query || {}),
+      sessionId: sid,
+    },
+    ...(template.title ? { title: template.title } : {}),
+    matchKeys: template.matchKeys?.length ? template.matchKeys : ['sessionId'],
+    ...(template.windowId ? { windowId: template.windowId } : {}),
   }
 }
 

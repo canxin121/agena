@@ -15,7 +15,108 @@ export function queuedAttachmentIsResource(file: AttachedFile): boolean {
   )
 }
 
-/** The modal owns its document; the conversation composer is never involved. */
+export function syncResourceComposerNode(
+  file: Pick<AttachedFile, 'filename' | 'delivery'>,
+  node: JsonValue,
+): JsonValue {
+  if (node && typeof node === 'object' && !Array.isArray(node) && node.type === 'activity') {
+    const activity = node.activity
+    if (activity && typeof activity === 'object' && !Array.isArray(activity)) {
+      const payload = activity.payload
+      if (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.activity_type === 'resource') {
+        return {
+          ...node,
+          activity: {
+            ...activity,
+            payload: { ...payload, name: file.filename, delivery: file.delivery || 'reference' },
+          },
+        }
+      }
+    }
+  }
+  return node
+}
+
+export type ComposerDraftState = {
+  text: string
+  segments: ComposerSegment[]
+  files: AttachedFile[]
+}
+
+function normalizeComposerSegments(segments: ComposerSegment[]): ComposerSegment[] {
+  const normalized: ComposerSegment[] = []
+  for (const part of segments) {
+    if (part.type === 'text') {
+      if (!part.text) continue
+      const prev = normalized[normalized.length - 1]
+      if (prev?.type === 'text') prev.text += part.text
+      else normalized.push({ type: 'text', text: part.text })
+    } else {
+      normalized.push(part)
+    }
+  }
+  return normalized
+}
+
+/** Merge a recalled queued message into the main composer without overwriting existing unsent content. */
+export function mergeRecalledComposerState(
+  current: ComposerDraftState,
+  recalled: ComposerDraftState,
+): ComposerDraftState {
+  if (!current.text.trim() && current.files.length === 0) {
+    return {
+      files: recalled.files,
+      segments: recalled.segments,
+      text: recalled.text,
+    }
+  }
+
+  const existingIds = new Set(current.files.map((file) => file.id))
+  const remappedIds = new Map<string, string>()
+  const recalledFiles = recalled.files.map((file) => {
+    if (!existingIds.has(file.id)) {
+      existingIds.add(file.id)
+      return file
+    }
+    let suffix = 2
+    let nextId = `${file.id}-${suffix}`
+    while (existingIds.has(nextId)) {
+      suffix += 1
+      nextId = `${file.id}-${suffix}`
+    }
+    existingIds.add(nextId)
+    remappedIds.set(file.id, nextId)
+    return { ...file, id: nextId }
+  })
+
+  const recalledSegments: ComposerSegment[] = recalled.segments.map((part) =>
+    part.type === 'attachment' && remappedIds.has(part.id)
+      ? { type: 'attachment', id: remappedIds.get(part.id)! }
+      : part,
+  )
+
+  const baseSegments: ComposerSegment[] =
+    current.segments.length > 0
+      ? current.segments
+      : [
+          ...(current.text ? [{ type: 'text' as const, text: current.text }] : []),
+          ...current.files.map((file) => ({ type: 'attachment' as const, id: file.id })),
+        ]
+
+  const combinedSegments = normalizeComposerSegments([
+    ...baseSegments,
+    ...(baseSegments.length > 0 && recalledSegments.length > 0 ? [{ type: 'text' as const, text: '\n' }] : []),
+    ...recalledSegments,
+  ])
+
+  return {
+    files: [...current.files, ...recalledFiles],
+    segments: combinedSegments,
+    text: combinedSegments.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''),
+  }
+}
+
+/** Extract composer state (files, segments, text) from a queued composer document. */
 export function queuedEditorState(document: JsonValue) {
   const files = restoredComposerFiles(document)
   let index = 0
@@ -56,21 +157,7 @@ export async function queuedEditorDocument(
 ): Promise<JsonValue[]> {
   const nodes = new Map<string, JsonValue>()
   for (const file of files) {
-    let node = file.composerNode ?? (await prepare(file))
-    if (node && typeof node === 'object' && !Array.isArray(node) && node.type === 'activity') {
-      const activity = node.activity
-      if (activity && typeof activity === 'object' && !Array.isArray(activity)) {
-        const payload = activity.payload
-        if (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.activity_type === 'resource')
-          node = {
-            ...node,
-            activity: {
-              ...activity,
-              payload: { ...payload, name: file.filename, delivery: file.delivery || 'reference' },
-            },
-          }
-      }
-    }
+    const node = syncResourceComposerNode(file, file.composerNode ?? (await prepare(file)))
     nodes.set(file.id, node)
   }
   const document: JsonValue[] = []

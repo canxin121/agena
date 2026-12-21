@@ -208,6 +208,15 @@ export function shouldAutoRefreshMissingModel(
   return agent === 'antigravity' && Boolean(options?.options.length) && !hasAcpModelOption(options?.options)
 }
 
+/**
+ * Antigravity exposes native CLI mode values (e.g. `acceptEdits`, `auto`,
+ * `default`) that overlap with Agena's own session permission policy and are
+ * normalized by the runtime, so the composer hides its `mode` chip.
+ */
+export function shouldHideAcpComposerOption(agent: ExternalAgent | undefined, kind: string): boolean {
+  return agent === 'antigravity' && kind === 'mode'
+}
+
 export type AcpComposerAction =
   | 'option_change'
   | 'command_palette'

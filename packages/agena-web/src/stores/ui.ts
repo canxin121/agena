@@ -2,7 +2,13 @@ import { defineStore } from 'pinia'
 import type { OsPlatform } from '@/lib/device'
 import { computed, ref, watch } from 'vue'
 
-import { isMainTabId, mainTabPath, normalizeMainTabPath, type MainTabId } from '@/app/navigation/mainTabs'
+import {
+  isMainTabId,
+  mainTabPath,
+  normalizeMainTabPath,
+  type MainTabId,
+  type PrimaryMainTabId,
+} from '@/app/navigation/mainTabs'
 import { getLocalJson, getLocalString, setLocalJson, setLocalString } from '@/lib/persist'
 import { localStorageKeys } from '@/lib/persistence/storageKeys'
 import { isAcpSessionId } from '@/lib/acpSession'
@@ -252,6 +258,12 @@ function arePaneRatiosEqualByIds(
 
 const STORAGE_SIDEBAR_OPEN = localStorageKeys.ui.sidebarOpen
 const STORAGE_SIDEBAR_WIDTH = localStorageKeys.ui.sidebarWidth
+const STORAGE_SIDEBAR_TAB = localStorageKeys.ui.sidebarTab
+const SHELL_SIDEBAR_TABS = new Set<PrimaryMainTabId>(['chat', 'bot', 'acp'])
+
+function isPrimarySidebarTab(value: string): value is PrimaryMainTabId {
+  return isMainTabId(value) && value !== 'plugins'
+}
 export const DESKTOP_SIDEBAR_MIN_WIDTH = 280
 export const DESKTOP_SIDEBAR_MAX_WIDTH = 520
 
@@ -753,6 +765,73 @@ export const useUiStore = defineStore('ui', () => {
     const exact = workspaceGroups.value.find((item) => item.id === activeWorkspaceGroupId.value)
     return exact || null
   })
+
+  // Desktop sidebar section state is independent of which workspace tab is
+  // focused or closed. Shell-owned sidebars (chat/bot/acp) always stay active
+  // on their own; page-hosted sidebars (files/git/terminal/preview/browser/
+  // settings) stay active as long as at least one window of that type exists
+  // to teleport its panel, and fall back to the last shell sidebar otherwise
+  // (never jumping to whichever unrelated tab happened to become focused).
+  const initialSidebarTab: PrimaryMainTabId = (() => {
+    const raw = getLocalString(STORAGE_SIDEBAR_TAB).trim()
+    if (isPrimarySidebarTab(raw)) {
+      if (SHELL_SIDEBAR_TABS.has(raw) || workspaceWindows.value.some((item) => item.mainTab === raw)) {
+        return raw
+      }
+    }
+    if (isPrimarySidebarTab(activeMainTab.value)) {
+      if (
+        SHELL_SIDEBAR_TABS.has(activeMainTab.value) ||
+        workspaceWindows.value.some((item) => item.mainTab === activeMainTab.value)
+      ) {
+        return activeMainTab.value
+      }
+    }
+    return 'chat'
+  })()
+
+  const lastShellSidebarTab = ref<PrimaryMainTabId>(
+    SHELL_SIDEBAR_TABS.has(initialSidebarTab) ? initialSidebarTab : 'chat',
+  )
+  const sidebarTabPreference = ref<PrimaryMainTabId>(initialSidebarTab)
+
+  function getSidebarOwnerWindowId(panel: PrimaryMainTabId): string {
+    if (SHELL_SIDEBAR_TABS.has(panel)) return ''
+    if (activeWorkspaceWindow.value?.mainTab === panel) return activeWorkspaceWindow.value.id
+    const activeGroup = activeWorkspaceGroup.value
+    if (activeGroup) {
+      const inActiveGroup = activeGroup.tabIds
+        .map((id) => getWorkspaceWindowById(id))
+        .find((item) => item?.mainTab === panel)
+      if (inActiveGroup) return inActiveGroup.id
+    }
+    return workspaceWindows.value.find((item) => item.mainTab === panel)?.id || ''
+  }
+
+  const sidebarTab = computed<PrimaryMainTabId>(() => {
+    const preferred = sidebarTabPreference.value
+    if (SHELL_SIDEBAR_TABS.has(preferred)) return preferred
+    if (getSidebarOwnerWindowId(preferred)) return preferred
+    return lastShellSidebarTab.value
+  })
+
+  const sidebarOwnerWindowId = computed<string>(() => getSidebarOwnerWindowId(sidebarTab.value))
+
+  watch(sidebarTab, (v) => setLocalString(STORAGE_SIDEBAR_TAB, v), { immediate: true })
+
+  function setSidebarTab(tab: MainTab) {
+    if (!isPrimarySidebarTab(tab)) return
+    sidebarTabPreference.value = tab
+    if (SHELL_SIDEBAR_TABS.has(tab)) {
+      lastShellSidebarTab.value = tab
+    }
+  }
+
+  function reconcileSidebarTabAfterClose() {
+    if (SHELL_SIDEBAR_TABS.has(sidebarTabPreference.value)) return
+    if (getSidebarOwnerWindowId(sidebarTabPreference.value)) return
+    sidebarTabPreference.value = lastShellSidebarTab.value
+  }
 
   function areWorkspaceGroupsEqual(a: WorkspaceWindowGroup[], b: WorkspaceWindowGroup[]): boolean {
     if (a.length !== b.length) return false
@@ -1844,6 +1923,7 @@ export const useUiStore = defineStore('ui', () => {
       activeWorkspaceWindowId.value = ''
       activeMainTabFallback.value = 'chat'
       syncWorkspaceSelectionState()
+      reconcileSidebarTabAfterClose()
       return
     }
 
@@ -1861,6 +1941,7 @@ export const useUiStore = defineStore('ui', () => {
     }
 
     syncWorkspaceSelectionState()
+    reconcileSidebarTabAfterClose()
   }
 
   function closeOtherWorkspaceWindows(windowId?: string | null) {
@@ -1879,6 +1960,7 @@ export const useUiStore = defineStore('ui', () => {
     activeWorkspaceGroupId.value = ''
     activeWorkspaceWindowId.value = target.id
     syncWorkspaceSelectionState()
+    reconcileSidebarTabAfterClose()
   }
 
   function closeWorkspaceWindowsToLeft(windowId?: string | null) {
@@ -1892,6 +1974,7 @@ export const useUiStore = defineStore('ui', () => {
     workspaceWindows.value = workspaceWindows.value.slice(idx)
     activeWorkspaceWindowId.value = targetId
     syncWorkspaceSelectionState()
+    reconcileSidebarTabAfterClose()
   }
 
   function closeWorkspaceWindowsToRight(windowId?: string | null) {
@@ -1905,6 +1988,7 @@ export const useUiStore = defineStore('ui', () => {
     workspaceWindows.value = workspaceWindows.value.slice(0, idx + 1)
     activeWorkspaceWindowId.value = targetId
     syncWorkspaceSelectionState()
+    reconcileSidebarTabAfterClose()
   }
 
   function closeAllWorkspaceWindows(_tab: MainTab = defaultMainTab) {
@@ -1917,6 +2001,7 @@ export const useUiStore = defineStore('ui', () => {
     activeWorkspaceWindowId.value = ''
     activeMainTabFallback.value = 'chat'
     syncWorkspaceSelectionState()
+    reconcileSidebarTabAfterClose()
   }
 
   function splitWorkspaceWindowToRight(windowId: string): boolean {
@@ -2136,6 +2221,7 @@ export const useUiStore = defineStore('ui', () => {
 
   function openAndLocateSessionInSidebar(sessionId: string | null) {
     const sid = (sessionId || '').trim()
+    setSidebarTab('chat')
     if (isCompactLayout.value) {
       isSessionSwitcherOpen.value = true
     } else {
@@ -2317,6 +2403,8 @@ export const useUiStore = defineStore('ui', () => {
     globalSelectionByWindow,
     activeGlobalSelection,
     activeMainTab,
+    sidebarTab,
+    sidebarOwnerWindowId,
     isHelpDialogOpen,
     isMcpDialogOpen,
     isImageViewerOpen,
@@ -2337,6 +2425,7 @@ export const useUiStore = defineStore('ui', () => {
     setIsCompactTouch,
     toggleSidebar,
     setSidebarOpen,
+    setSidebarTab,
     setSessionSwitcherOpen,
     setWorkspaceDockOpen,
     toggleWorkspaceDock,

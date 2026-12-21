@@ -20,6 +20,10 @@ import ListItemOverflowActionButton from '@/components/ui/ListItemOverflowAction
 import SidebarListItem from '@/components/ui/SidebarListItem.vue'
 import { formatTime } from '@/features/sessions/model/labels'
 import {
+  writeWorkspaceWindowTemplateToDataTransfer,
+  type WorkspaceWindowTemplateDragData,
+} from '@/layout/workspaceWindowDrag'
+import {
   acpChildStatusBadge,
   acpSessionStatusDot,
   isAcpRowBusyState,
@@ -33,6 +37,7 @@ const props = withDefaults(
     row: AcpConversationRow
     selected: boolean
     uiIsCompactLayout: boolean
+    openSessionId?: string
     opening?: boolean
     busy?: boolean
     canRename?: boolean
@@ -42,6 +47,7 @@ const props = withDefaults(
     renameBusy?: boolean
   }>(),
   {
+    openSessionId: '',
     opening: false,
     busy: false,
     canRename: false,
@@ -80,6 +86,14 @@ const canQuickArchive = computed(() => {
 
 const canQuickDelete = computed(() => !isChildRow.value && props.canDelete && !isBusyState.value)
 
+const canDragToWorkspace = computed(() => {
+  if (props.uiIsCompactLayout || isInlineRename.value || props.busy || props.opening) return false
+  if (props.row.kind === 'draft' || props.row.kind === 'child') {
+    return Boolean(String(props.row.sessionId || '').trim())
+  }
+  return Boolean(String(props.openSessionId || '').trim() || String(props.row.nativeId || '').trim())
+})
+
 function handleContextMenu(event: MouseEvent) {
   if (isInlineRename.value || isChildRow.value) return
   event.preventDefault()
@@ -97,6 +111,57 @@ function handleKeyboardRename(event: Event) {
   event.preventDefault()
   emit('request-rename')
 }
+
+function handleRowDragStart(event: DragEvent) {
+  if (!canDragToWorkspace.value) {
+    event.preventDefault()
+    return
+  }
+
+  const transfer = event.dataTransfer
+  if (!transfer) {
+    event.preventDefault()
+    return
+  }
+
+  const title = String(props.row.title || '').trim() || undefined
+  const isDirectSession = props.row.kind === 'draft' || props.row.kind === 'child'
+  const directSid = isDirectSession
+    ? String(props.row.sessionId || '').trim()
+    : String(props.openSessionId || '').trim()
+
+  let payload: WorkspaceWindowTemplateDragData | null = null
+  if (directSid) {
+    payload = {
+      tab: 'acp',
+      query: { sessionId: directSid },
+      title,
+      matchKeys: ['sessionId'],
+    }
+  } else if (props.row.nativeId && Number.isInteger(props.row.workspaceId) && props.row.workspaceId > 0) {
+    payload = {
+      tab: 'acp',
+      title,
+      matchKeys: ['sessionId'],
+      acpOpen: {
+        workspaceId: props.row.workspaceId,
+        agent: props.row.agent,
+        nativeId: props.row.nativeId,
+      },
+    }
+  }
+
+  if (!payload) {
+    event.preventDefault()
+    return
+  }
+
+  transfer.effectAllowed = 'copyMove'
+  const ok = writeWorkspaceWindowTemplateToDataTransfer(transfer, payload)
+  if (!ok) {
+    event.preventDefault()
+  }
+}
 </script>
 
 <template>
@@ -111,8 +176,10 @@ function handleKeyboardRename(event: Event) {
     :as="isInlineRename ? 'div' : 'button'"
     :actions-always-visible="isInlineRename || uiIsCompactLayout"
     :disabled="busy"
+    :draggable="canDragToWorkspace"
     class="gap-2 relative"
     @click="handleRowClick"
+    @dragstart="handleRowDragStart"
     @keyboard-rename="handleKeyboardRename"
     @contextmenu="handleContextMenu"
   >

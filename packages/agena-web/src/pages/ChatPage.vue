@@ -81,7 +81,7 @@ import { transcriptProjectionLabels } from './chat/transcriptProjection'
 import { useChatRenderBlocks } from './chat/useChatRenderBlocks'
 import { queuedMessagePreviews } from './chat/queuedMessages'
 import { restoredComposerText, restoredComposerFiles } from './chat/queuedComposer'
-import { queuedEditorState } from './chat/queuedEditor'
+import { mergeRecalledComposerState, queuedEditorState, syncResourceComposerNode } from './chat/queuedEditor'
 import { useChatMessageActions } from './chat/useChatMessageActions'
 import { useAcpSessionStatus } from './chat/useAcpSessionStatus'
 import { activityInitiallyExpandedForPart as resolveActivityInitiallyExpanded } from './chat/transcriptExpansion'
@@ -185,9 +185,45 @@ const bot = useBotConversation()
 const isAcp = computed(() => route.path === '/acp')
 const acpViewError = ref('')
 const acpViewLoaded = ref(false)
+const acpViewHydrating = ref(false)
 const acpViewRecovering = ref(false)
 const attemptedAcpRecoverySids = new Set<string>()
 let acpRecoveryController: AbortController | null = null
+let acpHydrationToken = 0
+
+async function hydrateAcpViewSession(sid: string, isCurrent: () => boolean): Promise<void> {
+  const token = ++acpHydrationToken
+  const stillCurrent = () => token === acpHydrationToken && isCurrent()
+  acpViewHydrating.value = true
+  acpViewError.value = ''
+  try {
+    await chat.hydrateSession(sid, {
+      ...paneWindowScope(),
+      isCurrent: () => stillCurrent() && bot.ownsConversation(),
+    })
+    if (stillCurrent() && isAcp.value) {
+      acpViewLoaded.value = true
+      acpViewRecovering.value = false
+    }
+  } catch (failure: unknown) {
+    if (!stillCurrent() || !isAcp.value) return
+    const status = (failure as { status?: unknown })?.status
+    if (status === 404) {
+      const recovered = await tryRecoverExpiredAcpView(sid, () => stillCurrent() && isAcp.value)
+      if (recovered || !stillCurrent() || !isAcp.value) return
+    }
+    acpViewError.value =
+      status === 404
+        ? t('chat.nativeAgent.viewExpired')
+        : failure instanceof Error
+          ? failure.message
+          : String(failure)
+  } finally {
+    if (token === acpHydrationToken) {
+      acpViewHydrating.value = false
+    }
+  }
+}
 
 async function tryRecoverExpiredAcpView(expiredSid: string, isCurrent: () => boolean): Promise<boolean> {
   const sid = String(expiredSid || '').trim()
@@ -210,7 +246,6 @@ async function tryRecoverExpiredAcpView(expiredSid: string, isCurrent: () => boo
     const recovered = await recoverAcpView(sid, { signal: controller.signal })
     if (!isCurrent() || controller.signal.aborted) return true
     if (!recovered) {
-      acpViewRecovering.value = false
       return false
     }
     const nextSid = recovered.sessionId
@@ -219,6 +254,11 @@ async function tryRecoverExpiredAcpView(expiredSid: string, isCurrent: () => boo
       chat.setComposerDraft(nextSid, pendingDraft)
       chat.setComposerDraft(sid, '')
     }
+    // Capture before mutating workspace windows, because pane-scoped routes
+    // reactively reflect `win.routeQuery` immediately.
+    const routeMatchesExpiredSid =
+      readSessionIdFromQuery(route.query) === sid || readSessionIdFromFullPath(route.fullPath) === sid
+    const fullPathBefore = route.fullPath
     for (const win of ui.workspaceWindows) {
       if (win.mainTab === 'acp' && String(win.routeQuery?.sessionId || '').trim() === sid) {
         ui.setWorkspaceWindowRoutePath(win.id, '/acp')
@@ -226,18 +266,26 @@ async function tryRecoverExpiredAcpView(expiredSid: string, isCurrent: () => boo
         if (recovered.title && !win.title) ui.setWorkspaceWindowTitle(win.id, recovered.title)
       }
     }
-    if (readSessionIdFromQuery(route.query) === sid || readSessionIdFromFullPath(route.fullPath) === sid) {
+    if (routeMatchesExpiredSid && nextSid !== sid) {
       await router.replace({
         path: '/acp',
         query: patchSessionIdInQuery(route.query, nextSid),
       })
     }
+    // If recovery reused the same view ID or the router navigation did not
+    // change `route.fullPath`, re-hydrate directly so the view never stalls on
+    // the loading screen waiting for a route watcher that will not fire.
+    if (isCurrent() && !controller.signal.aborted && (nextSid === sid || route.fullPath === fullPathBefore)) {
+      await hydrateAcpViewSession(nextSid, isCurrent)
+    }
     return true
   } catch {
-    if (isCurrent()) acpViewRecovering.value = false
     return false
   } finally {
-    if (acpRecoveryController === controller) acpRecoveryController = null
+    if (acpRecoveryController === controller) {
+      acpRecoveryController = null
+      acpViewRecovering.value = false
+    }
   }
 }
 function openAcpSidebar() {
@@ -294,6 +342,7 @@ watch(
     acpRecoveryController?.abort()
     acpViewError.value = ''
     acpViewLoaded.value = false
+    acpViewHydrating.value = false
     acpViewRecovering.value = false
     if (route.path !== '/chat' && !isAcp.value) return
     const sid = readSessionIdFromQuery(route.query) || readSessionIdFromFullPath(route.fullPath)
@@ -302,30 +351,16 @@ watch(
     onCleanup(() => {
       current = false
     })
+    if (isAcp.value) {
+      void hydrateAcpViewSession(sid, () => current && isAcp.value)
+      return
+    }
     void chat
       .hydrateSession(sid, {
         ...paneWindowScope(),
         isCurrent: () => current && bot.ownsConversation(),
       })
-      .then(() => {
-        if (current && isAcp.value) {
-          acpViewLoaded.value = true
-          acpViewRecovering.value = false
-        }
-      })
-      .catch(async (failure) => {
-        if (!current || !isAcp.value) return
-        if (failure?.status === 404) {
-          const recovered = await tryRecoverExpiredAcpView(sid, () => current && isAcp.value)
-          if (recovered || !current || !isAcp.value) return
-        }
-        acpViewError.value =
-          failure?.status === 404
-            ? t('chat.nativeAgent.viewExpired')
-            : failure instanceof Error
-              ? failure.message
-              : String(failure)
-      })
+      .catch(() => {})
   },
   { immediate: true },
 )
@@ -1404,7 +1439,7 @@ function handleDraftKeydown(e: KeyboardEvent) {
       // Alt+Enter is the explicit send-now chord: steer an active run, or send
       // normally when idle. Other cases fall through to the normal send below.
       e.preventDefault()
-      if (canSteerExternalAgent.value) void steerExternalAgent()
+      if (canSteerActiveRun.value) void steerActiveRun()
       else void send()
       return
     }
@@ -1603,15 +1638,19 @@ async function forkAcpSession() {
 
 function canForkMessage(messageId: string): boolean {
   if (!externalAgentLabel.value) return true
-  return acpSessionStatus.forkPointIds.value.has(messageId)
+  if (acpReadOnly.value) return false
+  return Boolean(String(messageId || '').trim())
 }
 
 function canRevertMessage(messageId: string): boolean {
   if (!externalAgentLabel.value) return true
-  return acpSessionStatus.rewindPointIds.value.has(messageId)
+  if (acpReadOnly.value) return false
+  return Boolean(String(messageId || '').trim())
 }
 
-const revertInPlaceOnly = computed(() => Boolean(externalAgentLabel.value))
+const revertInPlaceOnly = computed(
+  () => Boolean(externalAgentLabel.value) && acpSessionStatus.rewindPointIds.value.size > 0,
+)
 
 const messageActions = useChatMessageActions({
   chat,
@@ -1627,19 +1666,36 @@ const messageActions = useChatMessageActions({
   copyToClipboard,
   scrollToBottom,
   onAcpForkFromMessage: async (sid, beforeMessageId) => {
-    const result = await manageNativeAgentSession(sid, {
-      action: 'fork',
-      before_message_id: beforeMessageId,
-    })
-    return result.kind === 'forked' ? String(result.session_id) : null
+    if (acpSessionStatus.forkPointIds.value.has(String(beforeMessageId))) {
+      try {
+        const result = await manageNativeAgentSession(sid, {
+          action: 'fork',
+          before_message_id: beforeMessageId,
+        })
+        if (result.kind === 'forked' && result.session_id) {
+          return String(result.session_id)
+        }
+      } catch {
+        // Older external agents or unrecognized per-turn cursors fall back to
+        // Agena's local fork + prior-conversation handoff.
+      }
+    }
+    const created = await chat.forkSession(sid, { at_message_id: beforeMessageId })
+    return created && typeof created === 'object' && 'id' in created && typeof created.id === 'string'
+      ? created.id
+      : null
   },
   onAcpRewindFromMessage: async (sid, beforeMessageId) => {
+    if (!acpSessionStatus.rewindPointIds.value.has(String(beforeMessageId))) {
+      return false
+    }
     await manageNativeAgentSession(sid, {
       action: 'rewind',
       before_message_id: beforeMessageId,
     })
     await chat.refreshMessages(sid, { replace: true, silent: true })
     await Promise.allSettled([chat.refreshExecutionStatus(sid, true), acpSessionStatus.refresh()])
+    return true
   },
 })
 
@@ -1725,6 +1781,38 @@ async function queueAction(action: 'pause' | 'resume' | 'clear' | 'remove', exec
     if (action === 'remove') await chat.deleteQueuedMessage(sid, executionId)
     else await chat.updateMessageQueue(sid, action)
     if (action === 'resume') stoppedQueueSessionId.value = null
+  } catch (error) {
+    toasts.push('error', error instanceof Error ? error.message : String(error))
+  } finally {
+    queueBusy.value = false
+  }
+}
+
+async function recallQueuedMessage(executionId: string) {
+  const sid = chat.selectedSessionId
+  if (!sid || !executionId || queueBusy.value) return
+  queueBusy.value = true
+  try {
+    const snapshot = await chatApi.getQueuedMessageForEdit(sid, executionId)
+    await chat.deleteQueuedMessage(sid, executionId)
+    if (chat.selectedSessionId !== sid) return
+    const recalled = queuedEditorState(snapshot.document)
+    const currentSegments = composerRef.value?.getSegments?.() ?? []
+    const merged = mergeRecalledComposerState(
+      {
+        text: draft.value,
+        segments: currentSegments,
+        files: attachedFiles.value,
+      },
+      recalled,
+    )
+    attachedFiles.value = merged.files
+    draft.value = merged.text
+    await nextTick()
+    if (chat.selectedSessionId === sid) {
+      composerRef.value?.restoreSegments?.(merged.segments)
+      getComposerInput(composerRef.value)?.focus()
+    }
   } catch (error) {
     toasts.push('error', error instanceof Error ? error.message : String(error))
   } finally {
@@ -1977,13 +2065,11 @@ async function updateAcpDirectoriesGuarded(directories: string[]): Promise<strin
   return result
 }
 
-const canSteerExternalAgent = computed(
+const canSteerActiveRun = computed(
   () =>
     !acpSessionStatus.isReadOnly.value &&
     showComposerStopAction.value &&
-    Boolean(draft.value.trim()) &&
-    attachedFiles.value.length === 0 &&
-    pendingAttachments.value.length === 0 &&
+    Boolean(draft.value.trim() || attachedFiles.value.length > 0 || pendingAttachments.value.length > 0) &&
     !sending.value,
 )
 
@@ -2037,30 +2123,9 @@ async function fillExternalAgentSuggestion(suggestion: ExternalAgentSuggestion) 
   }
 }
 
-async function steerExternalAgent() {
-  const sid = chat.selectedSessionId
-  if (!sid || !canSteerExternalAgent.value || !bot.canSendConversation()) return
-  const text = draft.value
-  sending.value = true
-  try {
-    if (externalAgentLabel.value) {
-      await apiJson(`${sessionApiPath(sid)}/agent-steer`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      })
-    } else {
-      await chat.steerMessage(sid, text)
-    }
-    if (chat.selectedSessionId === sid && draft.value === text) {
-      draft.value = ''
-      closeCommandPalette()
-    }
-  } catch (error) {
-    toasts.push('error', error instanceof Error ? error.message : String(error))
-  } finally {
-    sending.value = false
-  }
+async function steerActiveRun() {
+  if (!canSteerActiveRun.value) return
+  await submitComposer('steer')
 }
 
 // Vim mode is a browser preference: desktop defaults to on, mobile to off. The
@@ -2640,7 +2705,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       return
     case 'queue':
       await chat.refreshExecutionStatus(sid || '')
-      pageRef.value?.querySelector<HTMLElement>('[data-queued-messages] button')?.focus()
+      pageRef.value?.querySelector<HTMLElement>('[data-queued-messages]')?.focus()
       return
     case 'schedules':
       if (!sid) {
@@ -2801,6 +2866,10 @@ async function handleCommandSelected(command: Exclude<Command, { kind: 'external
 }
 
 async function send() {
+  await submitComposer('send')
+}
+
+async function submitComposer(mode: 'send' | 'steer' = 'send') {
   if (!bot.canSendConversation()) return
   if (acpSessionStatus.isReadOnly.value) {
     toasts.push(
@@ -2832,7 +2901,7 @@ async function send() {
       return
     }
     try {
-      await sendReady(sid)
+      await sendReady(sid, mode)
     } catch (error) {
       toasts.push('error', error instanceof Error ? error.message : String(error))
     }
@@ -2841,7 +2910,7 @@ async function send() {
   }
 }
 
-async function sendReady(sid: string | null) {
+async function sendReady(sid: string | null, mode: 'send' | 'steer' = 'send') {
   let text = draft.value.trim()
   const filesSnapshot = attachedFiles.value.slice()
   const draftSnapshot = draft.value
@@ -2863,7 +2932,12 @@ async function sendReady(sid: string | null) {
   if (!text) text = segmentText.trim()
   if ((!sid && filesSnapshot.length > 0) || (!text && filesSnapshot.length === 0)) return
 
-  if (text && filesSnapshot.length === 0 && !(externalAgentLabel.value && isExternalAgentCommandInvocation(text))) {
+  if (
+    mode === 'send' &&
+    text &&
+    filesSnapshot.length === 0 &&
+    !(externalAgentLabel.value && isExternalAgentCommandInvocation(text))
+  ) {
     try {
       await chatCommands.ensureLocalCommands()
       if (!bot.canSendConversation() || chat.selectedSessionId !== sid) return
@@ -2918,6 +2992,7 @@ async function sendReady(sid: string | null) {
   if (!bot.canSendConversation() || !sid || chat.selectedSessionId !== sid) return
 
   if (
+    mode === 'send' &&
     !externalAgentLabel.value &&
     (!modelSelection.selectedProviderId.value || !modelSelection.selectedModelId.value)
   ) {
@@ -2925,9 +3000,10 @@ async function sendReady(sid: string | null) {
     return
   }
 
-  const runCfg = externalAgentLabel.value
-    ? {}
-    : deriveSendRunConfig({
+  const runCfg =
+    mode === 'steer' || externalAgentLabel.value
+      ? {}
+      : deriveSendRunConfig({
         selectedProviderId: modelSelection.selectedProviderId.value,
         selectedAdapterId: modelSelection.selectedAdapterId.value,
         selectedModelId: modelSelection.selectedModelId.value,
@@ -2979,7 +3055,7 @@ async function sendReady(sid: string | null) {
       const f = filesById.get(id)
       if (!f || readyAttachments.has(id)) continue
       if (f.composerNode) {
-        readyAttachments.set(id, f.composerNode)
+        readyAttachments.set(id, syncResourceComposerNode(f, f.composerNode))
         continue
       }
       let path = ''
@@ -3033,8 +3109,12 @@ async function sendReady(sid: string | null) {
       parts.push({ type: 'text', text: composed.text })
     }
     parts.push(...readyAttachments.values())
-    await chat.sendMessage(sid, { ...runCfg, parts })
-    if (externalAgentLabel.value && isExternalAgentCompactCommand(text, true)) {
+    if (mode === 'steer') {
+      await chat.steerMessage(sid, parts)
+    } else {
+      await chat.sendMessage(sid, { ...runCfg, parts })
+    }
+    if (mode === 'send' && externalAgentLabel.value && isExternalAgentCompactCommand(text, true)) {
       const targetSid = sid
       acpCompactSubmitting.value = true
       void waitForSessionCompaction(targetSid, {
@@ -3453,6 +3533,7 @@ const viewCtx = {
   queueBusy,
   queueStopChoiceOpen,
   queueAction,
+  recallQueuedMessage,
   keepQueueStopped,
   sessionUsage,
   showComposerStopAction,
@@ -3460,8 +3541,8 @@ const viewCtx = {
   composerPrimaryDisabled,
   handleComposerPrimaryAction,
   handleComposerStopAction,
-  canSteerExternalAgent,
-  steerExternalAgent,
+  canSteerActiveRun,
+  steerActiveRun,
   aborting,
   sending,
 
@@ -3512,10 +3593,22 @@ onBeforeUnmount(() => {
   <div class="flex h-full min-h-0 flex-col">
     <AcpWelcome
       v-if="
-        isAcp && (!isAcpSessionId(chat.selectedSessionId) || acpViewRecovering || acpViewError || !chat.selectedSession)
+        isAcp &&
+        (!isAcpSessionId(chat.selectedSessionId) ||
+          acpViewRecovering ||
+          acpViewHydrating ||
+          acpViewError ||
+          !chat.selectedSession)
       "
-      :loading="acpViewRecovering || (isAcpSessionId(chat.selectedSessionId) && !acpViewError && !acpViewLoaded)"
-      :error="acpViewRecovering ? '' : acpViewError || (acpViewLoaded ? String(t('chat.nativeAgent.viewExpired')) : '')"
+      :loading="acpViewRecovering || acpViewHydrating"
+      :error="
+        acpViewRecovering || acpViewHydrating
+          ? ''
+          : acpViewError ||
+            (acpViewLoaded && isAcpSessionId(chat.selectedSessionId) && !chat.selectedSession
+              ? String(t('chat.nativeAgent.viewExpired'))
+              : '')
+      "
       @open-sidebar="openAcpSidebar"
     />
     <ChatPageView v-else-if="bot.ready.value" :ctx="viewCtx" />

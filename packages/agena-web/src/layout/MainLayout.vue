@@ -29,6 +29,7 @@ import {
   hasWorkspaceWindowDragDataTransfer,
   readWorkspaceWindowDragIdFromDataTransfer,
   readWorkspaceWindowTemplateFromDataTransfer,
+  resolveWorkspaceWindowTemplateDragData,
   type WorkspaceWindowTemplateDragData,
 } from '@/layout/workspaceWindowDrag'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -210,10 +211,12 @@ type WorkspaceDropSource =
       title?: string
       matchKeys: string[]
       windowId?: string
+      acpOpen?: WorkspaceWindowTemplateDragData['acpOpen']
     }
 
 function matchKeysForTab(tab: MainTabId): string[] {
   if (tab === 'chat') return ['sessionId']
+  if (tab === 'acp') return ['sessionId']
   if (tab === 'bot') return ['botId']
   if (tab === 'plugins') return ['sessionId']
   if (tab === 'files') return ['filePath']
@@ -342,6 +345,7 @@ function normalizeTemplateSource(source: WorkspaceWindowTemplateDragData): Works
     query,
     ...(title ? { title } : {}),
     ...(windowId ? { windowId } : {}),
+    ...(source.acpOpen ? { acpOpen: source.acpOpen } : {}),
     matchKeys: matchKeys.length ? matchKeys : matchKeysForTab(tab),
   }
 }
@@ -584,7 +588,7 @@ function handleWorkspacePaneDropDragLeave(event: DragEvent, paneId: string, posi
 }
 
 async function handleWorkspacePaneDrop(event: DragEvent, paneId: string, position: WorkspaceDropPosition) {
-  const source = resolveWorkspaceDropSource(event)
+  let source = resolveWorkspaceDropSource(event)
   clearWorkspacePaneDropVisualState()
   ui.endWorkspaceWindowDrag()
   if (!source) return
@@ -594,6 +598,34 @@ async function handleWorkspacePaneDrop(event: DragEvent, paneId: string, positio
 
   const targetId = String(paneId || '').trim()
   if (!targetId) return
+
+  if (source.kind === 'template' && source.tab === 'acp' && source.acpOpen && !source.query.sessionId) {
+    try {
+      const resolved = await resolveWorkspaceWindowTemplateDragData({
+        tab: 'acp',
+        query: source.query,
+        title: source.title,
+        matchKeys: source.matchKeys,
+        windowId: source.windowId,
+        acpOpen: source.acpOpen,
+      })
+      if (!resolved) {
+        toasts.push('error', String(t('header.windowTabs.splitDropFailed')))
+        return
+      }
+      source = {
+        kind: 'template',
+        tab: resolved.tab,
+        query: resolved.query || {},
+        ...(resolved.title ? { title: resolved.title } : {}),
+        ...(resolved.windowId ? { windowId: resolved.windowId } : {}),
+        matchKeys: resolved.matchKeys?.length ? resolved.matchKeys : matchKeysForTab(resolved.tab),
+      }
+    } catch (failure) {
+      toasts.push('error', failure instanceof Error ? failure.message : String(failure))
+      return
+    }
+  }
 
   let ok = false
   if (position === 'replace') {

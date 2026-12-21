@@ -890,6 +890,15 @@ export function noticeStatusOverride(part: TranscriptDisplayPart): PartStatusPre
       terminal: true,
     }
   }
+  if (kind === 'external_agent_steer') {
+    return {
+      icon: '↳',
+      label: i18n.global.t('chat.partTitles.notice'),
+      tone: 'pending',
+      spinning: false,
+      terminal: true,
+    }
+  }
   return null
 }
 

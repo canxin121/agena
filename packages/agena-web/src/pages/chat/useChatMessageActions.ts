@@ -75,7 +75,7 @@ export function useChatMessageActions(opts: {
   copyToClipboard: (text: string) => Promise<void>
   scrollToBottom: (behavior: 'auto' | 'smooth') => void
   onAcpForkFromMessage?: (sessionId: string, beforeMessageId: number) => Promise<string | null>
-  onAcpRewindFromMessage?: (sessionId: string, beforeMessageId: number) => Promise<void>
+  onAcpRewindFromMessage?: (sessionId: string, beforeMessageId: number) => Promise<boolean>
 }) {
   const { t } = useI18n()
 
@@ -253,12 +253,14 @@ export function useChatMessageActions(opts: {
         if (!Number.isSafeInteger(atMessageId) || atMessageId <= 0)
           throw new Error(i18n.global.t('chat.errors.messageIdRequired'))
         const retracted = chat.messages?.find((entry) => String(entry.info.id) === String(atMessageId))
-        await onAcpRewindFromMessage(sid, atMessageId)
-        if (chat.selectedSessionId !== sid || route.fullPath !== sourceRoute) return
-        await restoreMessageIntoComposer(sid, retracted)
-        scrollToBottom('auto')
-        toasts.push('success', t('chat.nativeAgent.rewoundToast'))
-        return
+        const handledNatively = await onAcpRewindFromMessage(sid, atMessageId)
+        if (handledNatively) {
+          if (chat.selectedSessionId !== sid || route.fullPath !== sourceRoute) return
+          await restoreMessageIntoComposer(sid, retracted)
+          scrollToBottom('auto')
+          toasts.push('success', t('chat.nativeAgent.rewoundToast'))
+          return
+        }
       }
       const rewound = await chat.revertToMessage(sid, messageId, mode, restoreFiles)
       if (!rewound || chat.selectedSessionId !== sid || route.fullPath !== sourceRoute) return

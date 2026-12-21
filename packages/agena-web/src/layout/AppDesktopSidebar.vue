@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { RiRobot2Line } from '@remixicon/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component, type ComponentPublicInstance } from 'vue'
-import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   RiArrowLeftSLine,
@@ -19,7 +18,7 @@ import {
 import ChatSidebar from '@/layout/ChatSidebar.vue'
 import AcpSidebar from '@/layout/AcpSidebar.vue'
 import BotSidebar from '@/layout/BotSidebar.vue'
-import { PRIMARY_MAIN_TABS, mainTabFromPath, type MainTabId, type PrimaryMainTabId } from '@/app/navigation/mainTabs'
+import { PRIMARY_MAIN_TABS, type MainTabId, type PrimaryMainTabId } from '@/app/navigation/mainTabs'
 import { useWorkspaceSidebarHost, WORKSPACE_SIDEBAR_PANEL_HOST_ID } from '@/layout/workspaceSidebarHost'
 import { cn } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui'
@@ -54,7 +53,6 @@ const ui = useUiStore()
 const directoryStore = useDirectoryStore()
 const chat = useChatStore()
 const settings = useSettingsStore()
-const route = useRoute()
 const workspaceNavigation = useWorkspaceNavigation()
 const { t } = useI18n()
 const sidebarHost = useWorkspaceSidebarHost()
@@ -65,13 +63,9 @@ function registerSidebarHost(element: Element | ComponentPublicInstance | null) 
 
 const SETTINGS_LAST_ROUTE_KEY = localStorageKeys.settings.lastRoute
 
-const activeTab = computed<MainTabId>(() => {
-  const focusedMainTab = ui.activeWorkspaceWindow?.mainTab
-  if (focusedMainTab) return focusedMainTab
-  const fallbackMainTab = ui.activeMainTab
-  if (fallbackMainTab) return fallbackMainTab
-  return mainTabFromPath(String(route.path || ''))
-})
+// The desktop sidebar owns its own section selection independently of which
+// workspace tab is focused or closed.
+const activeTab = computed<MainTabId>(() => ui.sidebarTab)
 
 const NAV_ICONS: Record<PrimaryMainTabId, Component> = {
   bot: RiRobot2Line,
@@ -164,7 +158,7 @@ async function locateCurrentSessionInSidebar() {
   const sid = String(chat.selectedSessionId || '').trim()
   if (!sid) return
   ui.openAndLocateSessionInSidebar(sid)
-  if (activeTab.value !== 'chat') {
+  if (ui.activeWorkspaceWindow?.mainTab !== 'chat') {
     await workspaceNavigation.openWorkspaceLocation('chat', {
       query: { sessionId: sid },
       matchKeys: ['sessionId'],
@@ -173,6 +167,7 @@ async function locateCurrentSessionInSidebar() {
 }
 
 async function openSettings() {
+  ui.setSidebarTab('settings')
   ui.setSidebarOpen(true, { preserveWidth: true })
   await workspaceNavigation.openMainTab('settings', { path: getRememberedSettingsRoute() })
 }
@@ -191,6 +186,8 @@ function railItemAriaLabel(item: NavItem): string {
 }
 
 async function activateRailItem(tabId: MainTabId) {
+  ui.setSidebarOpen(true, { preserveWidth: true })
+
   if (tabId === 'chat' && activeTab.value !== 'bot' && String(chat.selectedSessionId || '').trim()) {
     await locateCurrentSessionInSidebar()
     return
@@ -200,7 +197,6 @@ async function activateRailItem(tabId: MainTabId) {
   // desktop sidebar host. Keep the stable project/session sidebar visible
   // instead of creating a context-less window that strands the shell.
   if (tabId === 'files' && !hasFilesProjectRoot.value) {
-    ui.setSidebarOpen(true, { preserveWidth: true })
     return
   }
 
@@ -209,8 +205,8 @@ async function activateRailItem(tabId: MainTabId) {
     return
   }
 
+  ui.setSidebarTab(tabId)
   if (tabId === 'acp') {
-    ui.setSidebarOpen(true, { preserveWidth: true })
     await workspaceNavigation.openMainTab('acp')
     return
   }

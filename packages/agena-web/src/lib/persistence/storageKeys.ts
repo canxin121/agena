@@ -8,6 +8,7 @@ export const localStorageKeys = {
   ui: {
     sidebarOpen: namespacedKey('ui.sidebar.open'),
     sidebarWidth: namespacedKey('ui.sidebar.width'),
+    sidebarTab: namespacedKey('ui.sidebar.tab'),
     gitHistorySearchExpanded: namespacedKey('ui.git-history.search.expanded'),
     activeMainTab: namespacedKey('ui.active-main-tab'),
     workspaceGroups: namespacedKey('ui.workspace-editor-groups'),

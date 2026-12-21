@@ -257,7 +257,8 @@ export async function recoverAcpView(
   const retryDelayMs = opts?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
 
   const run = (async (): Promise<AcpViewRecoveryResult | null> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const maxAttempts = 3
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (opts?.signal?.aborted) return null
       try {
         const openedId = await openFn(binding.workspaceId, binding.agent, binding.nativeId, opts?.signal)
@@ -281,8 +282,9 @@ export async function recoverAcpView(
           forgetAcpViewBinding(sid)
           return null
         }
-        if (attempt === 0) {
-          const ok = await waitMs(retryDelayMs, opts?.signal)
+        if (attempt + 1 < maxAttempts) {
+          const delayMs = retryDelayMs * (attempt + 1)
+          const ok = await waitMs(delayMs, opts?.signal)
           if (!ok) return null
           continue
         }

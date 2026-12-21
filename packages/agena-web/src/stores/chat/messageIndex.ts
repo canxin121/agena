@@ -80,6 +80,46 @@ export function binarySearchById<T>(
   return { found, index }
 }
 
+function isQueueOnlyInfo(info: MessageInfo): boolean {
+  if (info.role !== 'user') return false
+  const runState = info.runState || info.finish || ''
+  const content = info.runContent
+  return (
+    runState === 'pending' ||
+    (typeof content === 'object' && content !== null && !Array.isArray(content) && content.queue_only === true)
+  )
+}
+
+function isQueueOnlyPart(part: MessagePart): boolean {
+  if (part.agenaRole !== 'user') return false
+  const content = part.agenaContent
+  return (
+    part.partState === 'pending' ||
+    (typeof content === 'object' && content !== null && !Array.isArray(content) && content.queue_only === true)
+  )
+}
+
+export function mergeMessageInfo(
+  cached: MessageInfo,
+  incoming: MessageInfo,
+  options: { preferCachedOnTie?: boolean } = {},
+): MessageInfo {
+  let keepCached: boolean
+  if (isNewerPart(incoming, cached)) {
+    keepCached = false
+  } else if (isOlderPart(incoming, cached)) {
+    keepCached = true
+  } else if (isQueueOnlyInfo(cached) && !isQueueOnlyInfo(incoming)) {
+    keepCached = false
+  } else if (!isQueueOnlyInfo(cached) && isQueueOnlyInfo(incoming)) {
+    keepCached = true
+  } else {
+    keepCached = Boolean(options.preferCachedOnTie)
+  }
+  if (keepCached) return cached
+  return incoming.revision === undefined ? { ...cached, ...incoming } : { ...incoming }
+}
+
 export function upsertMessageEntryIn(list: MessageEntry[], info: MessageInfo): MessageEntry {
   const { found, index } = binarySearchById(list, info.id, (m) => m.info.id)
   if (found) {
@@ -89,11 +129,7 @@ export function upsertMessageEntryIn(list: MessageEntry[], info: MessageInfo): M
       list.splice(index, 0, fallback)
       return fallback
     }
-    if (!isOlderPart(info, entry.info)) {
-      // Run markers are complete snapshots; omitted lifecycle fields clear
-      // previous values when a run is resumed or replaced.
-      entry.info = info.revision === undefined ? { ...entry.info, ...info } : { ...info }
-    }
+    entry.info = mergeMessageInfo(entry.info, info)
     if (!Array.isArray(entry.parts)) entry.parts = []
     return entry
   }
@@ -133,7 +169,18 @@ export function mergePartSnapshot(
   incoming: MessagePart,
   options: { preferCachedOnTie?: boolean } = {},
 ): MessagePart {
-  const keepCached = options.preferCachedOnTie ? !isNewerPart(incoming, cached) : isOlderPart(incoming, cached)
+  let keepCached: boolean
+  if (isNewerPart(incoming, cached)) {
+    keepCached = false
+  } else if (isOlderPart(incoming, cached)) {
+    keepCached = true
+  } else if (isQueueOnlyPart(cached) && !isQueueOnlyPart(incoming)) {
+    keepCached = false
+  } else if (!isQueueOnlyPart(cached) && isQueueOnlyPart(incoming)) {
+    keepCached = true
+  } else {
+    keepCached = Boolean(options.preferCachedOnTie)
+  }
   const base = keepCached ? cached : incoming
   const supplement = keepCached ? incoming : cached
   let merged = base

@@ -367,6 +367,11 @@ pub(super) async fn apply(
             sqlx::query("UPDATE agena_attempts SET phase='running',owner_epoch=?,started_at_ms=? WHERE execution_id=? AND generation=?")
                 .bind(epoch.to_string()).bind(now).bind(execution.to_string()).bind(view.generation.get())
                 .execute(&mut *connection).await.map_err(sql_error)?;
+            sqlx::query("UPDATE agena_entries SET revision=revision+1 WHERE id=?")
+                .bind(view.message_id.get())
+                .execute(&mut *connection)
+                .await
+                .map_err(sql_error)?;
             let first_start =
                 history_runs::start_message(connection, *session, view.message_id).await?;
             sqlx::query(

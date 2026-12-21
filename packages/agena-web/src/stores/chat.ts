@@ -15,7 +15,7 @@ import { normalizeAgenaPart } from './chat/api'
 import {
   binarySearchById,
   compareChatIds,
-  isOlderPart,
+  mergeMessageInfo,
   mergePartSnapshot,
   upsertMessageEntryIn,
   upsertPart,
@@ -710,11 +710,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
       const existing = map.get(id)
       if (existing) {
         const merged: MessageEntry = {
-          info: isOlderPart(candidate.info, existing.info)
-            ? existing.info
-            : candidate.info.revision !== undefined
-              ? candidate.info
-              : { ...existing.info, ...candidate.info },
+          info: mergeMessageInfo(existing.info, candidate.info, { preferCachedOnTie: opts?.preferCachedOnTie }),
           parts: [...existing.parts],
           ...(existing.folds || candidate.folds ? { folds: [...(existing.folds || [])] } : {}),
         }
@@ -2229,13 +2225,15 @@ const useChatStoreDefinition = defineStore('chat', () => {
     await sendMessage(sessionId, { text })
   }
 
-  /** Steer an active native run with plain text instead of queueing a turn. */
-  async function steerMessage(sessionId: string, text: string) {
+  /** Steer an active run with a composer document (text, attachments, skills) instead of queueing a turn. */
+  async function steerMessage(sessionId: string, input: string | JsonValue[]) {
     const sid = (sessionId || '').trim()
-    const content = text.trim()
-    if (!sid || !content) return null
+    if (!sid) return null
+    const parts: JsonValue[] =
+      typeof input === 'string' ? (input.trim() ? [{ type: 'text', text: input.trim() }] : []) : input
+    if (parts.length === 0) return null
     const generation = transcriptCacheGeneration
-    const state = await chatApi.steerSession(sid, [{ type: 'text', text: content }])
+    const state = await chatApi.steerSession(sid, parts)
     if (generation !== transcriptCacheGeneration || sessionWasDeleted(sid)) return state
     applyExecutionResource(state, generation)
     reconcileExecutionAfterWrite(sid)

@@ -247,3 +247,70 @@ fn legacy_cancel_wire_shape_keeps_its_idempotency_digest() {
         1,
     );
 }
+
+#[tokio::test]
+async fn claiming_a_queued_user_message_advances_its_entry_revision() {
+    let runtime = open_kernel_runtime("sqlite::memory:").await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .ensure_id("/claim-entry-revision")
+        .await
+        .unwrap();
+    let session = runtime
+        .ports
+        .sessions
+        .create(RequestId::new(), workspace, "Claim revision".into())
+        .await
+        .unwrap()
+        .value
+        .id;
+    let queued = runtime
+        .ports
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            ComposerDocument(vec![ComposerNode::Text {
+                text: "Hello ACP".into(),
+            }]),
+        )
+        .await
+        .unwrap()
+        .value;
+
+    let before = runtime
+        .ports
+        .reader
+        .entry(session, queued.message_id)
+        .await
+        .unwrap();
+    assert!(!before.execution_started);
+
+    let owner = runtime
+        .ports
+        .executor
+        .claim_next_generation(RequestId::new(), session, queued.id, queued.generation)
+        .await
+        .unwrap()
+        .value;
+
+    let after = runtime
+        .ports
+        .reader
+        .entry(session, queued.message_id)
+        .await
+        .unwrap();
+    assert!(after.execution_started);
+    assert!(
+        after.revision.get() > before.revision.get(),
+        "claiming a queued user message must advance its entry revision so post-claim snapshots supersede pre-claim queue_only snapshots (before={}, after={})",
+        before.revision.get(),
+        after.revision.get(),
+    );
+
+    owner
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+    runtime.ports.clone().shutdown().await.unwrap();
+}

@@ -1539,6 +1539,7 @@ async fn validate(connection: &mut SqliteConnection) -> Result<()> {
         sqlx::query("UPDATE agena_prompt_windows SET through_sequence=?,through_ordinal=? WHERE session_id=1").bind(ordinal/128).bind(ordinal%128).execute(&mut *connection).await.map_err(sql_error)?;
     }
     let finished = now_ms();
+    sqlx::query("UPDATE agena_entries SET revision=revision+1 WHERE id IN (SELECT x.message_id FROM agena_executions x JOIN agena_attempts a ON a.execution_id=x.id AND a.generation=x.current_generation WHERE a.phase IN ('queued','running')) OR id IN (SELECT response_entry_id FROM agena_attempts WHERE phase IN ('queued','running'))").execute(&mut *connection).await.map_err(sql_error)?;
     sqlx::query("UPDATE agena_attempts SET phase='interrupted',owner_epoch=NULL,finished_at_ms=MAX(?,COALESCE(started_at_ms,?)) WHERE phase IN ('queued','running')").bind(finished).bind(finished).execute(&mut *connection).await.map_err(sql_error)?;
     sqlx::query("UPDATE agena_rounds SET phase='interrupted',finished_at_ms=MAX(?,created_at_ms) WHERE phase='running'").bind(finished).execute(&mut *connection).await.map_err(sql_error)?;
     sqlx::query("UPDATE agena_entries SET revision=revision+1 WHERE tool_id IN (SELECT id FROM agena_tool_calls WHERE phase IN ('preparing','running')) OR interaction_id IN (SELECT id FROM agena_interactions WHERE decision_json IS NULL)").execute(&mut *connection).await.map_err(sql_error)?;

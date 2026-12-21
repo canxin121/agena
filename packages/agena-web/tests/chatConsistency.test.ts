@@ -4,6 +4,7 @@ import { computed, createApp, shallowRef } from 'vue'
 import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
 import { workspacePaneContextKey, useWorkspacePaneContext } from '@/app/workspace/workspacePaneContext'
 import { useChatStore, useChatStoreUnscoped } from '../src/stores/chat'
+import { conversationMessages } from '../src/pages/chat/conversationMessages'
 import { useDirectoryStoreUnscoped } from '../src/stores/directory'
 import * as chatApi from '../src/stores/chat/api'
 import type { AgenaPart } from '../src/stores/chat/api'
@@ -568,5 +569,107 @@ describe('chat session consistency', () => {
     expect(result?.session.id).toBe('2')
     expect(listed).not.toHaveBeenCalled()
     expect(chat.getMessagesForSession('1').map((entry) => entry.info.id)).toEqual(['10'])
+  })
+
+  test('pre-claim sendMessage response does not hide user message after SSE post-claim update', async () => {
+    const chat = useChatStoreUnscoped(pinia)
+    chat.selectedSessionId = '1'
+
+    const pendingSend = deferred<chatApi.AgenaExecutionState>()
+    spyOn(chatApi, 'sendMessage').mockReturnValue(pendingSend.promise)
+    spyOn(chatApi, 'getSessionExecutionStatus').mockResolvedValue(status(execution(20)))
+
+    const sending = chat.sendMessage('1', { text: 'hello agy' })
+
+    // SSE delivers the post-claim user message (started, queue_only: false) first.
+    const startedUserPart = part({
+      part_id: 21,
+      run_id: 21,
+      role: 'user',
+      kind: 'text',
+      state: 'completed',
+      run_state: 'completed',
+      content: { text: 'hello agy', document: [], execution_phase: 'running', queue_only: false },
+      revision: 1,
+      created_at_ms: 100,
+      updated_at_ms: 101,
+    })
+    chat.applyEvent({
+      type: 'session_changed',
+      properties: { session_id: 1, kind: 'part_updated', part: startedUserPart, resource_revisions: {} },
+    })
+    expect(conversationMessages(chat.getMessagesForSession('1')).map((entry) => entry.info.id)).toEqual(['21'])
+
+    // POST /messages then resolves with a stale pre-claim snapshot (same revision/updated_at_ms, queue_only: true).
+    const preClaimState = execution(20)
+    preClaimState.parts = [
+      part({
+        part_id: 21,
+        run_id: 21,
+        role: 'user',
+        kind: 'text',
+        state: 'pending',
+        run_state: 'pending',
+        content: { text: 'hello agy', document: [], execution_phase: 'queued', queue_only: true },
+        revision: 1,
+        created_at_ms: 100,
+        updated_at_ms: 101,
+      }),
+    ]
+    pendingSend.resolve(preClaimState)
+    await sending
+
+    const visible = conversationMessages(chat.getMessagesForSession('1'))
+    expect(visible.map((entry) => entry.info.id)).toEqual(['21'])
+    expect(visible[0]?.info.runState).toBe('completed')
+  })
+
+  test('reconciling post-claim user message promotes cached queue_only snapshot on equal revision', async () => {
+    const chat = useChatStoreUnscoped(pinia)
+    chat.selectedSessionId = '1'
+
+    // Initial pre-claim response caches the user message as queue_only: true.
+    const preClaimState = execution(20)
+    preClaimState.parts = [
+      part({
+        part_id: 31,
+        run_id: 31,
+        role: 'user',
+        kind: 'text',
+        state: 'pending',
+        run_state: 'pending',
+        content: { text: 'second prompt', document: [], execution_phase: 'queued', queue_only: true },
+        revision: 1,
+        created_at_ms: 200,
+        updated_at_ms: 201,
+      }),
+    ]
+    spyOn(chatApi, 'sendMessage').mockResolvedValue(preClaimState)
+    spyOn(chatApi, 'getSessionExecutionStatus').mockResolvedValue(
+      status({
+        ...execution(21),
+        parts: [
+          part({
+            part_id: 31,
+            run_id: 31,
+            role: 'user',
+            kind: 'text',
+            state: 'completed',
+            run_state: 'completed',
+            content: { text: 'second prompt', document: [], execution_phase: 'running', queue_only: false },
+            revision: 1,
+            created_at_ms: 200,
+            updated_at_ms: 201,
+          }),
+        ],
+      }),
+    )
+
+    await chat.sendMessage('1', { text: 'second prompt' })
+    await chat.refreshExecutionStatus('1', true)
+
+    const visible = conversationMessages(chat.getMessagesForSession('1'))
+    expect(visible.map((entry) => entry.info.id)).toEqual(['31'])
+    expect(visible[0]?.info.runState).toBe('completed')
   })
 })

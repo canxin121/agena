@@ -108,10 +108,11 @@ pub(crate) fn is_media_rejection_error(error: &ProviderError) -> bool {
 
 fn remember_rejected(model_key: &str, fingerprint: String) {
     let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
-    if !guard.contains_key(model_key) && guard.len() >= MAX_MODELS_TRACKED {
-        if let Some(evict) = guard.keys().next().cloned() {
-            guard.remove(&evict);
-        }
+    if !guard.contains_key(model_key)
+        && guard.len() >= MAX_MODELS_TRACKED
+        && let Some(evict) = guard.keys().next().cloned()
+    {
+        guard.remove(&evict);
     }
     let set = guard.entry(model_key.to_owned()).or_default();
     if set.len() >= MAX_FINGERPRINTS_PER_MODEL {

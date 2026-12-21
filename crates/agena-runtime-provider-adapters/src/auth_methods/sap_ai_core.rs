@@ -210,6 +210,12 @@ impl ProviderAuthMethod for SapAuth {
         &self.descriptor
     }
 
+    fn static_principal_fingerprint(&self, config: &Values) -> Option<String> {
+        self.environment_key(config)
+            .ok()
+            .map(|key| fingerprint(ID, &format!("{}\0{}", key.url, key.clientid)))
+    }
+
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {
         match req.flow_id.as_str() {
             SERVICE_KEY => self.service_key_form(&req.form_values).await,

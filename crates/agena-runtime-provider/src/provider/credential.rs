@@ -642,6 +642,11 @@ impl ManagedCredential {
                     .flatten()
                     .map(|credential| credential.principal_fingerprint)
             })
+            .or_else(|| {
+                self.inner
+                    .method
+                    .static_principal_fingerprint(&self.inner.config)
+            })
             .unwrap_or_default();
         format!(
             "{}:{}",

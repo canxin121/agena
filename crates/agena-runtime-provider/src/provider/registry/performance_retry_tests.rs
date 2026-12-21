@@ -320,6 +320,151 @@ async fn replay_recovers_mid_stream_interruption_with_rechunked_output() {
     );
 }
 
+struct ReplayedReasoningVariant {
+    model: ModelId,
+    calls: Arc<AtomicUsize>,
+    replayed_reasoning: Option<&'static str>,
+}
+
+#[async_trait::async_trait]
+impl ModelRuntime for ReplayedReasoningVariant {
+    fn id(&self) -> &str {
+        "reasoning-replay-fixture"
+    }
+    fn default_model(&self) -> &ModelId {
+        &self.model
+    }
+    fn stream_resume_policy(&self) -> agena_provider::StreamResumePolicy {
+        agena_provider::StreamResumePolicy::ReplaySafePrefix
+    }
+    async fn list_models(&self) -> Result<Vec<Model>, ProviderError> {
+        Ok(Vec::new())
+    }
+    async fn complete(&self, _: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+        unreachable!("the fixture only serves streaming requests")
+    }
+    async fn complete_stream(
+        &self,
+        _: CompletionRequest,
+    ) -> Result<CompletionEventStream, ProviderError> {
+        let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+        let provider_id = ProviderId::new(self.id());
+        let model = self.model.clone();
+        let text = |delta: &str| CompletionStreamEvent::TextDelta {
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            delta: delta.to_owned(),
+        };
+        let thinking = |delta: &str| CompletionStreamEvent::ThinkingDelta {
+            provider_id: provider_id.clone(),
+            model: model.clone(),
+            delta: delta.to_owned(),
+        };
+        let mut events: Vec<Result<CompletionStreamEvent, ProviderError>> = Vec::new();
+        if attempt == 0 {
+            events.push(Ok(thinking("old plan")));
+            events.push(Ok(text("Hello")));
+            events.push(Err(ProviderError::classified(
+                self.id(),
+                agena_provider::ProviderErrorKind::MalformedResponse,
+                "upstream HTTP transport failed (MalformedResponse): interrupted stream",
+                true,
+            )));
+        } else {
+            if let Some(reasoning) = self.replayed_reasoning {
+                events.push(Ok(thinking(reasoning)));
+            }
+            events.push(Ok(text("Hello world")));
+            events.push(Ok(CompletionStreamEvent::Completed {
+                provider_id,
+                model,
+                finish_reason: Some(agena_provider::CompletionFinishReason::Stop),
+                usage: Some(CompletionUsage::default()),
+                provider_metadata: None,
+                end_turn: None,
+            }));
+        }
+        Ok(Box::pin(futures_util::stream::iter(events)))
+    }
+}
+
+async fn replay_reasoning_case(
+    replayed_reasoning: Option<&'static str>,
+) -> (usize, Vec<CompletionStreamEvent>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry = ProviderRegistry::new();
+    registry.retry_policy = super::super::RequestRetryPolicy {
+        max_retries: 2,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+    };
+    registry.register(ReplayedReasoningVariant {
+        model: ModelId::new("test-model"),
+        calls: calls.clone(),
+        replayed_reasoning,
+    });
+    let request = serde_json::from_value(serde_json::json!({
+        "model": "test-model", "messages": [],
+    }))
+    .unwrap();
+    let mut stream = registry
+        .complete_stream(
+            &ModelRef::new("reasoning-replay-fixture", "test-model"),
+            request,
+        )
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.expect("a regenerated reasoning stream must not abort replay"));
+    }
+    (calls.load(Ordering::SeqCst), events)
+}
+
+#[tokio::test]
+async fn replay_tolerates_regenerated_reasoning_without_duplicating_it() {
+    let (calls, events) = replay_reasoning_case(Some("different plan")).await;
+    assert_eq!(calls, 2);
+    let reasoning: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CompletionStreamEvent::ThinkingDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "old plan");
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CompletionStreamEvent::TextDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Hello world");
+}
+
+#[tokio::test]
+async fn replay_tolerates_omitted_reasoning_and_continues_answer() {
+    let (calls, events) = replay_reasoning_case(None).await;
+    assert_eq!(calls, 2);
+    let reasoning: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CompletionStreamEvent::ThinkingDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "old plan");
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            CompletionStreamEvent::TextDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Hello world");
+}
+
 struct LongActiveStream {
     model: ModelId,
 }

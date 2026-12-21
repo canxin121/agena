@@ -5,7 +5,7 @@ use agena_provider::{
 use agena_runtime_provider::ProviderAuthMethod;
 use async_trait::async_trait;
 
-use super::{STANDARD_HTTP, descriptor, resolved, unsupported_flow};
+use super::{STANDARD_HTTP, Values, descriptor, resolved, unsupported_flow};
 use crate::ProviderError;
 
 pub(super) struct NoneAuth(AuthMethodDescriptor);
@@ -25,6 +25,10 @@ impl NoneAuth {
 impl ProviderAuthMethod for NoneAuth {
     fn descriptor(&self) -> &AuthMethodDescriptor {
         &self.0
+    }
+
+    fn static_principal_fingerprint(&self, _: &Values) -> Option<String> {
+        Some("none".to_owned())
     }
 
     async fn flow_start(&self, _: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {

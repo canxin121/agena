@@ -30,6 +30,12 @@ pub trait ProviderAuthMethod: Send + Sync {
     /// Returns the static descriptor declaring this method's ID, flows, schema, and capabilities.
     fn descriptor(&self) -> &AuthMethodDescriptor;
 
+    /// Returns a stable non-secret principal fingerprint derivable synchronously from static
+    /// method configuration or environment when no vault credential is bound.
+    fn static_principal_fingerprint(&self, _config: &BTreeMap<String, Value>) -> Option<String> {
+        None
+    }
+
     /// Begins an interactive login flow and returns the initial `AuthFlowStep`.
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError>;
     /// Advances an in-progress login flow with user input, OAuth callback data, or a poll tick.

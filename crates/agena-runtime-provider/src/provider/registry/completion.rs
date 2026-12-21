@@ -62,6 +62,13 @@ impl TextPrefix {
 struct ReplayPrefix {
     text: TextPrefix,
     reasoning: TextPrefix,
+    /// Reasoning is advisory replay content. A provider can regenerate a
+    /// different chain of thought when an interrupted request is retried, or
+    /// omit it from the retried stream. Once the retried reasoning no longer
+    /// matches what was already emitted, suppress it instead of aborting
+    /// replay or duplicating visible reasoning. Text and structural events
+    /// remain exact because they are part of the committed answer.
+    reasoning_abandoned: bool,
     structural_indices: Vec<usize>,
     cursor: usize,
     matched_events: u64,
@@ -86,8 +93,14 @@ impl ReplayPrefix {
 
     fn aligned(&self) -> bool {
         self.text.aligned()
-            && self.reasoning.aligned()
+            && (self.reasoning_abandoned || self.reasoning.aligned())
             && self.cursor == self.structural_indices.len()
+    }
+
+    fn abandon_unmatched_reasoning(&mut self) {
+        if !self.reasoning.aligned() {
+            self.reasoning_abandoned = true;
+        }
     }
 
     fn consume(
@@ -109,10 +122,27 @@ impl ReplayPrefix {
                 (matched, !delta.is_empty())
             }
             CompletionStreamEvent::ThinkingDelta { delta, .. } => {
-                let matched = replayed_text("reasoning", &mut self.reasoning, delta)?;
-                (matched, !delta.is_empty())
+                if self.reasoning_abandoned {
+                    delta.clear();
+                    (false, false)
+                } else {
+                    match self.reasoning.consume(delta) {
+                        Ok(matched) => (matched, !delta.is_empty()),
+                        Err(()) => {
+                            self.reasoning_abandoned = true;
+                            delta.clear();
+                            (false, false)
+                        }
+                    }
+                }
             }
-            CompletionStreamEvent::Completed { .. } => return Err(incomplete_prefix()),
+            CompletionStreamEvent::Completed { .. } => {
+                self.abandon_unmatched_reasoning();
+                if !self.aligned() {
+                    return Err(incomplete_prefix());
+                }
+                (false, true)
+            }
             event if !completion_stream_event_is_content(event) => (false, true),
             event if let Some(&index) = self.structural_indices.get(self.cursor) => {
                 if event != &history[index] {
@@ -1126,10 +1156,19 @@ impl ProviderRegistry {
                                 }
                             }
                             if !prefix.aligned() {
+                                let reasoning_was_abandoned = prefix.reasoning_abandoned;
                                 let keep = match prefix.consume(&mut event, &history) {
                                     Ok(keep) => keep,
                                     Err(error) => break error,
                                 };
+                                if !reasoning_was_abandoned && prefix.reasoning_abandoned {
+                                    tracing::warn!(
+                                        provider_id,
+                                        model_id = %model.model_id,
+                                        attempt,
+                                        "provider stream returned different or omitted reasoning during replay; suppressing the retried reasoning"
+                                    );
+                                }
                                 if keep {
                                     suffix_budget.charge(stream_event_bytes(&event), 1)
                                         .map_err(|error| utils::json_stream_error(provider_id, error))?;

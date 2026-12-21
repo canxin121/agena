@@ -10,7 +10,7 @@ use agena_runtime_config::ConfigEnvironment;
 use agena_runtime_provider::ProviderAuthMethod;
 use async_trait::async_trait;
 
-use super::{core_api_key::ApiKeyAuth, descriptor};
+use super::{Values, core_api_key::ApiKeyAuth, descriptor};
 use crate::ProviderError;
 
 pub(super) struct ClineAuth(ApiKeyAuth);
@@ -44,6 +44,10 @@ impl ClineAuth {
 impl ProviderAuthMethod for ClineAuth {
     fn descriptor(&self) -> &AuthMethodDescriptor {
         self.0.descriptor()
+    }
+
+    fn static_principal_fingerprint(&self, config: &Values) -> Option<String> {
+        self.0.static_principal_fingerprint(config)
     }
 
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {

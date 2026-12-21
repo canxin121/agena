@@ -66,7 +66,7 @@ async fn api_key_uses_vault_then_environment_then_inline() {
         let credential = ManagedCredential::new(
             fixture.registry.get(&id).unwrap(),
             fixture.vault.clone(),
-            credential_id,
+            credential_id.clone(),
             [
                 ("env_var".into(), json!(env_var)),
                 ("inline_api_key".into(), json!("inline-key")),
@@ -74,13 +74,29 @@ async fn api_key_uses_vault_then_environment_then_inline() {
             .into(),
             None,
         );
+        let scope_before = credential.prompt_cache_scope();
         let auth = credential
             .resolve_auth(false, AuthResolveReason::Initial)
             .await
             .unwrap();
         assert_eq!(auth.headers["authorization"], format!("Bearer {expected}"));
         assert_ne!(auth.principal_fingerprint, expected);
+        if credential_id.is_none() {
+            assert_eq!(credential.prompt_cache_scope(), scope_before);
+        }
     }
+    let none = ManagedCredential::new(
+        fixture.registry.get(&AuthMethodId::core_none()).unwrap(),
+        fixture.vault.clone(),
+        None,
+        Default::default(),
+        None,
+    );
+    let none_scope_before = none.prompt_cache_scope();
+    none.resolve_auth(false, AuthResolveReason::Initial)
+        .await
+        .unwrap();
+    assert_eq!(none.prompt_cache_scope(), none_scope_before);
 }
 
 #[tokio::test]

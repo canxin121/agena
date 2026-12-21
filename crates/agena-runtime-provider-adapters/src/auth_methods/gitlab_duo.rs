@@ -212,6 +212,12 @@ impl ProviderAuthMethod for GitlabAuth {
         &self.descriptor
     }
 
+    fn static_principal_fingerprint(&self, config: &Values) -> Option<String> {
+        text(config, "env_var")
+            .and_then(|name| env_value(self.env.as_ref(), name))
+            .map(|token| fingerprint(ID, &token))
+    }
+
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {
         match req.flow_id.as_str() {
             PAT => self.pat(&req.form_values),

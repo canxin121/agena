@@ -101,6 +101,18 @@ impl ProviderAuthMethod for ApiKeyAuth {
         &self.descriptor
     }
 
+    fn static_principal_fingerprint(&self, config: &Values) -> Option<String> {
+        let key = text(config, "env_var")
+            .and_then(|name| env_value(self.env.as_ref(), name))
+            .and_then(|value| normalize_api_key(&value).map(str::to_owned))
+            .or_else(|| {
+                text(config, "inline_api_key")
+                    .and_then(normalize_api_key)
+                    .map(str::to_owned)
+            })?;
+        Some(fingerprint(self.descriptor.id.as_ref(), &key))
+    }
+
     async fn flow_start(&self, req: AuthFlowStartRequest) -> Result<AuthFlowStep, ProviderError> {
         self.submit(&req.flow_id, &req.form_values)
     }

@@ -232,6 +232,7 @@ async fn adopt(
     }
     opening.target = None;
     state.observe(&page, events, host.clone());
+    state.notify_tab_opened(id.clone(), opener.id.clone(), opener.context.id.clone());
     authority.opened(id);
     page.publish(BackgroundActivityStatus::Running, None, host.as_ref())
         .await;

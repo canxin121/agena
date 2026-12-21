@@ -808,13 +808,22 @@ impl BrowserSessions {
                     None
                 };
                 if is_reload {
-                    page.driver
-                        .command_with_timeout(
-                            "Page.reload",
-                            serde_json::json!({}),
-                            Duration::from_secs(10),
-                        )
-                        .await?;
+                    if controlled_here {
+                        page.driver
+                            .command_with_timeout(
+                                "Page.reload",
+                                serde_json::json!({}),
+                                Duration::from_secs(10),
+                            )
+                            .await?;
+                    } else {
+                        page.driver
+                            .action_and_settle(
+                                serde_json::json!({ "action": "reload" }),
+                                Duration::from_secs(15),
+                            )
+                            .await?;
+                    }
                 } else {
                     let history = page
                         .driver
@@ -836,14 +845,35 @@ impl BrowserSessions {
                             .and_then(|entries| entries.get(target_index as usize))
                             .and_then(|entry| entry["id"].as_i64())
                     {
-                        page.driver
-                            .command_with_timeout(
-                                "Page.navigateToHistoryEntry",
-                                serde_json::json!({ "entryId": entry_id }),
-                                Duration::from_secs(10),
-                            )
-                            .await?;
+                        let params = serde_json::json!({ "entryId": entry_id });
+                        if controlled_here {
+                            page.driver
+                                .command_with_timeout(
+                                    "Page.navigateToHistoryEntry",
+                                    params,
+                                    Duration::from_secs(10),
+                                )
+                                .await?;
+                        } else {
+                            page.driver
+                                .command_and_settle(
+                                    "Page.navigateToHistoryEntry",
+                                    params,
+                                    Duration::from_secs(15),
+                                )
+                                .await?;
+                        }
                     }
+                }
+                if !controlled_here
+                    && !page.driver.is_private()
+                    && let Ok(doc) = page.driver.document(None).await
+                    && let Ok(parsed) = url::Url::parse(&doc.url)
+                    && matches!(parsed.scheme(), "http" | "https")
+                {
+                    let mut activity = page.activity.lock().await;
+                    activity.url = parsed.to_string();
+                    activity.title = format!("Browser · {}", browser_title_target(&parsed));
                 }
                 *self.recent_frame.lock().await = None;
                 Ok(BrowserControlResult::Done)

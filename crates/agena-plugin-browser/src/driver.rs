@@ -1239,6 +1239,31 @@ impl BrowserDriver {
         Ok(result)
     }
 
+    pub async fn command_and_settle(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> SdkResult<Value> {
+        let page = self.page()?;
+        let events = self.0.client.subscribe();
+        let deadline = permission_wait::Deadline::new(timeout);
+        let result = self
+            .command_with_timeout(method, params, deadline.remaining())
+            .await?;
+        if self.dialog()?.is_none() {
+            let budget = deadline.remaining().min(navigation::SETTLE_LIMIT);
+            let _ = permission_wait::timeout(
+                budget,
+                navigation::settle_after_action(events, &page.session, &page.target),
+            )
+            .await;
+            self.check_document_failure()?;
+            self.ensure_connected()?;
+        }
+        Ok(result)
+    }
+
     fn page(&self) -> SdkResult<&Page> {
         self.0
             .page

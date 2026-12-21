@@ -1378,3 +1378,172 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn real_chrome_e2e_preview_mode_reload_back_forward_without_takeover() {
+    if !chrome_available() {
+        eprintln!("skipping real_chrome_e2e test: no Chrome binary found on host");
+        return;
+    }
+
+    let (addr, server_handle) = spawn_test_http_server().await;
+    let base_url = format!("http://{addr}");
+    let temp_dir = unique_temp_dir("preview-reload-nav");
+    let host: Arc<dyn HostClient> = Arc::new(AllowAllHost);
+    let network: Arc<dyn BrowserNetworkAuthority> = Arc::new(AllowAllHost);
+    let sessions = Arc::new(BrowserSessions::with_activity_host_and_storage(
+        host.clone(),
+        Some(temp_dir.clone()),
+    ));
+    sessions.set_chrome_options(
+        ChromeOptions::new(None, 15, 120, ChromeSandbox::Required).with_mxc_sandbox(false),
+    );
+    let _lease = sessions.attach_plugin().await;
+    let fake_ip_ranges = vec!["__test_allow_loopback__".to_owned()];
+
+    let context_id = create_e2e_context(
+        &sessions,
+        "Preview Reload Context",
+        &network,
+        &host,
+        &fake_ip_ranges,
+    )
+    .await;
+
+    let page_id = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::OpenTab {
+                context_id: context_id.clone(),
+                url: Some(format!("{base_url}/page2")),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("open /page2 in preview mode")
+    {
+        BrowserControlResult::TabOpened { page_id, .. } => page_id,
+        other => panic!(
+            "expected TabOpened, got {}",
+            serde_json::to_string(&other).unwrap_or_default()
+        ),
+    };
+
+    let page = sessions
+        .pages
+        .lock()
+        .await
+        .get(&page_id)
+        .cloned()
+        .expect("preview page alive");
+
+    // Navigate to /dialog without TakeControl (control_id: None).
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Navigate {
+                page_id: page_id.clone(),
+                url: format!("{base_url}/dialog"),
+                control_id: None,
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("navigate to /dialog in preview mode");
+
+    // Reload without TakeControl must settle under human authorization and never hit ERR_BLOCKED_BY_CLIENT.
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Reload {
+                page_id: page_id.clone(),
+                control_id: None,
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("reload /dialog in preview mode");
+    let url_after_reload = page
+        .driver
+        .document(None)
+        .await
+        .expect("doc after preview reload")
+        .url;
+    assert!(
+        url_after_reload.ends_with("/dialog"),
+        "expected /dialog after preview Reload (not chrome-error://), got {url_after_reload}"
+    );
+    assert_eq!(page.activity.lock().await.url, format!("{base_url}/dialog"));
+
+    // Back without TakeControl must settle and update activity URL to /page2.
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Back {
+                page_id: page_id.clone(),
+                control_id: None,
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("back to /page2 in preview mode");
+    let url_after_back = page
+        .driver
+        .document(None)
+        .await
+        .expect("doc after preview back")
+        .url;
+    assert!(
+        url_after_back.ends_with("/page2"),
+        "expected /page2 after preview Back (not chrome-error://), got {url_after_back}"
+    );
+    assert_eq!(page.activity.lock().await.url, format!("{base_url}/page2"));
+
+    // Forward without TakeControl must settle and update activity URL back to /dialog.
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Forward {
+                page_id: page_id.clone(),
+                control_id: None,
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("forward to /dialog in preview mode");
+    let url_after_fwd = page
+        .driver
+        .document(None)
+        .await
+        .expect("doc after preview forward")
+        .url;
+    assert!(
+        url_after_fwd.ends_with("/dialog"),
+        "expected /dialog after preview Forward (not chrome-error://), got {url_after_fwd}"
+    );
+    assert_eq!(page.activity.lock().await.url, format!("{base_url}/dialog"));
+
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseContext { context_id },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close preview reload context");
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

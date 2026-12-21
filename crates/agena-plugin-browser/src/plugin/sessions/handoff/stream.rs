@@ -141,6 +141,7 @@ impl BrowserSessions {
         tokio::spawn(async move {
             let mut active: Option<ActiveSubscription> = None;
             let mut seq: u32 = 0;
+            let mut tab_events = self.subscribe_tab_events();
 
             loop {
                 if event_tx.is_closed() {
@@ -157,6 +158,32 @@ impl BrowserSessions {
 
                 tokio::select! {
                     biased;
+                    tab_event = tab_events.recv() => {
+                        if let Ok(ev) = tab_event
+                            && active
+                                .as_ref()
+                                .is_some_and(|sub| sub.page.id == ev.opener_page_id)
+                        {
+                            let control = self.control(session_id);
+                            let visible = {
+                                let guard = control.read().await;
+                                self.operator_page(session_id, &ev.page_id, &guard)
+                                    .await
+                                    .is_ok()
+                            };
+                            if visible {
+                                let _ = tokio::time::timeout(
+                                    Duration::from_millis(200),
+                                    event_tx.send(BrowserStreamServerEvent::TabOpened {
+                                        page_id: ev.page_id,
+                                        opener_page_id: ev.opener_page_id,
+                                        context_id: ev.context_id,
+                                    }),
+                                )
+                                .await;
+                            }
+                        }
+                    }
                     cmd = cmd_rx.recv() => {
                         let Some(cmd) = cmd else {
                             break;

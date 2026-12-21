@@ -124,6 +124,19 @@ async fn run_browser_stream(socket: WebSocket, handle: BrowserStreamHandle) {
                             });
                             Message::Text(payload.to_string().into())
                         }
+                        BrowserStreamServerEvent::TabOpened {
+                            page_id,
+                            opener_page_id,
+                            context_id,
+                        } => {
+                            let payload = serde_json::json!({
+                                "kind": "tab_opened",
+                                "page_id": page_id,
+                                "opener_page_id": opener_page_id,
+                                "context_id": context_id,
+                            });
+                            Message::Text(payload.to_string().into())
+                        }
                         BrowserStreamServerEvent::Error { message } => {
                             let payload = serde_json::json!({
                                 "kind": "error",

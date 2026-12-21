@@ -12,6 +12,7 @@ import { useChatStore } from '@/stores/chat'
 import BrowserViewport from './BrowserViewport.vue'
 import { browserCommand, readBrowserState, type BrowserFrame, type BrowserInput, type BrowserState } from './api'
 import { useBrowserCopy } from './copy'
+import { findNewlyOpenedPopup } from './popupSwitch'
 
 const props = defineProps<{ open: boolean; sessionId: string; requestId?: string; initialPageId?: string }>()
 const emit = defineEmits<{ 'update:open': [open: boolean] }>()
@@ -44,6 +45,7 @@ let inputTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let controlRevision = 0
 let inputFailures = 0
+const knownTabIds = new Set<string>()
 
 function controlKey(sessionId: string) {
   return apiUrl('/') + '#' + sessionId
@@ -102,6 +104,7 @@ watch(
   () => props.sessionId,
   (sessionId) => {
     ++generation
+    knownTabIds.clear()
     resetInputs()
     state.value = undefined
     pageId.value = ''
@@ -118,6 +121,7 @@ watchEffect((cleanup) => {
   cleanup(
     subscribeServerAuthTokenVersion((version) => {
       ++generation
+      knownTabIds.clear()
       controlBySession.clear()
       saveControls()
       controlId.value = ''
@@ -137,6 +141,7 @@ watch(
   ([open, sid], _, cleanup) => {
     frame.value = null
     linkedPageClosed.value = false
+    knownTabIds.clear()
     if (!open || !sid) return
     if (!controlId.value) pageId.value = ''
     let initialPageId = props.initialPageId
@@ -146,7 +151,9 @@ watch(
         try {
           const result = await readBrowserState(sid, signal)
           if (signal.aborted || revision !== controlRevision) return
-          const oldTabs = new Set(state.value?.tabs.map((tab) => tab.page_id) || [])
+          const popupPageId = findNewlyOpenedPopup(result.tabs, pageId.value, knownTabIds)
+          knownTabIds.clear()
+          for (const tab of result.tabs) knownTabIds.add(tab.page_id)
           const newHelp = result.help && result.help.page_id !== state.value?.help?.page_id
           state.value = result
           const initialPage = result.tabs.find((tab) => tab.page_id === initialPageId)
@@ -157,9 +164,8 @@ watch(
           } else if ((newHelp && !controlId.value) || !result.tabs.some((tab) => tab.page_id === pageId.value)) {
             const requested = result.tabs.find((tab) => tab.page_id === result.help?.page_id)
             pageId.value = requested?.page_id || result.tabs[0]?.page_id || ''
-          } else if (controlId.value) {
-            const popup = result.tabs.find((tab) => tab.opener_page_id === pageId.value && !oldTabs.has(tab.page_id))
-            if (popup && !sending && inputQueue.length === 0) pageId.value = popup.page_id
+          } else if (popupPageId) {
+            void switchToPage(popupPageId)
           }
           if (!result.human_control && !busy.value && controlId.value) {
             controlBySession.delete(controlKey(sid))
@@ -264,14 +270,17 @@ async function flushInputs() {
   while (sending || inputQueue.length) await sendInputBatch()
 }
 
-async function selectPage(event: Event) {
-  const value = (event.target as HTMLSelectElement).value
+async function switchToPage(nextPageId: string) {
   const current = generation
   await flushInputs()
   if (current === generation) {
     linkedPageClosed.value = false
-    pageId.value = value
+    pageId.value = nextPageId
   }
+}
+
+async function selectPage(event: Event) {
+  await switchToPage((event.target as HTMLSelectElement).value)
 }
 
 async function takeControl() {

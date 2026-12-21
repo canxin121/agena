@@ -25,6 +25,7 @@ import { readServerAuthTokenVersion, subscribeServerAuthTokenVersion } from '@/l
 import { useUiStore } from '@/stores/ui'
 import BrowserPageSidebar from '@/features/browser/BrowserPageSidebar.vue'
 import BrowserViewport from '@/features/browser/BrowserViewport.vue'
+import { findNewlyOpenedPopup } from '@/features/browser/popupSwitch'
 import { BrowserStreamClient } from '@/features/browser/stream'
 import {
   globalBrowserCommand,
@@ -65,7 +66,9 @@ let sending: Promise<void> | undefined
 let inputTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let controlRevision = 0
+let overviewRevision = 0
 let inputFailures = 0
+const knownTabIds = new Set<string>()
 
 const GLOBAL_CONTROL_KEY = () => `${apiUrl('/')}#global`
 const GLOBAL_CONTROL_CONTEXT_KEY = () => `${apiUrl('/')}#global-context`
@@ -188,20 +191,20 @@ function poll(interval: number, task: (signal: AbortSignal) => Promise<void>) {
 
 async function fetchOverview(signal?: AbortSignal) {
   const revision = controlRevision
+  const ovRevision = overviewRevision
   loadingOverview.value = true
   try {
     const result = await readAllBrowsers(signal)
-    if (signal?.aborted || revision !== controlRevision) return
-    const previousTabIds = new Set(allTabs.value.map((entry) => entry.tab.page_id))
-    overview.value = result
+    if (signal?.aborted || revision !== controlRevision || ovRevision !== overviewRevision) return
     const nextTabs = result.contexts.flatMap((ctx) => ctx.tabs)
+    const popupPageId = findNewlyOpenedPopup(nextTabs, selectedPageId.value, knownTabIds)
+    knownTabIds.clear()
+    for (const tab of nextTabs) knownTabIds.add(tab.page_id)
+    overview.value = result
     if (!nextTabs.some((tab) => tab.page_id === selectedPageId.value)) {
       selectedPageId.value = nextTabs[0]?.page_id || ''
-    } else if (controlId.value) {
-      const popup = nextTabs.find(
-        (tab) => tab.opener_page_id === selectedPageId.value && !previousTabIds.has(tab.page_id),
-      )
-      if (popup && !sending && inputQueue.length === 0) selectedPageId.value = popup.page_id
+    } else if (popupPageId) {
+      void selectPage(popupPageId)
     }
     if (!result.human_control && !busy.value && controlId.value) {
       saveGlobalControl('', '')
@@ -227,6 +230,8 @@ watchEffect((cleanup) => {
   cleanup(
     subscribeServerAuthTokenVersion((version) => {
       ++generation
+      ++overviewRevision
+      knownTabIds.clear()
       saveGlobalControl('', '')
       controlId.value = ''
       controlledContextId.value = ''
@@ -311,6 +316,15 @@ function ensureStreamClient(): BrowserStreamClient {
       onFrame: (nextFrame) => {
         frame.value = nextFrame
         previewError.value = ''
+      },
+      onTabOpened: (event) => {
+        if (event.openerPageId !== selectedPageId.value || knownTabIds.has(event.pageId)) return
+        knownTabIds.add(event.pageId)
+        ++overviewRevision
+        if (event.contextId) selectedContextId.value = event.contextId
+        void selectPage(event.pageId).then(() => {
+          void fetchOverview()
+        })
       },
       onError: (msg) => {
         previewError.value = msg

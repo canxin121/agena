@@ -11,8 +11,15 @@ export type BrowserStreamSubscribeOptions = {
   everyNthFrame?: number
 }
 
+export type BrowserStreamTabOpenedEvent = {
+  pageId: string
+  openerPageId: string
+  contextId: string
+}
+
 export type BrowserStreamCallbacks = {
   onFrame: (frame: BrowserFrame) => void
+  onTabOpened?: (event: BrowserStreamTabOpenedEvent) => void
   onError?: (message: string) => void
   onStatusChange?: (connected: boolean) => void
 }
@@ -200,6 +207,16 @@ export class BrowserStreamClient {
             dialog: this.lastDialog,
           })
         }
+      } else if (
+        msg.kind === 'tab_opened' &&
+        typeof msg.page_id === 'string' &&
+        typeof msg.opener_page_id === 'string'
+      ) {
+        this.callbacks.onTabOpened?.({
+          pageId: msg.page_id,
+          openerPageId: msg.opener_page_id,
+          contextId: typeof msg.context_id === 'string' ? msg.context_id : '',
+        })
       } else if (msg.kind === 'error' && typeof msg.message === 'string') {
         this.callbacks.onError?.(msg.message)
       }

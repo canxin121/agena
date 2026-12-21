@@ -933,4 +933,97 @@ mod tests {
         server.abort();
         root_server.abort();
     }
+
+    #[tokio::test]
+    async fn command_and_settle_keeps_human_authorization_alive_until_requests_settle() {
+        // Invariant: a preview-mode navigation command (e.g. Page.navigateToHistoryEntry)
+        // whose CDP reply arrives before Chrome emits Fetch.requestPaused must keep
+        // BrowserAuthorization alive through settle_after_action so the document request
+        // is continued rather than rejected with BlockedByClient.
+        let (endpoint, emit, mut decisions, server) = mock_cdp().await;
+        let (root_endpoint, _root_emit, _root_decisions, root_server) = mock_cdp().await;
+        let policy: BrowserRequestPolicy = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        let (events, _receiver) = mpsc::channel(16);
+        let root = BrowserDriver::connect_root(&root_endpoint, None)
+            .await
+            .unwrap();
+        let page = root
+            .connect_page(
+                &endpoint,
+                "target",
+                Some("context"),
+                PageEvents::Activity {
+                    sender: events,
+                    capture_console: false,
+                    allow_popups: true,
+                    context_failure: PageContextFailure {
+                        revoke: CancellationToken::new(),
+                        on_disposed: Box::new(|| {}),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+
+        let emit_delayed = emit.clone();
+        let nav_events = tokio::spawn(async move {
+            // Simulate Chrome emitting navigation requests slightly after the CDP command returns.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            emit_delayed
+                .send(json!({
+                    "method": "Network.requestWillBeSent",
+                    "sessionId": "page",
+                    "params": {
+                        "requestId": "hist-doc",
+                        "frameId": "target",
+                        "type": "Document"
+                    }
+                }))
+                .await
+                .unwrap();
+            emit_delayed
+                .send(json!({
+                    "method": "Fetch.requestPaused",
+                    "sessionId": "page",
+                    "params": {
+                        "requestId": "hist-doc",
+                        "frameId": "target",
+                        "resourceType": "Document",
+                        "request": { "url": "https://example.test/history-entry" }
+                    }
+                }))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            emit_delayed
+                .send(json!({
+                    "method": "Network.loadingFinished",
+                    "sessionId": "page",
+                    "params": { "requestId": "hist-doc" }
+                }))
+                .await
+                .unwrap();
+        });
+
+        {
+            let _auth = page.authorize_human(policy).unwrap();
+            page.command_and_settle(
+                "Page.navigateToHistoryEntry",
+                json!({ "entryId": 1 }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        }
+        nav_events.await.unwrap();
+
+        assert_eq!(
+            next_decision(&mut decisions).await.as_deref(),
+            Some("Fetch.continueRequest")
+        );
+
+        drop(page);
+        server.abort();
+        root_server.abort();
+    }
 }

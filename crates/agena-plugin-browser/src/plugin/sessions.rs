@@ -29,6 +29,22 @@ use tokio::sync::{OwnedMutexGuard, mpsc};
 
 pub(super) type BrowserOwner = agena_runtime_tools::TerminalOwner;
 
+#[derive(Debug, Clone)]
+pub(super) struct TabOpenedEvent {
+    pub(super) page_id: String,
+    pub(super) opener_page_id: String,
+    pub(super) context_id: String,
+}
+
+struct TabEventBus(tokio::sync::broadcast::Sender<TabOpenedEvent>);
+
+impl Default for TabEventBus {
+    fn default() -> Self {
+        let (tx, _) = tokio::sync::broadcast::channel(64);
+        Self(tx)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BrowserSessions {
     local: ChromeRuntime,
@@ -47,6 +63,7 @@ pub(super) struct BrowserSessions {
     recent_frame: Mutex<Option<handoff::RecentFrame>>,
     pub(super) content: Mutex<super::browser_tools::ContentCache>,
     controls: std::sync::Mutex<BTreeMap<i64, std::sync::Weak<handoff::Control>>>,
+    tab_events: TabEventBus,
 }
 
 pub(super) struct PersistentRuntimeEntry {
@@ -153,6 +170,23 @@ impl BrowserSessions {
 
     pub(super) fn activity_host(&self, fallback: &Arc<dyn HostClient>) -> Arc<dyn HostClient> {
         self.activity_host.as_ref().unwrap_or(fallback).clone()
+    }
+
+    pub(super) fn notify_tab_opened(
+        &self,
+        page_id: String,
+        opener_page_id: String,
+        context_id: String,
+    ) {
+        let _ = self.tab_events.0.send(TabOpenedEvent {
+            page_id,
+            opener_page_id,
+            context_id,
+        });
+    }
+
+    pub(super) fn subscribe_tab_events(&self) -> tokio::sync::broadcast::Receiver<TabOpenedEvent> {
+        self.tab_events.0.subscribe()
     }
 
     pub(super) fn controller(

@@ -462,13 +462,13 @@ impl Default for BrowserPlugin {
     display_name = "Browser",
     icon = agena_plugin_support::icons::inline_ui(),
     authors = ["canxin121"],
-    summary = "Interact with managed Chrome pages and workspace previews.",
-    help = "Use browser.contexts to discover browser contexts, browser.create_context to create a separately scoped cookie and storage profile, and browser.open with its context_id to open tabs there. Omitting context_id uses the conversation's private default. browser.list shows available tabs and owned previews. Pass a tab's session_id to browser.snapshot, browser.action, or browser.close. Use browser.request_takeover when the user needs to sign in, verify, or operate the page.",
+    summary = "Drive managed Chrome tabs and workspace previews: click, type, inspect DOM/network/console, screenshot, download/upload, or hand off for user login.",
+    help = "Use when a web task needs real browser interaction—login/cookies, clicking, form filling, DOM/console/network debugging, screenshots, file uploads/downloads, or testing local workspace previews. Prefer agena.web for read-only public web search/fetching and agena.desktop for native desktop apps. Workflow: call browser.contexts or browser.create_context for isolated cookie/storage profiles (omit context_id for the private session default), open with browser.open, list with browser.list, act via session_id with browser.snapshot/click/type/action, and call browser.request_takeover when the user must sign in or solve a challenge.",
     tags(agena_plugin_host::sdk::ToolTag::Network, agena_plugin_host::sdk::ToolTag::Interactive),
     translations(locale(
         "zh-CN",
-        summary = "操作受管 Chrome 页面和工作区预览。",
-        help = "用 browser.contexts 列出浏览器上下文，browser.create_context 创建独立的 Cookie 和网站存储，再把 context_id 传给 browser.open 开标签页。省略 context_id 使用当前会话的专属默认上下文。browser.list 列出可用标签页和当前会话的预览。用标签页的 session_id 操作或关闭页面。需要用户登录、验证或操作页面时，调用 browser.request_takeover。"
+        summary = "驱动受管 Chrome 标签页与工作区预览：点击、输入、检查 DOM/网络/控制台、截屏、上传下载，或交由用户登录接管。",
+        help = "需要真实浏览器交互（登录/Cookie、点击、填表、调试 DOM/网络/控制台、截图、上传下载或验证本地预览）时使用；只读抓取公开网页优先用 agena.web，操作原生桌面软件改用 agena.desktop。流程：用 browser.contexts/create_context 管理独立 Cookie 上下文（省略则用会话私有默认上下文），browser.open 打开页面，browser.list 查标签页，按 session_id 执行 snapshot/click/type/action，需用户登录或验证时调用 browser.request_takeover。"
     )),
     settings = BrowserConfig,
     settings_default = BrowserConfig::default(),

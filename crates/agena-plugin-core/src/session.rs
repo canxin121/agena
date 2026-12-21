@@ -181,11 +181,11 @@ fn git_facts(
     display_name = "Sessions",
     icon = agena_plugin_support::icons::session(),
     authors = ["canxin121"],
-    help = "Inspect the current session, environment, model and token state, apply supported session controls, and search or read conversation text in the active session's scope.",
+    help = "Use to inspect the active session's metadata, workspace environment, current model, and token/context usage, apply supported session controls, or search and read conversation history within this session's allowed scope. Prefer agena.memory for cross-session durable facts and agena.settings for persistent agena.json configuration.",
     tags(agena_plugin_host::sdk::ToolTag::Query, agena_plugin_host::sdk::ToolTag::Custom("sessions".to_owned())),
-    summary = "Inspect and manage the current session and find conversation text.",
+    summary = "Inspect and control the current session (environment, model, tokens) and search or read allowed conversation history.",
     translations(
-        locale("zh-CN", summary = "查看与管理当前会话，并查找历史对话正文。", help = "检查当前会话、环境、模型和令牌状态，执行会话管理操作，并在当前会话的访问范围内搜索和读取对话正文。"),
+        locale("zh-CN", summary = "查看与控制当前会话（环境、模型、Token 用量），并在权限范围内搜索和读取历史对话正文。", help = "用于检查当前会话元数据、工作区环境、模型和上下文 Token 状态，执行会话级控制，或在允许范围内检索历史对话原文。跨会话长期记忆请用 agena.memory，持久化 agena.json 配置请用 agena.settings。"),
         locale("zh-TW", summary = "檢視並管理目前執行階段的工作階段、環境、模型與 Token 狀態。"),
         locale("ja-JP", summary = "現在の実行セッションと、その環境・モデル・トークンの状態を確認および管理します。"),
         locale("ko-KR", summary = "현재 런타임 세션과 환경, 모델, 토큰 상태를 확인하고 관리합니다."),
@@ -272,7 +272,7 @@ impl SessionPlugin {
 
     #[tool(
         tags(query, discovery, read_only),
-        summary = "Inspect the current session metadata.",
+        summary = "Inspect the current session's ID, title, workspace, status, and runtime metadata.",
         translations(
             locale("zh-CN", summary = "查看当前会话信息。"),
             locale("zh-TW", summary = "檢視目前工作階段資訊。"),
@@ -891,7 +891,7 @@ impl SessionPlugin {
 
     #[tool(
         tags(mutate),
-        summary = "Rename the current session.",
+        summary = "Update the display title of the current session.",
         translations(
             locale("zh-CN", summary = "重命名当前会话。"),
             locale("zh-TW", summary = "重新命名目前工作階段。"),

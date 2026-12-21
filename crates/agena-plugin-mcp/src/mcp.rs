@@ -197,11 +197,11 @@ fn default_mcp_config() -> McpConfig {
     display_name = "MCP Connections",
     icon = agena_plugin_support::icons::mcp(),
     authors = ["canxin121"],
-    help = "Discover connected MCP servers and bridge their tools, resources and prompts. The shared MCP client manager owns connection lifecycle and operation routing.",
+    help = "Use when working with external Model Context Protocol (MCP) servers configured in Agena: inspect connected servers, discover and invoke bridged MCP tools, read MCP resources/prompts, or interact with open MCP App views. Prefer native agena.* plugins when a built-in workspace, shell, browser, or web tool already covers the task.",
     tags(agena_plugin_host::sdk::ToolTag::Mcp, agena_plugin_host::sdk::ToolTag::Network),
-    summary = "MCP discovery and bridge tools.",
+    summary = "Discover connected external MCP servers and bridge their tools, resources, prompts, and MCP Apps into this session.",
     translations(
-        locale("zh-CN", summary = "发现并调用 MCP 服务器提供的资源、提示和工具。", help = "发现已连接的 MCP 服务器并使用其工具、资源和提示。共享 MCP 客户端负责连接生命周期和操作路由。"),
+        locale("zh-CN", summary = "发现已连接的外部 MCP 服务器，并将其工具、资源、提示词和 MCP App 桥接到当前会话。", help = "用于发现和管理已接入 Agena 的外部 MCP 服务器，调用其提供的工具、读取资源/提示词或操作已打开的 MCP App 视图。常规文件、终端、浏览器或网页任务优先使用内置 agena.* 插件。"),
         locale("zh-TW", summary = "探索並呼叫 MCP 伺服器提供的資源、提示與工具。"),
         locale("ja-JP", summary = "MCP サーバーが提供するリソース、プロンプト、ツールを検出して利用します。"),
         locale("ko-KR", summary = "MCP 서버가 제공하는 리소스, 프롬프트, 도구를 찾아 호출합니다."),
@@ -300,7 +300,7 @@ impl McpPlugin {
     #[tool(
         tags(query, mcp, discovery, read_only),
         name = "resources.list",
-        summary = "List MCP resources from one server.",
+        summary = "List readable resources exposed by a connected external MCP server.",
         translations(
             locale("zh-CN", summary = "列出一个 MCP 服务器提供的资源。"),
             locale("zh-TW", summary = "列出一個 MCP 伺服器提供的資源。"),
@@ -398,7 +398,7 @@ impl McpPlugin {
     #[tool(
         tags(query, mcp, read_only),
         name = "resources.read",
-        summary = "Read one MCP resource by URI.",
+        summary = "Read the content of one external MCP resource identified by its server and URI.",
         translations(
             locale("zh-CN", summary = "通过 URI 读取一个 MCP 资源。"),
             locale("zh-TW", summary = "透過 URI 讀取一個 MCP 資源。"),
@@ -557,7 +557,7 @@ impl McpPlugin {
     #[tool(
         tags(query, mcp, read_only),
         name = "prompts.get",
-        summary = "Fetch one MCP prompt template.",
+        summary = "Fetch and render a named prompt template exposed by a connected external MCP server.",
         translations(
             locale("zh-CN", summary = "获取一个 MCP 提示模板。"),
             locale("zh-TW", summary = "取得一個 MCP 提示範本。"),
@@ -625,7 +625,7 @@ impl McpPlugin {
     #[tool(
         tags(execute, mcp, mutate),
         name = "tools.call",
-        summary = "Call one discovered MCP tool.",
+        summary = "Invoke a specific tool exposed by a connected external MCP server (discover first via mcp.tools.list).",
         stream = invoke_tools_call_stream,
         translations(
             locale("zh-CN", summary = "调用一个已发现的 MCP 工具。"),

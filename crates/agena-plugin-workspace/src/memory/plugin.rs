@@ -350,11 +350,11 @@ struct MemoryRecall {
     display_name = "Memory",
     icon = agena_plugin_support::icons::memory(),
     authors = ["canxin121"],
-    help = "Store durable memory and retrieve it through searchable queries. Reads and writes use the configured memory storage and index.",
+    help = "Use when recalling or saving durable cross-session facts such as user preferences, project conventions, recurring decisions, or long-term context. Search with memory.search, inspect with memory.get/list, and persist or clean up with memory.write/delete. Prefer agena.session to search the current conversation transcript and agena.companion for reminder scheduling or memory policy.",
     tags(agena_plugin_host::sdk::ToolTag::Discovery, agena_plugin_host::sdk::ToolTag::Custom("memory".to_owned())),
-    summary = "Persistent memory with searchable retrieval and write tools.",
+    summary = "Store, search, and manage durable cross-session memory records (user preferences, project facts, recurring decisions).",
     translations(
-        locale("zh-CN", summary = "提供可搜索的持久记忆读取与写入工具。", help = "持久保存记忆并通过搜索检索内容。读写操作使用配置的记忆存储与索引。"),
+        locale("zh-CN", summary = "跨会话持久化记忆的存储、检索与管理（用户偏好、项目约定、长期决策）。", help = "用于跨会话回忆或保存长期信息，如用户偏好、项目规范和重要决策。用 memory.search 检索，memory.get/list 查看，memory.write/delete 写入或清理。查当前会话上下文请用 agena.session，设提醒或记忆策略请用 agena.companion。"),
         locale("zh-TW", summary = "提供可搜尋的持久記憶讀取與寫入工具。"),
         locale("ja-JP", summary = "検索して呼び出せる永続メモリの読み書きツールです。"),
         locale("ko-KR", summary = "검색해 불러올 수 있는 영구 메모리의 읽기 및 쓰기 도구입니다."),
@@ -609,7 +609,7 @@ impl MemoryPlugin {
 
     #[tool(
         tags(query, filesystem, discovery, read_only),
-        summary = "Search durable memory records.",
+        summary = "Search durable cross-session memory records by keywords or topic before asking the user.",
         translations(
             locale("ar-SA", summary = "ابحث في سجلات الذاكرة الدائمة."),
             locale("de-DE", summary = "Dauerhafte Speichereinträge durchsuchen."),
@@ -691,7 +691,7 @@ impl MemoryPlugin {
 
     #[tool(
         tags(query, filesystem, read_only),
-        summary = "Read one durable memory record.",
+        summary = "Read the full content and metadata of one durable memory record by ID.",
         translations(
             locale("ar-SA", summary = "اقرأ سجل ذاكرة دائمًا واحدًا."),
             locale("de-DE", summary = "Einen dauerhaften Speichereintrag lesen."),
@@ -734,7 +734,7 @@ impl MemoryPlugin {
 
     #[tool(
         tags(query, filesystem, discovery, read_only),
-        summary = "List durable memory records.",
+        summary = "List durable cross-session memory records (with optional category/scope filtering).",
         translations(
             locale("ar-SA", summary = "اعرض سجلات الذاكرة الدائمة."),
             locale("de-DE", summary = "Dauerhafte Speichereinträge auflisten."),
@@ -777,7 +777,7 @@ impl MemoryPlugin {
 
     #[tool(
         tags(mutate, filesystem),
-        summary = "Write one durable memory record.",
+        summary = "Create or update a durable cross-session memory record for preferences, project facts, or decisions.",
         translations(
             locale("ar-SA", summary = "اكتب سجل ذاكرة دائمًا واحدًا."),
             locale("de-DE", summary = "Einen dauerhaften Speichereintrag schreiben."),
@@ -921,7 +921,7 @@ impl MemoryPlugin {
 
     #[tool(
         tags(mutate, filesystem),
-        summary = "Delete one durable memory record.",
+        summary = "Permanently delete an obsolete or incorrect durable memory record by ID.",
         translations(
             locale("ar-SA", summary = "احذف سجل ذاكرة دائمًا واحدًا."),
             locale("de-DE", summary = "Einen dauerhaften Speichereintrag löschen."),

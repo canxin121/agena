@@ -15,11 +15,11 @@ pub struct CompanionPlugin {
     display_name = "Companion",
     icon = agena_plugin_support::icons::companion(),
     authors = ["canxin121"],
-    help = "Manage memory and reminder policy and schedule reminders requested by the user.",
+    help = "Use when the user asks to configure personal memory/reminder policies or schedule user-facing reminders. Prefer agena.memory for reading, writing, or searching stored memories directly, and agena.cron for general recurring or delayed background agent jobs.",
     tags(agena_plugin_host::sdk::ToolTag::Interactive, agena_plugin_host::sdk::ToolTag::Custom("assistant".to_owned())),
-    summary = "Memory settings and reminders.",
+    summary = "Manage personal memory/reminder policies and schedule user-requested reminders; use agena.memory to read/write notes or agena.cron for general jobs.",
     translations(
-        locale("zh-CN", summary = "记忆设置和提醒。", help = "管理记忆和提醒设置，安排用户明确要求的提醒。"),
+        locale("zh-CN", summary = "管理个人记忆与提醒策略并安排用户提醒；读写记忆用 agena.memory，通用定时任务用 agena.cron。", help = "适用于用户明确要求调整记忆/提醒偏好或设置面向用户的提醒。直接读写或搜索长期记忆请用 agena.memory，通用周期性或延迟后台任务请用 agena.cron。"),
         locale("zh-TW", summary = "記憶設定和提醒。"),
         locale("ja-JP", summary = "メモリ設定とリマインダー。"),
         locale("ko-KR", summary = "메모리 설정과 알림."),
@@ -140,7 +140,8 @@ impl CompanionPlugin {
     }
     #[tool(
         tags(mutate, agent),
-        summary = "Manage memory and reminder policy and finite reminders. Use profile to read the current policy, revision and time. In project conversations, configure updates memory and reminder policy. Remind needs an explicit user request and a due time.",
+        summary = "Read or update personal memory/reminder policy and schedule finite user-requested reminders.",
+        help = "Manage memory and reminder policy and finite reminders. Use `profile` to read the current policy, revision, and time. In project conversations, `configure` updates memory and reminder policy. `remind` requires an explicit user request and a due time.",
         translations(
             locale("zh-CN", summary = "管理工作区的记忆设置和主动提醒。"),
             locale("zh-TW", summary = "管理工作區的記憶設定和主動提醒。"),

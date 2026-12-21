@@ -28,14 +28,14 @@ pub struct TeamPlugin {
     display_name = "Agent Teams",
     icon = agena_plugin_support::icons::team(),
     authors = ["canxin121"],
-    help = "Create and coordinate native multi-agent teams with a durable shared task board, dependency tracking, teammate spawning, direct and broadcast messaging, and controlled shutdown.",
+    help = "Use for large multi-workstream tasks requiring multiple specialized teammates collaborating on a durable shared task board with task dependencies, teammate spawning, direct/broadcast messaging, and controlled shutdown. Prefer agena.agent for lightweight single-subagent delegation, or agena.plan for a single-agent phased plan.",
     tags(agena_plugin_host::sdk::ToolTag::Agent, agena_plugin_host::sdk::ToolTag::Interactive),
-    summary = "Native multi-agent team coordination and shared task board.",
+    summary = "Coordinate multi-agent teams with a shared task board, task dependencies, teammate spawning, and team messaging.",
     translations(
         locale(
             "zh-CN",
-            summary = "内置多智能体团队协作与共享任务看板。",
-            help = "创建并协调原生多智能体团队，支持持久化共享任务看板、任务依赖跟踪、队友拉起、点对点与广播消息以及受控关闭。"
+            summary = "协调多智能体团队协作，提供共享任务看板、任务依赖跟踪、队友拉起与团队消息通信。",
+            help = "适用于需要多名分工队友围绕持久化共享任务看板协作的大型并行任务，支持依赖管理、拉起队友、点对点/广播消息与受控关闭。轻量单子代理委派请用 agena.agent，单代理分阶段计划请用 agena.plan。"
         ),
         locale("zh-TW", summary = "內建多智能體團隊協作與共享任務看板。"),
         locale("ja-JP", summary = "組み込みマルチエージェントチーム協調と共有タスクボード。"),
@@ -226,7 +226,8 @@ impl TeamPlugin {
 
     #[tool(
         tags(agent),
-        summary = "Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to \"worktree\" for an isolated Git worktree.",
+        summary = "Spawn a named teammate in the active Agent Team using a role profile, optional specialty, auto-claim, or Git worktree isolation.",
+        help = "Spawn a named teammate in the active Agent Team using a subagent role profile (explore, worker, reviewer, or custom). Optionally specify a specialty, auto-claim a ready task on launch, or set isolation to \"worktree\" for an isolated Git worktree.",
         translations(
             locale(
                 "zh-CN",
@@ -413,7 +414,8 @@ impl TeamPlugin {
 
     #[tool(
         tags(agent),
-        summary = "Update a shared team task's status (`pending`, `in_progress`, `completed`, `blocked`, `cancelled`), owner, dependencies, or `result_summary`. Automatically reports newly unblocked tasks and notifies the team lead on completion or block.",
+        summary = "Update a shared team task's status, owner, dependencies, or result_summary; auto-reports newly unblocked tasks and notifies the lead.",
+        help = "Update a shared team task's status (`pending`, `in_progress`, `completed`, `blocked`, `cancelled`), owner, dependencies, or `result_summary`. Automatically reports newly unblocked tasks and notifies the team lead on completion or block.",
         translations(
             locale(
                 "zh-CN",

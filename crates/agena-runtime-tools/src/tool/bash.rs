@@ -91,8 +91,8 @@ pub(super) async fn execute_async(
         executor.execute_shell_command_with_live(&request, &final_cwd, context.output.clone()),
     )
     .await?;
-    let bridge_receipts = bridge
-        .map(crate::shell_tool_bridge::ActiveShellToolBridge::shutdown_and_receipts)
+    let (bridge_receipts, bridge_attachments, bridge_attachments_omitted) = bridge
+        .map(crate::shell_tool_bridge::ActiveShellToolBridge::shutdown_and_collect)
         .unwrap_or_default();
     executor.ensure_not_cancelled()?;
 
@@ -147,6 +147,13 @@ pub(super) async fn execute_async(
             .metadata
             .insert("tool_bridge_calls".to_owned(), encoded);
     }
+    if bridge_attachments_omitted > 0 {
+        rendered.view.metadata.insert(
+            "tool_bridge_attachments_omitted".to_owned(),
+            bridge_attachments_omitted.to_string(),
+        );
+    }
+    rendered.view.attachments.extend(bridge_attachments);
     Ok(rendered)
 }
 

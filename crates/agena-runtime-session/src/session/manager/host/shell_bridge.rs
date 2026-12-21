@@ -188,6 +188,7 @@ impl SessionShellToolBridge {
                     id,
                     version: plugin.manifest.version.clone(),
                     summary: plugin.manifest.summary.clone().unwrap_or_default(),
+                    help: plugin.manifest.help.clone().unwrap_or_default(),
                     tool_count,
                     tags: plugin
                         .manifest
@@ -374,12 +375,14 @@ impl SessionShellToolBridge {
         match result {
             Ok(execution) => {
                 let truncated = execution.output.truncated;
+                let attachments = execution.view.attachments.clone();
                 let summary = execution.summary();
                 BridgeResponse::CallResult(BridgeCallOutput {
                     payload: summary.payload,
                     text: summary.output_text,
                     truncated,
-                    attachment_count: summary.attachments.len(),
+                    attachment_count: attachments.len(),
+                    attachments,
                 })
             }
             Err(error) => BridgeResponse::Error(app_error_to_bridge_error(error)),

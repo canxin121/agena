@@ -40,6 +40,7 @@ impl LoadedCatalog {
                 id: plugin.id,
                 version: plugin.version,
                 summary: plugin.summary,
+                help: plugin.help,
                 tool_count: plugin.tool_count,
                 tags: plugin.tags,
             })
@@ -110,6 +111,7 @@ impl LoadedCatalog {
                 BridgePluginInfo {
                     version: status.and_then(|s| s.version.clone()).unwrap_or_default(),
                     summary: status.and_then(|s| s.summary.clone()).unwrap_or_default(),
+                    help: status.and_then(|s| s.help.clone()).unwrap_or_default(),
                     tags: status
                         .map(|s| s.tags.iter().map(ToString::to_string).collect())
                         .unwrap_or_default(),
@@ -388,6 +390,7 @@ impl AgenaCli {
             text: summary.output_text,
             truncated: false,
             attachment_count: summary.attachments.len(),
+            attachments: Vec::new(),
         };
         print_call_output(&output, format);
         Ok(())

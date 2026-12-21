@@ -338,11 +338,11 @@ struct SettingsInspectResponse {
     display_name = "Settings",
     icon = agena_plugin_support::icons::settings(),
     authors = ["canxin121"],
-    help = "Inspect global and workspace configuration and apply explicit settings changes. The runtime settings service validates values and resolves their effective scope.",
+    help = "Use whenever inspecting or modifying Agena's global or workspace agena.json settings (models, providers, plugins, policies, and preferences). Prefer this over editing agena.json directly with agena.fs so the runtime settings service validates schema, merges effective scope, and applies changes safely.",
     tags(agena_plugin_host::sdk::ToolTag::Query, agena_plugin_host::sdk::ToolTag::Custom("configuration".to_owned())),
-    summary = "Inspect and edit Agena's global and workspace agena.json settings.",
+    summary = "Inspect and safely update Agena's global and workspace agena.json settings with runtime validation.",
     translations(
-        locale("zh-CN", summary = "查看并编辑 Agena 的全局和工作区 agena.json 设置。", help = "检查全局和工作区配置并执行明确的设置修改。运行时设置服务负责校验值和确定最终生效范围。"),
+        locale("zh-CN", summary = "查看并安全修改 Agena 的全局与工作区 agena.json 配置（带运行时校验）。", help = "用于查询或修改 Agena 全局及工作区 agena.json 配置（模型、插件、权限策略与偏好）。优先使用本插件而非直接用 agena.fs 编辑配置文件，以便运行时服务校验格式并正确解析生效范围。"),
         locale("zh-TW", summary = "檢視並編輯 Agena 的全域與工作區 agena.json 設定。"),
         locale("ja-JP", summary = "Agena のグローバルおよびワークスペースの agena.json 設定を確認・編集します。"),
         locale("ko-KR", summary = "Agena의 전역 및 작업 공간 agena.json 설정을 확인하고 편집합니다."),
@@ -549,7 +549,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "Read one settings path.",
+        summary = "Read the effective and layered value of one agena.json setting path.",
         help = "Use `source=file` with `layer=global|workspace` for persisted values. Effective reads merge both files plus environment and CLI layers; prefer explicit `scope=config|meta` with a relative path.",
         translations(
             locale(
@@ -662,7 +662,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "List settings paths.",
+        summary = "List available agena.json configuration paths, schemas, and effective scopes.",
         translations(
             locale("zh-CN", summary = "列出设置路径。"),
             locale("zh-TW", summary = "列出設定路徑。"),
@@ -849,7 +849,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "Set one settings value.",
+        summary = "Set one validated agena.json setting value in the chosen global or workspace scope.",
         help = "Writes the global or workspace config selected by `layer` and validates the combined layered configuration. Use `dry_run=true` to preview without writing; dry runs request read permission for both config files instead of write permission.",
         translations(
             locale(
@@ -925,7 +925,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "Delete one settings value.",
+        summary = "Delete one agena.json setting override from the chosen scope so defaults apply.",
         help = "Deletes from the global or workspace config selected by `layer` and validates the combined layered configuration. Use `dry_run=true` to preview without writing.",
         translations(
             locale(
@@ -998,7 +998,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "Patch settings in agena.json.",
+        summary = "Apply a validated multi-key JSON patch to global or workspace agena.json settings.",
         help = "Deep-merges a JSON object into the global or workspace config selected by `layer`, then validates the combined layered configuration; null object entries delete keys. Use `dry_run=true` to preview without writing.",
         translations(
             locale(
@@ -1074,7 +1074,7 @@ impl SettingsPlugin {
     }
 
     #[tool(
-        summary = "Validate layered agena.json settings.",
+        summary = "Validate global and workspace agena.json configuration without modifying files.",
         translations(
             locale("zh-CN", summary = "校验分层的 agena.json 设置。"),
             locale("zh-TW", summary = "驗證分層的 agena.json 設定。"),

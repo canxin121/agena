@@ -612,15 +612,19 @@ impl SessionManager {
             tool,
             control,
             cancel,
+            media_input_binder,
             ..
         } = self.live_tool_scope(session, call)?;
         let state = self.state_for_session(session_id(session)?).await?;
         let context = self.execution_context_value(session_id(session)?).await?;
-        let executor = state
+        let mut executor = state
             .executor
             .for_session_context_async(&context)
             .await
             .with_cancellation_token(Some(cancel));
+        if let Some(binder) = media_input_binder {
+            executor = executor.with_media_input_binder(binder);
+        }
         let manager = self.clone();
         let authorizer = executor.clone();
         let authority_tool = tool.clone();

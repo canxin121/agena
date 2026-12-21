@@ -37,6 +37,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::part::AttachmentItem;
 use crate::tool::ToolError;
 
 /// Environment variable holding the local IPC socket / named pipe path.
@@ -114,6 +115,8 @@ pub struct BridgePluginInfo {
     pub id: String,
     pub version: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub help: String,
     pub tool_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -154,6 +157,12 @@ pub struct BridgeCallOutput {
     pub text: String,
     pub truncated: bool,
     pub attachment_count: usize,
+    /// Host-side attachment items returned by the nested tool. They are
+    /// deliberately skipped in the IPC wire payload: the child CLI only gets
+    /// metadata, while the in-process parent forwards bytes into the shell
+    /// result and the current model turn.
+    #[serde(skip)]
+    pub attachments: Vec<AttachmentItem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +270,12 @@ impl BridgeReceipts {
     }
 }
 
+#[derive(Default)]
+struct BridgeAttachments {
+    items: Vec<AttachmentItem>,
+    omitted: usize,
+}
+
 fn receipt_field(text: &str, limit: usize) -> String {
     text[..text.floor_char_boundary(limit)].to_owned()
 }
@@ -316,6 +331,7 @@ pub struct ActiveShellToolBridge {
     cancel: CancellationToken,
     server: tokio::task::JoinHandle<()>,
     receipts: Arc<Mutex<BridgeReceipts>>,
+    attachments: Arc<Mutex<BridgeAttachments>>,
 }
 
 impl ActiveShellToolBridge {
@@ -391,9 +407,11 @@ impl ActiveShellToolBridge {
         };
 
         let receipts = Arc::new(Mutex::new(BridgeReceipts::default()));
+        let attachments = Arc::new(Mutex::new(BridgeAttachments::default()));
         let server_cancel = cancel.clone();
         let server_token = token.clone();
         let server_receipts = receipts.clone();
+        let server_attachments = attachments.clone();
         let server = tokio::spawn(serve(
             listener,
             backend,
@@ -401,6 +419,7 @@ impl ActiveShellToolBridge {
             server_cancel,
             permission_key,
             server_receipts,
+            server_attachments,
         ));
 
         Ok(Self {
@@ -415,6 +434,7 @@ impl ActiveShellToolBridge {
             cancel,
             server,
             receipts,
+            attachments,
         })
     }
 
@@ -452,12 +472,16 @@ impl ActiveShellToolBridge {
     }
 
     /// Stop accepting connections, cancel any in-flight nested tool calls, and
-    /// return the recorded call receipts.
-    pub fn shutdown_and_receipts(self) -> Vec<BridgeCallReceipt> {
+    /// return the recorded call receipts plus attachments produced by nested
+    /// tools for delivery through the parent shell result. `omitted` counts
+    /// attachments beyond the parent tool's shared delivery limit.
+    pub fn shutdown_and_collect(self) -> (Vec<BridgeCallReceipt>, Vec<AttachmentItem>, usize) {
         self.cancel.cancel();
         self.server.abort();
 
-        std::mem::take(&mut self.receipts.lock().calls)
+        let receipts = std::mem::take(&mut self.receipts.lock().calls);
+        let collected = std::mem::take(&mut *self.attachments.lock());
+        (receipts, collected.items, collected.omitted)
     }
 }
 
@@ -524,6 +548,7 @@ async fn serve(
     cancel: CancellationToken,
     permission_key: Option<(i64, i64)>,
     receipts: Arc<Mutex<BridgeReceipts>>,
+    attachments: Arc<Mutex<BridgeAttachments>>,
 ) {
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS));
     let counters = Arc::new(BridgeRequestCounters::new());
@@ -554,17 +579,36 @@ async fn serve(
                 let cancel = cancel.child_token();
                 let counters = counters.clone();
                 let receipts = receipts.clone();
+                let attachments = attachments.clone();
                 connections.spawn(async move {
                     let fut = async move {
                         let _permit = permit;
                         match stream {
                             #[cfg(unix)]
                             Stream::Unix(socket) => {
-                                handle_connection(socket, &backend, &token, cancel, &counters, &receipts).await;
+                                handle_connection(
+                                    socket,
+                                    &backend,
+                                    &token,
+                                    cancel,
+                                    &counters,
+                                    &receipts,
+                                    &attachments,
+                                )
+                                .await;
                             }
                             #[cfg(windows)]
                             Stream::Pipe(pipe) => {
-                                handle_connection(pipe, &backend, &token, cancel, &counters, &receipts).await;
+                                handle_connection(
+                                    pipe,
+                                    &backend,
+                                    &token,
+                                    cancel,
+                                    &counters,
+                                    &receipts,
+                                    &attachments,
+                                )
+                                .await;
                             }
                         }
                     };
@@ -582,6 +626,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     cancel: CancellationToken,
     counters: &BridgeRequestCounters,
     receipts: &Mutex<BridgeReceipts>,
+    attachments: &Mutex<BridgeAttachments>,
 ) {
     let mut received_token = [0u8; TOKEN_BYTES];
     let handshake = tokio::select! {
@@ -659,6 +704,18 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
         )),
         response = backend.handle(request, cancel.clone()) => response,
     };
+
+    if let BridgeResponse::CallResult(output) = &response
+        && !output.attachments.is_empty()
+    {
+        let mut collected = attachments.lock();
+        let remaining = crate::media_input::MAX_MEDIA_INPUTS.saturating_sub(collected.items.len());
+        let accepted = output.attachments.len().min(remaining);
+        collected
+            .items
+            .extend(output.attachments.iter().take(accepted).cloned());
+        collected.omitted += output.attachments.len() - accepted;
+    }
 
     if let Some(name) = call_name {
         let receipt = match &response {
@@ -2506,18 +2563,13 @@ mod tests {
         let rendered = render_compact_schema(&schema);
         // Required field comes first.
         let path_pos = rendered.find("path: str # Target file path.").unwrap();
-        let mode_pos = rendered
-            .find("mode?: text|bytes # Read mode.")
-            .unwrap();
+        let mode_pos = rendered.find("mode?: text|bytes # Read mode.").unwrap();
         assert!(
             path_pos < mode_pos,
             "expected required fields first:\n{rendered}"
         );
         assert!(rendered.contains("limit?: int"), "{rendered}");
-        assert!(
-            rendered.contains("headers?: map<str, str>"),
-            "{rendered}"
-        );
+        assert!(rendered.contains("headers?: map<str, str>"), "{rendered}");
         assert!(rendered.contains("next?: Node"), "{rendered}");
 
         let text = format_tool_help_text(&[BridgeToolDetail {
@@ -2762,6 +2814,7 @@ mod tests {
                                 text: "ok".to_owned(),
                                 truncated: false,
                                 attachment_count: 0,
+                                attachments: Vec::new(),
                             })
                         }
                         BridgeRequest::Plugins => BridgeResponse::Plugins { plugins: vec![] },
@@ -2800,7 +2853,9 @@ mod tests {
             other => panic!("unexpected response: {other:?}"),
         }
 
-        let receipts = bridge.shutdown_and_receipts();
+        let (receipts, attachments, omitted) = bridge.shutdown_and_collect();
+        assert!(attachments.is_empty());
+        assert_eq!(omitted, 0);
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].name, "fs.stat");
         assert_eq!(receipts[0].status, BridgeCallStatus::Succeeded);

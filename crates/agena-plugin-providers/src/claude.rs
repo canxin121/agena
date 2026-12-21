@@ -273,11 +273,11 @@ impl ClaudeToolsPlugin {
     display_name = "Claude",
     icon = agena_plugin_support::icons::claude(),
     authors = ["canxin121"],
-    help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback.",
+    help = "Use when you specifically need Anthropic Claude cloud capabilities—Claude inference/advisor models, Anthropic web search/fetch, cloud code execution, Files API, Skills, Message Batches, or managed-agent APIs—via the current session's provider connection. Model-based tools default to the current session model; if the session uses another vendor or an incompatible model, pass `model` explicitly (use agena.provider to check available models). Prefer local agena.fs/agena.shell/agena.web when Anthropic cloud APIs are unnecessary. Inputs leave this computer with no local execution fallback.",
     tags(agena_plugin_host::sdk::ToolTag::Network, agena_plugin_host::sdk::ToolTag::Custom("anthropic".to_owned()), agena_plugin_host::sdk::ToolTag::Custom("ai".to_owned())),
-    summary = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. Anthropic cloud inference, search, code execution, files, Skills, batches and managed-agent APIs. Inputs leave this computer; no local execution fallback.",
+    summary = "Anthropic Claude cloud APIs: inference, web search/fetch, cloud code execution, files, Skills, batches, and managed agents (cloud-only).",
     translations(
-        locale("zh-CN", summary = "需要模型的工具默认使用当前会话模型。当前模型须为支持该操作的 Anthropic Claude 模型，否则必须显式传入 model 指定合适模型。复用当前会话的 provider 连接，无需单独配置。使用 Anthropic 云端搜索、网页抓取、计算和顾问模型。输入会离开本机；不会回退到本地执行。", help = "通过当前会话的提供方连接调用 Anthropic Claude 云端推理、搜索、代码执行、文件、Skills、批处理和托管代理接口。按操作选择支持相应能力的模型；输入会发送至云端服务。"),
+        locale("zh-CN", summary = "Anthropic Claude 云端 API：推理、联网搜索/抓取、云端代码执行、文件、Skills、批处理与托管代理（仅云端，复用会话连接）。", help = "适用于需要 Anthropic Claude 云端专属能力（推理/顾问模型、云端联网搜索与网页抓取、云端代码执行、Files API、Skills、批处理与托管代理）的场景，复用当前会话的 provider 连接。需要模型的工具默认使用当前会话模型，若当前模型非 Claude 或不支持该能力须显式传入 model（可用 agena.provider 查询）。本地文件/命令/通用网页任务优先用 agena.fs、agena.shell 或 agena.web。输入会离开本机且无本地回退。"),
         locale("zh-TW", summary = "需要模型的工具預設使用目前工作階段模型。目前模型須為支援該操作的 Anthropic Claude 模型，否則必須明確傳入 model 指定合適模型。沿用目前工作階段的 provider 連線，無需另外設定。使用 Anthropic 雲端搜尋、網頁擷取、運算與顧問模型。輸入會離開這台電腦；不會改用本機執行。"),
         locale("ja-JP", summary = "モデルが必要なツールは現在のセッションモデルを使用します。対象操作に対応する Anthropic Claude モデルが必要です。現在のモデルが適合しない場合は model を明示してください。現在のセッションのプロバイダー接続を使用します。Anthropic のクラウド検索・取得・計算・アドバイザー機能を利用します。入力は端末外へ送信され、ローカル実行には切り替わりません。"),
         locale("ko-KR", summary = "모델이 필요한 도구는 현재 세션 모델을 기본으로 사용합니다. 작업을 지원하는 Anthropic Claude 모델이 필요하며, 현재 모델이 적합하지 않으면 model을 명시하세요. 현재 세션의 공급자 연결을 사용합니다. Anthropic 클라우드 검색, 가져오기, 계산 및 어드바이저 기능을 사용합니다. 입력은 이 컴퓨터 밖으로 전송되며 로컬 실행으로 대체되지 않습니다."),
@@ -462,7 +462,7 @@ impl ClaudeToolsPlugin {
     #[tool(
         name = "image_understanding",
         tags(query, network, mutate),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Send explicit images to Anthropic cloud for understanding; not local file viewing.",
+        summary = "Send explicit images to Anthropic cloud for understanding; not local file viewing (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends authorized inputs only to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Sends only the specified, permission-checked inputs and prompt to Anthropic. Accepts local paths with expected_sha256 or owned file_upload handles. Local preparation is bounded; no automatic whole-workspace or conversation upload. Cloud inference may be billed. Input sent inline is not a separate remote file. Results return input hashes, provider/model and usage. No local execution fallback.",
         translations(
             locale(
@@ -524,7 +524,7 @@ impl ClaudeToolsPlugin {
     #[tool(
         name = "document_understanding",
         tags(query, network, mutate),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Send explicit PDF/text documents to Anthropic cloud for understanding; not local file viewing.",
+        summary = "Send explicit PDF/text documents to Anthropic cloud for understanding; not local file viewing (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends authorized inputs only to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Sends only the specified, permission-checked inputs and prompt to Anthropic. Accepts local paths with expected_sha256 or owned file_upload handles. Local preparation is bounded; no automatic whole-workspace or conversation upload. Cloud inference may be billed. Input sent inline is not a separate remote file. Results return input hashes, provider/model and usage. No local execution fallback.",
         translations(
             locale(
@@ -760,7 +760,7 @@ impl ClaudeToolsPlugin {
         name = "code_execution",
         stream = code_execution_stream,
         tags(network, interactive, read_only),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Execute code in Anthropic cloud infrastructure, not on this computer.",
+        summary = "Execute code in Anthropic cloud infrastructure, not on this computer (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Cloud filesystem and runtime are separate from the Agena workspace; provide needed input files explicitly. Uses code_execution_20260521 with persistent REPL state. Official allowed_callers, cache_control, defer_loading, and strict fields may be supplied in tool_options.",
     translations(
         locale("ar-SA", summary = "نفّذ تعليمة برمجية في البنية السحابية لـ Anthropic، وليس على هذا الحاسوب."),
@@ -800,7 +800,7 @@ impl ClaudeToolsPlugin {
     #[tool(
         name = "web_search",
         tags(network, interactive, discovery, read_only),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Search the web in Anthropic cloud and return sources; not a local browser operation.",
+        summary = "Search the web in Anthropic cloud and return sources; not a local browser operation (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Uses web_search_20260318. tool_options supports allowed_callers, allowed_domains, blocked_domains, cache_control, defer_loading, max_uses, response_inclusion, strict, and user_location.",
         translations(
             locale(
@@ -859,7 +859,7 @@ impl ClaudeToolsPlugin {
     #[tool(
         name = "web_fetch",
         tags(network, interactive, discovery, read_only),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Fetch and process web content in Anthropic cloud, not through the local browser.",
+        summary = "Fetch and process web content in Anthropic cloud, not through the local browser (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Uses web_fetch_20260318. tool_options supports allowed/blocked domains, citations, max_content_tokens, max_uses, response_inclusion, strict, and use_cache.",
         translations(
             locale(
@@ -919,7 +919,7 @@ impl ClaudeToolsPlugin {
         name = "advisor",
         stream = advisor_stream,
         tags(network, interactive, read_only),
-        summary = "Requires an Anthropic Claude model; defaults to the current model or accepts model override. Consult an advisor model in Anthropic cloud using the supplied context.",
+        summary = "Consult an advisor model in Anthropic cloud using the supplied context (Claude model).",
         help = "Model-based tools default to the current session model. Use an Anthropic Claude model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in Anthropic cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Only supplied context is available; the local repository and session transcript are not automatically uploaded. Uses advisor_20260301. Set tool_options.model and optional caching, max_tokens, max_uses, allowed_callers, cache_control, defer_loading, and strict.",
     translations(
         locale("ar-SA", summary = "استشر نموذجًا استشاريًا في سحابة Anthropic باستخدام السياق المقدَّم."),

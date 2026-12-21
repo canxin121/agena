@@ -103,10 +103,7 @@ mod tests {
                 .is_none()
         );
 
-        let large = format!(
-            "HEADER-START\n{}\nFOOTER-END",
-            "x".repeat(20_000)
-        );
+        let large = format!("HEADER-START\n{}\nFOOTER-END", "x".repeat(20_000));
         let (preview, saved_path) =
             spill_oversized_text(dir.path(), "call/42", "shell.exec", &large, 4096)
                 .await

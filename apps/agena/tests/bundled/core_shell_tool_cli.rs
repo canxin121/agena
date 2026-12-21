@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use agena_testkit::{Reply, RequestMatch, TestResult};
-use anyhow::ensure;
+use anyhow::{Context, ensure};
+use base64::Engine as _;
 use serde_json::json;
 
 use super::{super::fixture_without_memory, call, user};
@@ -286,6 +287,83 @@ async fn standalone_agena_tool_cli_supports_session_and_workspace_modes() -> Tes
             let op_json: serde_json::Value = serde_json::from_slice(&op_out.stdout)?;
             assert_eq!(op_json["size"], "standalone cli marker\n".len());
 
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_bridge_forwards_nested_tool_attachments_to_the_parent_result() -> TestResult {
+    fixture_without_memory()
+        .model_options(agena_testkit::ModelOptions {
+            default_timeout: Duration::from_secs(30),
+            max_record_bytes: 1024 * 1024,
+            ..Default::default()
+        })
+        .configure_global(|config| {
+            config["sandbox"] = json!(false);
+            config["providers"]["testkit"]["adapters"]["openai_responses"]["models"]["fake-model"]
+                ["input"] = json!(["text", "image", "file"]);
+        })
+        .expect_plugin("agena.shell")
+        .seed_file("workspace/source.txt", b"media bridge marker\n".to_vec())
+        .seed_file(
+            "workspace/pixel.png",
+            base64::engine::general_purpose::STANDARD
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+                .unwrap(),
+        )
+        .run(|case| async move {
+            let user = user(&case).await?;
+            let result = call(
+                &user,
+                "shell.exec",
+                json!({
+                    "command": r#"
+set -e
+agena tool fs.read --file-path source.txt --mode attachment --envelope >/dev/null
+agena tool fs.read_media --path pixel.png --envelope >/dev/null
+printf 'BRIDGED=ok'
+"#
+                }),
+            )
+            .await?;
+            let data = result.data()?;
+            ensure!(
+                data["exit_code"] == 0,
+                "shell bridge media probe failed: {data}"
+            );
+            let attachments = result.attachments()?;
+            ensure!(
+                attachments.len() == 2,
+                "expected both nested tool attachments in the parent shell result: {attachments:?}"
+            );
+            ensure!(
+                attachments.iter().any(|item| item.mime == "text/plain"),
+                "missing fs.read attachment: {attachments:?}"
+            );
+            ensure!(
+                attachments.iter().any(|item| item.mime == "image/png"),
+                "missing fs.read_media attachment: {attachments:?}"
+            );
+            let requests = case.model().requests();
+            let followup = requests
+                .last()
+                .context("missing follow-up model request")?;
+            ensure!(
+                !followup.body_truncated,
+                "follow-up request body was truncated before attachment inspection"
+            );
+            let body = followup.body.to_string();
+            ensure!(
+                body.contains(r#""type":"input_image""#)
+                    && body.contains("data:image/png;base64"),
+                "model follow-up request did not contain the bridged image attachment: {body}"
+            );
+            ensure!(
+                body.contains("media bridge marker"),
+                "model follow-up request did not contain the bridged text-file attachment: {body}"
+            );
             Ok(())
         })
         .await

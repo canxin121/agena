@@ -71,6 +71,7 @@ pub(super) async fn catalog(executor: &ToolExecutor) -> ToolApiCatalog {
                 id,
                 version: plugin.manifest.version.clone(),
                 summary: plugin.manifest.summary.clone().unwrap_or_default(),
+                help: plugin.manifest.help.clone().unwrap_or_default(),
                 tags: plugin
                     .manifest
                     .tags
@@ -162,7 +163,8 @@ impl SessionManager {
         state: Arc<ExecutionState>,
         model: ModelRef,
     ) -> Result<super::runaway_guard::ToolStepOutcome, AppError> {
-        let protocol_fn_name = super::runaway_guard::protocol_fn_label(protocol.call.function).to_owned();
+        let protocol_fn_name =
+            super::runaway_guard::protocol_fn_label(protocol.call.function).to_owned();
         if control.cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
@@ -206,15 +208,19 @@ impl SessionManager {
                     // model leaves this result knowing how to call the tool.
                     let help = single_help(&catalog, &request.tool).ok();
                     let (response, failure) = tool_help_required_response(&request.tool, help);
-                    let fp = super::runaway_guard::fingerprint_json(&serde_json::json!({"tool": &request.tool, "code": "tool_help_required"}));
+                    let fp = super::runaway_guard::fingerprint_json(
+                        &serde_json::json!({"tool": &request.tool, "code": "tool_help_required"}),
+                    );
                     complete_protocol_response_with_failure(protocol.tool, response, failure)
                         .await?;
-                    return Ok(super::runaway_guard::ToolStepOutcome::from_protocol_outcome(
-                        request.tool,
-                        true,
-                        Some("tool_help_required"),
-                        fp,
-                    ));
+                    return Ok(
+                        super::runaway_guard::ToolStepOutcome::from_protocol_outcome(
+                            request.tool,
+                            true,
+                            Some("tool_help_required"),
+                            fp,
+                        ),
+                    );
                 }
                 // This is the only crossing into plugin execution. From here
                 // on, the executor sees solely the target and its own input.
@@ -273,9 +279,7 @@ impl SessionManager {
                 protocol_fn_name,
                 true,
                 Some("tool_api.invalid_request"),
-                super::runaway_guard::fingerprint_json(&serde_json::Value::String(
-                    error.0.clone(),
-                )),
+                super::runaway_guard::fingerprint_json(&serde_json::Value::String(error.0.clone())),
             ),
         };
         complete_protocol_response(protocol.tool, response).await?;

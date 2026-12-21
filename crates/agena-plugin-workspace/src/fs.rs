@@ -150,11 +150,11 @@ pub fn new_plugin() -> FsPlugin {
     display_name = "Files",
     icon = agena_plugin_support::icons::fs(),
     authors = ["canxin121"],
-    help = "Read and search workspace files, inspect documents and media, and make explicit revision-checked edits. File access follows the host filesystem permission policy.",
+    help = "Use when reading, searching (glob/grep), or making explicit revision-checked edits to workspace files, extracting text from local PDF/Office documents (fs.document), or inspecting local images, audio, and video (fs.read_media). Prefer agena.fs over agena.shell for normal file I/O; use agena.lsp for semantic symbol navigation and type diagnostics. File access follows host filesystem permissions.",
     tags(agena_plugin_host::sdk::ToolTag::Filesystem, agena_plugin_host::sdk::ToolTag::Discovery),
-    summary = "Filesystem command tools for read/search and explicit edits.",
+    summary = "Read, search (glob/grep), and revision-checked edit workspace files; also extract PDF/Office text and inspect local images, audio, or video.",
     translations(
-        locale("zh-CN", summary = "文件系统工具：读取、搜索并按需修改工作区文件。", help = "读取和搜索工作区文件，检查文档与媒体，并通过版本校验执行明确的编辑。文件访问遵循宿主的文件系统权限。"),
+        locale("zh-CN", summary = "读写、搜索（glob/grep）并带版本校验地修改工作区文件，同时支持提取 PDF/Office 文本和查看本地图片、音频、视频。", help = "用于读取、搜索或带版本校验地修改工作区文件，提取本地 PDF/Office 文档文本（fs.document），以及查看本地图片、音频或视频（fs.read_media）。常规文件读写优先于 agena.shell；语义跳转和类型诊断请用 agena.lsp。文件访问遵循宿主权限策略。"),
         locale("zh-TW", summary = "檔案系統工具：讀取、搜尋並依需求修改工作區檔案。"),
         locale("ja-JP", summary = "ワークスペース内のファイルを読み取り、検索し、必要に応じて編集するためのツールです。"),
         locale("ko-KR", summary = "작업 공간 파일을 읽고 검색하고 필요에 따라 편집하는 파일 시스템 도구입니다."),
@@ -281,7 +281,7 @@ impl FsPlugin {
 
     #[tool(
         tags(query, filesystem, read_only),
-        summary = "Read workspace files.",
+        summary = "Read workspace text files (with line ranges and revisions), list directories, extract PDF/Office text, or inspect local images, audio, and video.",
         translations(
             locale("zh-CN", summary = "读取工作区文件。"),
             locale("zh-TW", summary = "讀取工作區檔案。"),
@@ -362,7 +362,7 @@ impl FsPlugin {
 
     #[tool(
         tags(query, filesystem, discovery, read_only),
-        summary = "Find paths with glob patterns.",
+        summary = "Find workspace file and directory paths matching glob patterns (respecting ignore rules).",
         translations(
             locale("zh-CN", summary = "使用 glob 模式查找文件和目录路径。"),
             locale("zh-TW", summary = "使用 glob 模式尋找檔案與目錄路徑。"),
@@ -454,7 +454,7 @@ impl FsPlugin {
 
     #[tool(
         tags(mutate, filesystem),
-        summary = "Apply a text patch to workspace files.",
+        summary = "Apply a unified/multi-file text patch to workspace files; prefer fs.replace for single-file exact edits.",
         translations(
             locale("zh-CN", summary = "将文本补丁应用到工作区文件。"),
             locale("zh-TW", summary = "將文字修補程式套用至工作區檔案。"),

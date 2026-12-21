@@ -67,15 +67,17 @@ impl ChatPlatform {
 
     fn summary(self) -> &'static str {
         match self {
-            Self::Slack => "Receive signed Slack message events and reply using the Slack Bot API.",
+            Self::Slack => {
+                "Slack channel adapter: receive signed Slack events and reply via Slack Bot API (channel integration; no execution tools)."
+            }
             Self::Feishu => {
-                "Receive signed Feishu or Lark message events and reply using the bot API."
+                "Feishu / Lark channel adapter: receive signed events and reply via bot API (channel integration; no execution tools)."
             }
             Self::Discord => {
-                "Read and reply to messages in configured Discord channels using the Discord Bot API."
+                "Discord channel adapter: poll configured Discord channels and reply via Bot API (channel integration; no execution tools)."
             }
             Self::WhatsApp => {
-                "Receive signed WhatsApp Cloud text messages and reply using the Meta Graph API."
+                "WhatsApp Cloud channel adapter: receive signed text messages and reply via Meta Graph API (channel integration; no execution tools)."
             }
         }
     }
@@ -203,19 +205,19 @@ impl Plugin for ChatChannel {
         let (icon, summary_zh_cn) = match self.platform {
             ChatPlatform::Slack => (
                 agena_plugin_support::icons::SLACK_SVG,
-                "接收 Slack 签名消息事件，并通过 Slack Bot API 回复。",
+                "Slack 渠道适配器：接收签名消息事件并通过 Slack Bot API 回复（渠道集成，无执行工具）。",
             ),
             ChatPlatform::Feishu => (
                 agena_plugin_support::icons::FEISHU_SVG,
-                "接收飞书或 Lark 签名消息事件，并通过机器人 API 回复。",
+                "飞书 / Lark 渠道适配器：接收签名消息事件并通过机器人 API 回复（渠道集成，无执行工具）。",
             ),
             ChatPlatform::Discord => (
                 agena_plugin_support::icons::DISCORD_SVG,
-                "通过 Discord Bot API 轮询已配置频道，并回复收到的消息。",
+                "Discord 渠道适配器：轮询已配置频道并通过 Discord Bot API 回复（渠道集成，无执行工具）。",
             ),
             ChatPlatform::WhatsApp => (
                 agena_plugin_support::icons::WHATSAPP_SVG,
-                "接收 WhatsApp Cloud 签名文字消息，并通过 Meta Graph API 回复。",
+                "WhatsApp Cloud 渠道适配器：接收签名文字消息并通过 Meta Graph API 回复（渠道集成，无执行工具）。",
             ),
         };
         manifest.display_name = Some(self.platform.title().into());
@@ -224,14 +226,14 @@ impl Plugin for ChatChannel {
         manifest.tags = vec![ToolTag::Network, ToolTag::Interactive];
         manifest.summary = Some(self.platform.summary().into());
         manifest.help = Some(
-            "Configure connections in `accounts`. Enter the server environment variable names for credentials. Bind an Agena Bot session in Trusted Integrations and select the connection's tenant, bot account, and room in the channel policy.".into(),
+            "External chat-channel integration adapter (exposes no model-callable execution tools). Configure connections in `accounts` using server environment variable names for credentials, bind an Agena Bot session in Trusted Integrations, and select the tenant, bot account, and room in the channel policy.".into(),
         );
         manifest.translations.insert(
             "zh-CN".into(),
             PluginManifestTranslation {
                 summary: Some(summary_zh_cn.into()),
                 help: Some(
-                    "在 `accounts` 中配置连接，凭据字段填写服务器环境变量名。在受信集成中绑定 Agena Bot 会话，并在渠道策略中指定连接的租户、机器人账号和房间。".into(),
+                    "外部聊天渠道集成适配器（不提供模型可调用的执行工具）。在 `accounts` 中配置连接并在凭据字段填写服务器环境变量名，在受信集成中绑定 Agena Bot 会话，并在渠道策略中指定租户、机器人账号和房间。".into(),
                 ),
                 ..Default::default()
             },

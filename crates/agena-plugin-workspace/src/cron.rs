@@ -30,11 +30,11 @@ pub struct CronPlugin {
     display_name = "Scheduled Tasks",
     icon = agena_plugin_support::icons::cron(),
     authors = ["canxin121"],
-    help = "Create recurring session wakeups and manage scheduled jobs, including existing one-time jobs. Use shell.spawn to start a one-time command now and receive its completion notification.",
+    help = "Use when scheduling recurring cron wakeups or inspecting, pausing, resuming, or deleting scheduled session jobs (including existing one-time schedules). Do NOT use for running a one-time command right now—use agena.shell (shell.spawn) to run immediately and get a completion notification, or agena.companion for simple user reminders.",
     tags(agena_plugin_host::sdk::ToolTag::Scheduler, agena_plugin_host::sdk::ToolTag::Goal),
-    summary = "Create recurring wakeups and manage session schedules.",
+    summary = "Schedule recurring session wakeups (cron) and inspect, pause, resume, or delete scheduled jobs.",
     translations(
-        locale("zh-CN", summary = "创建周期性唤醒和管理会话任务。", help = "创建周期性唤醒，并管理会话中已有的定时任务（包括一次性任务）。立即运行一次命令并接收完成通知时，使用 shell.spawn。"),
+        locale("zh-CN", summary = "创建周期性会话定时唤醒（cron），并查看、暂停、恢复或删除定时任务。", help = "用于创建周期性定时唤醒，以及管理会话中已有的定时任务（含一次性定时任务）。需要立刻在后台执行一次命令并接收完成通知时，请用 agena.shell（shell.spawn）；普通用户提醒请用 agena.companion。"),
         locale("zh-TW", summary = "建立週期性喚醒並管理排程工作。"),
         locale("ja-JP", summary = "定期的なセッション起動を作成し、予定を管理します。"),
         locale("ko-KR", summary = "반복 세션 깨우기를 예약하고 일정을 관리합니다."),
@@ -140,7 +140,7 @@ impl CronPlugin {
 
     #[tool(
         tags(query, scheduler, discovery, read_only),
-        summary = "List registered cron jobs and wakeups.",
+        summary = "List registered recurring cron jobs, their schedules, status, and recent wakeups.",
         help = "List recurring and one-time jobs registered in this session. Jobs are session-only — they exist for this session's lifetime and are gone when it ends — and recurring jobs auto-expire after seven days. Use next_offset to continue the list. To retrieve a full prompt, select a job by id and set include_prompt=true. Use this to review schedules you created; never poll it waiting for a job to fire.",
         translations(
             locale(
@@ -205,7 +205,7 @@ impl CronPlugin {
 
     #[tool(
         tags(mutate, scheduler),
-        summary = "Create a recurring cron schedule.",
+        summary = "Create a recurring cron-scheduled wakeup job that runs a prompt in a session on a schedule.",
         help = "Schedule a recurring wake with a 6-field cron expression (second minute hour day-of-month month day-of-week). Always pass the IANA timezone from environment_context; wall-clock fields are evaluated in that timezone and returned times are explicit RFC 3339 instants. When the job fires while the session is idle, its prompt is appended chronologically as a typed system_notification and wakes the model; never use it to poll. Jobs are session-only and auto-expire after seven days. When the exact time does not matter, avoid :00 and :30 to reduce clumping.",
         translations(
             locale(
@@ -270,7 +270,7 @@ impl CronPlugin {
 
     #[tool(
         tags(mutate, scheduler),
-        summary = "Delete one cron schedule.",
+        summary = "Permanently delete a registered cron schedule by ID.",
         help = "Permanently remove a scheduled job from this session. Deleting stops future firings immediately.",
         translations(
             locale(
@@ -465,7 +465,7 @@ impl CronPlugin {
 
     #[tool(
         tags(mutate, scheduler),
-        summary = "Resume one paused scheduled job.",
+        summary = "Resume a paused recurring cron job so future scheduled wakeups run again.",
         help = "Re-enable a job that was paused so its future firings happen again.",
         translations(
             locale(

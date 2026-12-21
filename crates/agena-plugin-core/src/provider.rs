@@ -69,11 +69,11 @@ fn default_limit() -> usize {
     display_name = "Model Catalog",
     icon = agena_plugin_support::icons::provider(),
     authors = ["canxin121"],
-    help = "List model routes across enabled adapters and inspect one model route in detail. Results include discovery sources and failures for the current provider.",
+    help = "Use when you need to discover which models and routes are available across enabled provider adapters, check capabilities/discovery failures, or pick a valid model ID before calling provider-specific tools (agena.chatgpt, agena.claude, agena.gemini) or switching session models. Does not run inference itself.",
     tags(agena_plugin_host::sdk::ToolTag::Discovery, agena_plugin_host::sdk::ToolTag::Custom("models".to_owned())),
-    summary = "Discover model routes across all enabled adapters of the current provider.",
+    summary = "List and inspect available model routes, capabilities, and discovery status across enabled provider adapters.",
     translations(
-        locale("zh-CN", summary = "查询当前 provider 全部已启用 adapter 的模型及来源。", help = "列出当前提供方所有已启用适配器的模型路由，并查看单个路由的详细信息，包括发现来源和失败原因。"),
+        locale("zh-CN", summary = "列出并检查当前所有已启用 provider 适配器的可用模型路由、能力与发现状态。", help = "用于查询当前可用模型列表、查看单个模型路由详情与发现失败原因，或在调用 agena.chatgpt / agena.claude / agena.gemini 或切换会话模型前确认有效模型 ID。本插件本身不执行推理。"),
         locale("zh-TW", summary = "查詢目前 provider 全部已啟用 adapter 的模型與來源。")
     )
 )]

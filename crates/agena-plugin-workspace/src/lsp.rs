@@ -181,11 +181,11 @@ struct LspServerSummary {
     display_name = "Language Servers",
     icon = agena_plugin_support::icons::lsp(),
     authors = ["canxin121"],
-    help = "Language servers start on explicit queries or lsp.start. Use symbols to explore a file, definition and references for precise navigation, and diagnostics_many to check several files. Use lsp.stop to release this session's instances early. Idle instances stop automatically.",
+    help = "Use when textual search is ambiguous, before refactoring an interface and its callers, or to verify compiler/type diagnostics without running a full build. Language servers start on demand for explicit queries or via lsp.start; use lsp.symbols for file/workspace outline, lsp.definition/implementation/references for semantic navigation, lsp.diagnostics_many for multi-file checks, and lsp.stop to release instances early (idle servers stop automatically). Prefer agena.fs for plain text grep/read.",
     tags(agena_plugin_host::sdk::ToolTag::Lsp, agena_plugin_host::sdk::ToolTag::Discovery),
-    summary = "Manage language servers and query code through LSP.",
+    summary = "Semantic code intelligence via LSP: go to definition, find references/implementations, hover types, list symbols, and check live file diagnostics.",
     translations(
-        locale("zh-CN", summary = "启停语言服务器并通过 LSP 导航代码。", help = "显式查询或调用 lsp.start 时启动服务。用 lsp.stop 回收当前会话的进程。空闲实例会自动关闭。"),
+        locale("zh-CN", summary = "基于 LSP 的语义级代码智能：跳转定义、查找引用与实现、悬停类型、列出符号及检查实时文件诊断。", help = "在文本搜索有歧义、重构接口及其调用方前，或无需完整构建即可检查类型/编译诊断时使用。显式查询或调用 lsp.start 会按需启动语言服务器；用 lsp.symbols 浏览符号，lsp.definition/implementation/references 精确导航，lsp.diagnostics_many 批量查错，lsp.stop 提前释放实例（空闲会自动关闭）。普通文本搜索和读取请用 agena.fs。"),
         locale("zh-TW", summary = "管理語言伺服器，並透過 LSP 瀏覽程式碼。"),
         locale("ja-JP", summary = "言語サーバーを管理し、LSP でコードをナビゲートします。"),
         locale("ko-KR", summary = "언어 서버를 관리하고 LSP로 코드를 탐색합니다."),
@@ -429,7 +429,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Resolve symbol definitions.",
+        summary = "Jump to a symbol's definition location(s) via the active language server (LSP).",
         help = "Use the current source position in zero-based UTF-16. Pass expected_revision from a previous result to reject changed source. Use targets[].selection_range or targets[].range for follow-up queries.",
         translations(
             locale("zh-CN", summary = "查找符号定义。"),
@@ -454,7 +454,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Find symbol references.",
+        summary = "Find all semantic references to a symbol across the workspace via LSP.",
         help = "Use a zero-based UTF-16 source position. The result includes target ranges and indicates when some locations were omitted.",
         translations(
             locale("zh-CN", summary = "查找符号引用。"),
@@ -479,7 +479,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Fetch hover text.",
+        summary = "Fetch LSP hover information (type signatures, docs, and symbol details) at a file position.",
         translations(
             locale("zh-CN", summary = "获取符号悬停说明。"),
             locale("zh-TW", summary = "取得符號懸停說明。"),
@@ -506,7 +506,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Fetch file diagnostics.",
+        summary = "Fetch live compiler/linter errors and warnings for one file from the active language server.",
         help = "Only current diagnostics confirm a clean synchronized version. A stale, unversioned, disconnected or timed-out result can be rechecked with lsp.diagnostics or the project check command.",
         translations(
             locale("zh-CN", summary = "获取文件诊断信息。"),
@@ -531,7 +531,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Find implementations of a symbol.",
+        summary = "Find concrete implementations of an interface, trait, or abstract symbol via LSP.",
         help = "Use the zero-based UTF-16 position of an interface, trait, or member. Results contain exact ranges when the server supports implementation queries.",
         translations(locale("zh-CN", summary = "查找接口、trait 或成员的实现。"))
     )]
@@ -564,7 +564,7 @@ impl LspPlugin {
 
     #[tool(
         tags(query, lsp, filesystem, read_only),
-        summary = "Check diagnostics for several files.",
+        summary = "Fetch live LSP compiler/linter diagnostics across multiple workspace files in one call.",
         help = "Pass one to sixteen file_paths. Each file reports its version, diagnostic count, and state under a shared deadline.",
         translations(locale("zh-CN", summary = "一次检查多个文件的语言服务诊断。"))
     )]

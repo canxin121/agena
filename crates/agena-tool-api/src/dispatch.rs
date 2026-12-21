@@ -287,6 +287,12 @@ fn score_tool_query(tool: &CatalogTool, tokens: &[String]) -> Option<(usize, usi
     let summary = tool.summary.to_lowercase();
     let help = tool.help.to_lowercase();
     let tags: Vec<String> = tool.tags.iter().map(|t| t.to_lowercase()).collect();
+    let input_params: Vec<String> = tool
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().map(|k| k.to_lowercase()).collect())
+        .unwrap_or_default();
 
     let mut matched = 0usize;
     let mut score = 0usize;
@@ -312,6 +318,12 @@ fn score_tool_query(tool: &CatalogTool, tokens: &[String]) -> Option<(usize, usi
         if help.contains(token.as_str()) {
             term_score += 2;
         }
+        if input_params
+            .iter()
+            .any(|param| param == token || param.contains(token.as_str()))
+        {
+            term_score += 1;
+        }
         if term_score > 0 {
             matched += 1;
             score += term_score;
@@ -320,10 +332,26 @@ fn score_tool_query(tool: &CatalogTool, tokens: &[String]) -> Option<(usize, usi
     (matched > 0).then_some((matched, score))
 }
 
-fn score_plugin_query(plugin: &CatalogPlugin, tokens: &[String]) -> Option<(usize, usize)> {
+fn score_plugin_query(
+    plugin: &CatalogPlugin,
+    tools: &[CatalogTool],
+    tokens: &[String],
+) -> Option<(usize, usize)> {
     let id = plugin.id.to_lowercase();
     let summary = plugin.summary.to_lowercase();
+    let help = plugin.help.to_lowercase();
     let tags: Vec<String> = plugin.tags.iter().map(|t| t.to_lowercase()).collect();
+    let owned_tools: Vec<(String, String, Vec<String>)> = tools
+        .iter()
+        .filter(|tool| tool.plugin_id == plugin.id)
+        .map(|tool| {
+            (
+                tool.name.to_lowercase(),
+                tool.summary.to_lowercase(),
+                tool.tags.iter().map(|t| t.to_lowercase()).collect(),
+            )
+        })
+        .collect();
 
     let mut matched = 0usize;
     let mut score = 0usize;
@@ -340,6 +368,30 @@ fn score_plugin_query(plugin: &CatalogPlugin, tokens: &[String]) -> Option<(usiz
         if summary.contains(token.as_str()) {
             term_score += 4;
         }
+        if help.contains(token.as_str()) {
+            term_score += 2;
+        }
+        let best_tool_score = owned_tools
+            .iter()
+            .map(|(tool_name, tool_summary, tool_tags)| {
+                let mut s = 0usize;
+                if tool_name.contains(token.as_str()) {
+                    s += 4;
+                }
+                if tool_tags
+                    .iter()
+                    .any(|tag| tag == token || tag.contains(token.as_str()))
+                {
+                    s += 3;
+                }
+                if tool_summary.contains(token.as_str()) {
+                    s += 2;
+                }
+                s
+            })
+            .max()
+            .unwrap_or(0);
+        term_score += best_tool_score;
         if term_score > 0 {
             matched += 1;
             score += term_score;
@@ -404,7 +456,7 @@ impl ToolApiCatalog {
                     .as_deref()
                     .map(tokenize_query)
                     .filter(|tokens| !tokens.is_empty());
-                let (kind, total, page) = if call.function == ToolApiFunction::List {
+                let (kind, total, page, plugin_guidance) = if call.function == ToolApiFunction::List {
                     let filtered: Vec<&CatalogTool> = if let Some(tokens) = query_tokens.as_deref() {
                         let mut scored: Vec<(usize, usize, &CatalogTool)> = self
                             .tools
@@ -441,15 +493,31 @@ impl ToolApiCatalog {
                             )
                         },
                     );
-                    ("tools", total, page)
+                    let guidance = if filters.is_some() && offset == 0 {
+                        let notes: Vec<String> = self
+                            .plugins
+                            .iter()
+                            .filter(|plugin| matches(&plugin.id))
+                            .filter_map(|plugin| {
+                                let help = normalize_whitespace(&plugin.help);
+                                (!help.is_empty()).then(|| format!("- {}: {help}", plugin.id))
+                            })
+                            .collect();
+                        (!notes.is_empty())
+                            .then(|| format!("Plugin guidance:\n{}\n\n", notes.join("\n")))
+                    } else {
+                        None
+                    };
+                    ("tools", total, page, guidance)
                 } else {
+                    let include_help = filters.is_some();
                     let filtered: Vec<&CatalogPlugin> = if let Some(tokens) = query_tokens.as_deref() {
                         let mut scored: Vec<(usize, usize, &CatalogPlugin)> = self
                             .plugins
                             .iter()
                             .filter(|plugin| matches(&plugin.id))
                             .filter_map(|plugin| {
-                                score_plugin_query(plugin, tokens)
+                                score_plugin_query(plugin, &self.tools, tokens)
                                     .map(|(matched, score)| (matched, score, plugin))
                             })
                             .collect();
@@ -470,21 +538,31 @@ impl ToolApiCatalog {
                         offset,
                         limit,
                         |plugin| {
-                            format!(
+                            let summary = compact_plugin_summary(&plugin.summary);
+                            let mut line = format!(
                                 "- {} [{}] (v{}): {} · {} tool(s)",
                                 plugin.id,
                                 plugin.tags.join(", "),
                                 plugin.version,
-                                compact(&plugin.summary),
+                                summary,
                                 plugin.tool_count
-                            )
+                            );
+                            if include_help {
+                                let help = normalize_whitespace(&plugin.help);
+                                let raw_summary = normalize_whitespace(&plugin.summary);
+                                if !help.is_empty() && help != raw_summary {
+                                    line.push_str(&format!("\n  Guide: {help}"));
+                                }
+                            }
+                            line
                         },
                     );
-                    ("plugins", total, page)
+                    ("plugins", total, page, None)
                 };
                 let returned = page.len();
                 let mut text = format!(
-                    "Available {kind}: returned {returned} of {total} starting at offset {offset}.\n{}",
+                    "{}Available {kind}: returned {returned} of {total} starting at offset {offset}.\n{}",
+                    plugin_guidance.unwrap_or_default(),
                     page.join("\n")
                 );
                 let next = offset.saturating_add(returned);
@@ -634,6 +712,23 @@ impl ToolApiCatalog {
             }
         }
 
+        let examples: Vec<&str> = tool
+            .input_examples
+            .iter()
+            .map(|example| example.trim())
+            .filter(|example| !example.is_empty())
+            .collect();
+        if !examples.is_empty() {
+            text.push_str("\nExamples:\n");
+            for example in examples {
+                text.push_str(&indent_block(example, "  "));
+                text.push('\n');
+            }
+            if text.ends_with('\n') {
+                text.pop();
+            }
+        }
+
         let help = tool.help.trim();
         if !help.is_empty() && help != summary {
             text.push_str("\nNotes:\n");
@@ -643,13 +738,28 @@ impl ToolApiCatalog {
     }
 }
 
-fn compact(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() > 160 {
-        format!("{}…", text.chars().take(159).collect::<String>())
+pub const PLUGIN_SUMMARY_MAX_CHARS: usize = 280;
+pub const TOOL_SUMMARY_MAX_CHARS: usize = 240;
+
+fn normalize_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn compact_with_limit(text: &str, max_chars: usize) -> String {
+    let text = normalize_whitespace(text);
+    if text.chars().count() > max_chars {
+        format!("{}…", text.chars().take(max_chars.saturating_sub(1)).collect::<String>())
     } else {
         text
     }
+}
+
+fn compact(text: &str) -> String {
+    compact_with_limit(text, TOOL_SUMMARY_MAX_CHARS)
+}
+
+fn compact_plugin_summary(text: &str) -> String {
+    compact_with_limit(text, PLUGIN_SUMMARY_MAX_CHARS)
 }
 
 fn has_meaningful_schema(schema: &Value) -> bool {

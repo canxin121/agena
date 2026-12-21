@@ -165,6 +165,7 @@ impl Fixture {
                     control: control.clone(),
                     permit: Default::default(),
                     permissions: Default::default(),
+                    media_input_binder: None,
                 },
             );
         control

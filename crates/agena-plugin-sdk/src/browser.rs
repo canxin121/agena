@@ -63,6 +63,12 @@ pub enum BrowserStreamServerEvent {
         height: u32,
         dialog: Option<BrowserDialog>,
     },
+    /// A new tab (for example from `target="_blank"` or `window.open`) was opened from an existing tab.
+    TabOpened {
+        page_id: String,
+        opener_page_id: String,
+        context_id: String,
+    },
     /// Stream-level error message.
     Error {
         message: String,

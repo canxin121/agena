@@ -5,6 +5,10 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
+// Must stay aligned with `agena_tool_api::PLUGIN_SUMMARY_MAX_CHARS` and `TOOL_SUMMARY_MAX_CHARS`.
+const PLUGIN_SUMMARY_MAX_CHARS: usize = 280;
+const TOOL_SUMMARY_MAX_CHARS: usize = 240;
+
 #[test]
 fn every_bundled_plugin_declares_complete_presentation_metadata() {
     let manifests = crate::capability_manifest::bundled_plugin_manifests();
@@ -31,39 +35,75 @@ fn every_bundled_plugin_declares_complete_presentation_metadata() {
         );
         assert!(!manifest.version.trim().is_empty(), "{id}: version");
         assert_eq!(manifest.authors, ["canxin121"], "{id}: authors");
+        let summary = manifest
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .unwrap_or_else(|| panic!("{id}: summary"));
+        let help = manifest
+            .help
+            .as_deref()
+            .map(str::trim)
+            .filter(|help| !help.is_empty())
+            .unwrap_or_else(|| panic!("{id}: help"));
         assert!(
-            manifest
-                .summary
-                .as_deref()
-                .is_some_and(|summary| !summary.trim().is_empty()),
-            "{id}: summary"
+            summary.chars().count() <= PLUGIN_SUMMARY_MAX_CHARS,
+            "{id}: summary exceeds {PLUGIN_SUMMARY_MAX_CHARS} chars ({} chars): {summary}",
+            summary.chars().count()
         );
-        assert!(
-            manifest
-                .help
-                .as_deref()
-                .is_some_and(|help| !help.trim().is_empty()),
-            "{id}: help"
+        assert_ne!(
+            help, summary,
+            "{id}: help must provide guidance beyond repeating summary"
         );
         assert!(!manifest.tags.is_empty(), "{id}: tags");
         let chinese = manifest
             .translations
             .get("zh-CN")
             .expect("Chinese plugin documentation");
+        let zh_summary = chinese
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .unwrap_or_else(|| panic!("{id}: Chinese summary"));
+        let zh_help = chinese
+            .help
+            .as_deref()
+            .map(str::trim)
+            .filter(|help| !help.is_empty())
+            .unwrap_or_else(|| panic!("{id}: Chinese help"));
         assert!(
-            chinese
+            zh_summary.chars().count() <= PLUGIN_SUMMARY_MAX_CHARS,
+            "{id}: Chinese summary exceeds {PLUGIN_SUMMARY_MAX_CHARS} chars ({} chars): {zh_summary}",
+            zh_summary.chars().count()
+        );
+        assert_ne!(
+            zh_help, zh_summary,
+            "{id}: Chinese help must provide guidance beyond repeating summary"
+        );
+
+        for tool in &manifest.tools {
+            let tool_id = format!("{id}.{}", tool.name);
+            let tool_summary = tool
+                .docs
                 .summary
                 .as_deref()
-                .is_some_and(|summary| !summary.trim().is_empty()),
-            "{id}: Chinese summary"
-        );
-        assert!(
-            chinese
-                .help
-                .as_deref()
-                .is_some_and(|help| !help.trim().is_empty()),
-            "{id}: Chinese help"
-        );
+                .map(str::trim)
+                .filter(|summary| !summary.is_empty())
+                .unwrap_or_else(|| panic!("{tool_id}: tool summary"));
+            assert!(
+                tool_summary.chars().count() <= TOOL_SUMMARY_MAX_CHARS,
+                "{tool_id}: tool summary exceeds {TOOL_SUMMARY_MAX_CHARS} chars ({} chars): {tool_summary}",
+                tool_summary.chars().count()
+            );
+            assert!(
+                !tool_summary.starts_with("Requires a ")
+                    && !tool_summary.starts_with("Requires an ")
+                    && !tool_summary.starts_with("Model-based tools default"),
+                "{tool_id}: tool summary must lead with capability instead of boilerplate prefix: {tool_summary}"
+            );
+        }
 
         let icon = manifest.icon.as_deref().expect("bundled plugin icon");
         let encoded = icon

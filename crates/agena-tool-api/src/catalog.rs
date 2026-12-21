@@ -22,6 +22,8 @@ pub struct CatalogPlugin {
     pub id: String,
     pub version: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub help: String,
     pub tags: Vec<String>,
     pub tool_count: usize,
 }

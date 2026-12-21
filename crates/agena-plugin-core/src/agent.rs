@@ -19,11 +19,11 @@ pub struct AgentPlugin {
     display_name = "Agents",
     icon = agena_plugin_support::icons::agent(),
     authors = ["canxin121"],
-    help = "Create delegated agents, send messages, inspect their status and wait for results. Agent identity, delivery, supervision and recovery are managed by the runtime.",
+    help = "Use when a subtask benefits from an independent delegated subagent (parallel research, isolated review, or long-running side work) that you spawn, message, inspect, and await. Prefer agena.team when coordinating a multi-agent team around a shared task board with dependencies, or do the work directly when a single thread is faster. Agent identity, delivery, supervision, and recovery are managed by the runtime.",
     tags(agena_plugin_host::sdk::ToolTag::Agent, agena_plugin_host::sdk::ToolTag::Interactive),
-    summary = "Agent communication and delegation.",
+    summary = "Spawn, message, inspect, and wait on delegated subagents for independent or parallel work; use agena.team for shared-task-board teams.",
     translations(
-            locale("zh-CN", summary = "会话间的 agent 协作工具。", help = "创建协作代理、发送消息、查看状态并等待结果。代理身份、消息投递、监督和恢复由运行时统一管理。"),
+            locale("zh-CN", summary = "创建、通信、查看和等待委派子代理，适合独立或并行子任务；多人共享任务看板请用 agena.team。", help = "适用于需要独立上下文的子任务（并行调研、隔离审查、后台长任务）：可拉起子代理、发消息、查状态并等待结果。若需带依赖关系的共享任务看板与多队友协作，优先用 agena.team；简单单线任务直接完成即可。代理身份、消息投递与恢复由运行时管理。"),
             locale("zh-TW", summary = "會話間的 agent 協作工具。"),
             locale("ja-JP", summary = "エージェント間の連携ツール。"),
             locale("ko-KR", summary = "에이전트 간 협업 도구."),
@@ -110,7 +110,8 @@ impl AgentPlugin {
     #[tool(
         tags(agent),
         output(AgentHandle),
-        summary = "Delegate a bounded task using an exact profile name from the available subagent catalog. Choose a read-only profile for planning research or a Git worktree for independent changes. Include scope, constraints, context, and the expected result. The child handle returns at launch and the result is delivered automatically.",
+        summary = "Spawn an independent delegated subagent using a named catalog profile (optional Git worktree isolation); returns a handle immediately.",
+        help = "Delegate a bounded task using an exact profile name from the available subagent catalog. Choose a read-only profile for planning research or a Git worktree for independent changes. Include scope, constraints, context, and the expected result. The child handle returns at launch and the result is delivered automatically.",
         translations(
             locale(
                 "zh-CN",

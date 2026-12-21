@@ -41,6 +41,7 @@ fn catalog() -> ToolApiCatalog {
             id: "agena.fs".into(),
             version: "1".into(),
             summary: "Filesystem".into(),
+            help: "Use for workspace file read, search, PDF extraction, and revision-checked edits.".into(),
             tags: vec![],
             tool_count: 1,
         }],
@@ -453,4 +454,82 @@ fn parse_json_tolerant_repairs_raw_control_chars_and_invalid_escapes() {
 
     // Genuinely broken JSON still returns an error
     assert!(crate::parse_json_tolerant("{not json").is_err());
+}
+
+#[test]
+fn plugins_list_and_tools_list_surface_plugin_help_and_search_help_and_tools() {
+    let mut cat = catalog();
+    cat.plugins[0].summary = "Read, search, and revision-checked edit workspace files; extract PDF/Office text and inspect local images, audio, or video. Prefer over shell for normal file I/O.".into();
+    cat.plugins[0].help = "Use when reading, searching, or editing workspace files, extracting PDF/Office text, or viewing local media. Prefer agena.lsp for symbol navigation.".into();
+
+    // Unfiltered plugins_list keeps the full 160..=280 char summary without truncation and omits Guide.
+    let ToolApiAction::Respond(overview) = cat
+        .dispatch(&call(ToolApiFunction::PluginsList, json!({})))
+        .unwrap()
+    else {
+        panic!("expected overview response");
+    };
+    assert!(overview.output_text.contains("Prefer over shell for normal file I/O."));
+    assert!(!overview.output_text.contains("Guide:"));
+
+    // Filtered plugins_list includes detailed Guide text.
+    let ToolApiAction::Respond(detail) = cat
+        .dispatch(&call(ToolApiFunction::PluginsList, json!({"plugin": "fs"})))
+        .unwrap()
+    else {
+        panic!("expected detail response");
+    };
+    assert!(detail.output_text.contains("Guide: Use when reading, searching, or editing workspace files"));
+
+    // Filtered tools_list prepends Plugin guidance on page 0.
+    let ToolApiAction::Respond(list) = cat
+        .dispatch(&call(ToolApiFunction::List, json!({"plugin": "agena.fs"})))
+        .unwrap()
+    else {
+        panic!("expected list response");
+    };
+    assert!(list.output_text.contains("Plugin guidance:\n- agena.fs: Use when reading"));
+
+    // Query matches plugin help and owned tool metadata.
+    let ToolApiAction::Respond(by_help) = cat
+        .dispatch(&call(ToolApiFunction::PluginsList, json!({"query": "symbol navigation"})))
+        .unwrap()
+    else {
+        panic!("expected query response");
+    };
+    assert!(by_help.output_text.contains("agena.fs"));
+}
+
+#[test]
+fn tools_help_renders_input_examples_and_tools_list_searches_input_params() {
+    let mut cat = catalog();
+    cat.tools[0].summary = "Read workspace files, list directories, extract text from PDF/Office documents, or inspect local images, audio, and video with optional line ranges and revision hashes.".into();
+    cat.tools[0].input_schema = json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "expected_revision": {"type": "string"}
+        },
+        "required": ["path"]
+    });
+    cat.tools[0].input_examples = vec![r#"{"path":"README.md"}"#.into()];
+
+    // tools_list preserves summaries up to TOOL_SUMMARY_MAX_CHARS (240) and matches input parameter names.
+    let ToolApiAction::Respond(list) = cat
+        .dispatch(&call(ToolApiFunction::List, json!({"query": "expected_revision"})))
+        .unwrap()
+    else {
+        panic!("expected list response");
+    };
+    assert!(list.output_text.contains("fs.read"));
+    assert!(list.output_text.contains("optional line ranges and revision hashes."));
+
+    // tools_help renders Examples when input_examples is populated.
+    let ToolApiAction::Respond(help) = cat
+        .dispatch(&call(ToolApiFunction::Help, json!({"tool": "fs.read"})))
+        .unwrap()
+    else {
+        panic!("expected help response");
+    };
+    assert!(help.output_text.contains("Examples:\n  {\"path\":\"README.md\"}"));
 }

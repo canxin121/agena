@@ -29,7 +29,9 @@ pub(super) async fn execute(
 ) -> Result<ToolPayloadExecution, ToolError> {
     executor.ensure_not_cancelled()?;
     let binder = executor.media_input_binder.clone().ok_or_else(|| {
-        ToolError::invalid_input("fs.read_media requires an active conversation model route")
+        ToolError::invalid_input(
+            "fs.read_media requires an active conversation model route (use it from a live model conversation; operator and standalone CLI calls have no model turn)",
+        )
     })?;
     let target = plan.reads.first().expect("read_media has one bound source");
     let display_path = executor.display_path(target);

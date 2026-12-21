@@ -863,6 +863,12 @@ fn payload_name_for_invocation(
         "agena_fs_apply_patch" | "agena.fs.apply_patch" => {
             return Some("apply_patch".to_string());
         }
+        // `fs.read_media` shares the output payload with `fs.read`, but its
+        // input contract is `ReadMediaInput { path, folder, expected_sha256 }`,
+        // not `ReadToolInput { file_path, ... }`. Do not project it through the
+        // text-read input family; media execution has its own typed path and
+        // this projection is only for command/permission introspection.
+        "agena_fs_read_media" | "agena.fs.read_media" | "fs.read_media" => return None,
         _ => {}
     }
     // Every other typed payload reuses the explicit current-name mapping.
@@ -938,6 +944,24 @@ mod output_tests {
             assert!(payload_name_for_output_tool(name).is_none());
             assert!(input.is_empty());
         }
+    }
+
+    #[test]
+    fn read_media_input_is_not_projected_as_text_read_input() {
+        let invocation = ToolInvocation::new(
+            "fs.read_media",
+            StructuredObject::try_from(serde_json::json!({
+                "path": "view/screenshot.jpg",
+                "expected_sha256": "abc",
+            }))
+            .unwrap(),
+        );
+        assert!(ToolPayloadInput::from_invocation(&invocation).is_none());
+        // Output rendering still shares the read family's payload.
+        assert_eq!(
+            payload_name_for_output_tool("fs.read_media").as_deref(),
+            Some("read")
+        );
     }
 
     #[test]

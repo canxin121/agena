@@ -28,11 +28,11 @@ pub struct PlanPlugin {
     display_name = "Plans",
     icon = agena_plugin_support::icons::plan(),
     authors = ["canxin121"],
-    help = "Create and maintain structured task plans and coordinate plan execution. The runtime enforces planning state and plan-autorun permissions.",
+    help = "Use for multi-step or complex tasks that benefit from a persisted, user-visible plan with phases, review checkpoints, and controlled plan-autorun execution. Skip for quick one-shot edits or questions; use agena.team when coordinating parallel teammates on a shared task board. The runtime enforces planning state and plan-autorun permissions.",
     tags(agena_plugin_host::sdk::ToolTag::Planning, agena_plugin_host::sdk::ToolTag::Goal),
-    summary = "Plan orchestration and plan-autorun tools.",
+    summary = "Create, edit, review, and advance structured multi-step task plans and controlled plan-autorun phases.",
     translations(
-        locale("zh-CN", summary = "编排计划并管理计划自动执行。", help = "创建和维护结构化任务计划，协调计划执行。规划状态及计划自动执行权限由运行时管理。"),
+        locale("zh-CN", summary = "创建、编辑、评审并推进结构化多步任务计划及受控自动执行阶段。", help = "适用于需要分阶段拆解、用户审阅确认或受控自动执行（plan-autorun）的复杂多步任务。简单单步修改或问答无需建计划；多代理并行共享任务看板请用 agena.team。规划状态与自动执行权限由运行时管理。"),
         locale("zh-TW", summary = "編排計畫並管理計畫自動執行。"),
         locale("ja-JP", summary = "計画の作成・管理と、計画に沿った自動実行を扱います。"),
         locale("ko-KR", summary = "계획을 구성하고 계획에 따른 자동 실행을 관리합니다."),
@@ -124,7 +124,7 @@ impl PlanPlugin {
 
     #[tool(
         tags(query, planning, read_only),
-        summary = "Inspect the current plan state.",
+        summary = "Inspect the current session's structured plan, tasks, phase, and autorun status.",
         translations(
             locale("zh-CN", summary = "查看当前计划的状态。"),
             locale("zh-TW", summary = "查看目前計畫的狀態。"),
@@ -266,7 +266,7 @@ impl PlanPlugin {
 
     #[tool(
         tags(mutate, interactive, planning),
-        summary = "Transition the current plan's phase.",
+        summary = "Transition the current structured plan to the next workflow phase (e.g., draft, review, execute, complete).",
         help = "Plan-level phase transitions between `planning`, `active`, `blocked`, `completed`, and `cancelled`, with optional `autorun` and (for `completed`) `summary`. Transitions into `active`, `blocked`, or `completed` request approval by default only when the current phase is not already approved (`active`, `blocked`, or `completed`). Leave `request_approval` omitted or true for normal transitions; an already approved plan does not request another review for progress or completion. Passing `request_approval: false` requires prior user authorization AND the trusted setting `agena.plan.allow_unreviewed_activation`; never change settings to bypass approval. To complete a plan with steps, mark the required steps/checks `completed` via `plan.edit` first, then call this tool separately with `phase: completed`.",
         translations(
             locale(
@@ -388,7 +388,7 @@ impl PlanPlugin {
 
     #[tool(
         tags(mutate, planning),
-        summary = "Remove the current plan.",
+        summary = "Clear and remove the current session's structured plan.",
         translations(
             locale("zh-CN", summary = "删除当前计划。"),
             locale("zh-TW", summary = "移除目前計畫。"),

@@ -20,6 +20,8 @@ pub struct PluginListItem {
     pub tags: Vec<agena_plugin_sdk::ToolTag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub translations: std::collections::BTreeMap<String, PluginSummaryTranslation>,
 }
@@ -45,6 +47,7 @@ impl PluginListItem {
             authors: Vec::new(),
             tags: Vec::new(),
             summary: None,
+            help: None,
             translations: std::collections::BTreeMap::new(),
         };
         if let Some(manifest) = manifest {
@@ -65,6 +68,10 @@ impl PluginListItem {
                 .summary
                 .map(|summary| summary.trim().to_owned())
                 .filter(|summary| !summary.is_empty());
+            item.help = manifest
+                .help
+                .map(|help| help.trim().to_owned())
+                .filter(|help| !help.is_empty());
             item.translations = manifest
                 .translations
                 .into_iter()

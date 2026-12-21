@@ -424,12 +424,19 @@ impl Plugin for CommandsPlugin {
         manifest.icon = Some(agena_plugin_support::icons::commands());
         manifest.authors = vec!["canxin121".into()];
         manifest.tags = vec![ToolTag::Discovery, ToolTag::Custom("commands".into())];
-        manifest.summary =
-            Some("Declare the built-in slash commands shared by Agena clients.".into());
-        manifest.help =
-            Some("Open /commands to see the actions available in the current conversation.".into());
+        manifest.summary = Some(
+            "Built-in slash-command registry for Agena clients (no model-callable execution tools)."
+                .into(),
+        );
+        manifest.help = Some(
+            "Declares the built-in client slash commands (such as /commands) shared across Agena clients. Exposes no model-callable execution tools; users invoke these commands directly in the client UI."
+                .into(),
+        );
         for (language, summary) in [
-            ("zh-CN", "声明 Agena 客户端共用的内置斜杠命令。"),
+            (
+                "zh-CN",
+                "Agena 客户端共用的内置斜杠命令注册表（不提供模型可调用的执行工具）。",
+            ),
             ("zh-TW", "宣告 Agena 用戶端共用的內建斜線命令。"),
             (
                 "ja-JP",
@@ -468,8 +475,10 @@ impl Plugin for CommandsPlugin {
                 language.into(),
                 PluginManifestTranslation {
                     summary: Some(summary.into()),
-                    help: (language == "zh-CN")
-                        .then(|| "使用 /commands 查看当前会话可用的操作。".into()),
+                    help: (language == "zh-CN").then(|| {
+                        "声明各 Agena 客户端共用的内置斜杠命令（如 /commands）。不提供模型可调用的执行工具，由用户在客户端界面中直接触发。"
+                            .into()
+                    }),
                     ..Default::default()
                 },
             );

@@ -296,17 +296,17 @@ impl Plugin for SkillsPlugin {
         manifest.display_name = Some("Skills".to_owned());
         manifest.icon = Some(agena_plugin_support::icons::skills());
         manifest.authors = vec!["canxin121".to_owned()];
-        manifest.help = Some("Discover, install, create and update complete Agent Skills packages with their scripts, references and assets. Preview installations and validate SKILL.md before writing.".to_owned());
+        manifest.help = Some("Use when looking up reusable domain instructions/workflows in installed Agent Skills, or when installing, authoring, validating, or updating skill packages and their bundled scripts/references/assets. Call skills.list then skills.get to load a skill before following it; use skills.preview_install and skills.validate before installing or saving.".to_owned());
         manifest.tags = vec![
             agena_plugin_host::sdk::ToolTag::Discovery,
             agena_plugin_host::sdk::ToolTag::Filesystem,
             agena_plugin_host::sdk::ToolTag::Custom("skills".to_owned()),
         ];
         manifest.summary =
-            Some("Discover, install, author, and manage complete Agent Skills packages.".into());
+            Some("Discover, read, install, author, validate, and manage Agent Skills packages (SKILL.md instructions and bundled resources).".into());
         manifest.translations.insert("zh-CN".to_owned(), agena_plugin_host::sdk::PluginManifestTranslation {
-            summary: Some("发现、安装、创作和管理完整的 Agent Skills 包。".to_owned()),
-            help: Some("发现、安装、创建和更新包含脚本、参考资料及资源的完整 Agent Skills 包。支持安装预览和 SKILL.md 校验。".to_owned()),
+            summary: Some("发现、读取、安装、编写、校验与管理 Agent Skills 包（SKILL.md 指令及附属脚本和参考资料）。".to_owned()),
+            help: Some("需要复用已安装的专业工作流/指令（Skills），或安装、编写、校验与维护技能包及其附属脚本/参考资料时使用。先用 skills.list 和 skills.get 读取技能内容；安装或写入前先用 skills.preview_install 与 skills.validate 检查。".to_owned()),
             ..Default::default()
         });
         manifest.translations.insert(

@@ -192,20 +192,20 @@ impl Plugin for DesktopPlugin {
         manifest.authors = vec!["canxin121".into()];
         manifest.tags = vec![ToolTag::Interactive];
         manifest.summary = Some(
-            "Inspect and control allowed application windows on Windows, Linux, and macOS with Cua Driver.".into(),
+            "Inspect, screenshot, and send mouse/keyboard input to permitted native desktop app windows on Windows, Linux, and macOS via Cua Driver.".into(),
         );
         manifest.help = Some(
-            "Install Cua Driver on the machine running Agena. Put `cua-driver` on the service's PATH or set `AGENA_DESKTOP_DRIVER` to its absolute path. Set `allowed_applications` to exact application names and enable `allow_input` to send mouse or keyboard events. Call `desktop.windows` to obtain a window ID for the current conversation.".into(),
+            "Use when automating or visually inspecting a native desktop application window (not a web page—prefer agena.browser for Chrome tabs and agena.web for public HTTP pages). Call desktop.windows first to obtain a window ID for the current conversation, then desktop.screenshot or desktop.action. Requires Cua Driver (`cua-driver` on PATH or `AGENA_DESKTOP_DRIVER`), `allowed_applications`, and `allow_input` for clicks/typing.".into(),
         );
         manifest.translations.insert(
             "zh-CN".into(),
             PluginManifestTranslation {
                 summary: Some(
-                    "通过 Cua Driver 查看和操作本机 Windows、Linux 和 macOS 上获准访问的应用窗口。"
+                    "通过 Cua Driver 查看、截屏并向 Windows/Linux/macOS 上获准访问的本机原生桌面应用窗口发送鼠键操作。"
                         .into(),
                 ),
                 help: Some(
-                    "在运行 Agena 的机器上安装 Cua Driver，并把 `cua-driver` 加到服务的 PATH，或将 `AGENA_DESKTOP_DRIVER` 设为可执行文件的绝对路径。在 `allowed_applications` 填写准确的应用名称。需要发送鼠标或键盘事件时启用 `allow_input`，通过 `desktop.windows` 获取当前会话的窗口 ID。".into(),
+                    "用于查看或操控本机原生桌面软件窗口（网页交互请优先用 agena.browser，公开网页读取用 agena.web）。先调用 desktop.windows 获取当前会话的窗口 ID，再调用 desktop.screenshot 或 desktop.action。需在运行 Agena 的机器上安装 Cua Driver（配置 PATH 或 AGENA_DESKTOP_DRIVER），并在设置中配置 allowed_applications 及 allow_input。".into(),
                 ),
                 ..Default::default()
             },

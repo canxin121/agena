@@ -400,11 +400,11 @@ impl ChatGptToolsPlugin {
     display_name = "OpenAI",
     icon = agena_plugin_support::icons::chatgpt(),
     authors = ["canxin121"],
-    help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. OpenAI cloud inference, files, knowledge stores, images, audio, realtime voice, batches and agent APIs. Inputs leave this computer; no local execution fallback.",
+    help = "Use when you specifically need OpenAI cloud capabilities—Responses API inference, web search, code interpreter, image generation/editing, audio/TTS/transcription, realtime voice, files, vector stores, batches, or OpenAI Agents—via the current session's provider connection. Model-based tools default to the current session model; if the session uses another vendor or an incompatible model, pass `model` explicitly (use agena.provider to check available models). Prefer local agena.fs/agena.shell/agena.web when cloud OpenAI APIs are unnecessary. Inputs leave this computer with no local execution fallback.",
     tags(agena_plugin_host::sdk::ToolTag::Network, agena_plugin_host::sdk::ToolTag::Custom("openai".to_owned()), agena_plugin_host::sdk::ToolTag::Custom("ai".to_owned())),
-    summary = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session’s provider connection. OpenAI cloud inference, files, knowledge stores, images, audio, realtime voice, batches and agent APIs. Inputs leave this computer; no local execution fallback.",
+    summary = "OpenAI cloud APIs: inference, web search, images, audio/realtime voice, files, vector stores, batches, and agents (cloud-only; reuses session provider).",
     translations(
-        locale("zh-CN", summary = "需要模型的工具默认使用当前会话模型。当前模型须为支持该操作的 OpenAI 模型，否则必须显式传入 model 指定合适模型。复用当前会话的 provider 连接，无需单独配置。使用 OpenAI 云端推理、文件、知识库、图像、音频、实时语音、批处理与智能体 API。输入会离开本机；不会回退到本地执行。", help = "通过当前会话的提供方连接调用 OpenAI 云端模型、文件、知识库、图像、音频、实时语音、批处理和代理接口。按操作选择支持相应能力的模型；输入会发送至云端服务。"),
+        locale("zh-CN", summary = "OpenAI 云端 API：推理、联网搜索、图像生成/编辑、音频与实时语音、文件、向量知识库、批处理与智能体（仅云端，复用会话连接）。", help = "适用于需要 OpenAI 云端专属能力（Responses 推理、联网搜索、代码解释器、图像生成/编辑、音频/实时语音、文件、知识库、批处理与 Agents）的场景，复用当前会话的 provider 连接。需要模型的工具默认使用当前会话模型，若当前模型非 OpenAI 或不支持该能力须显式传入 model（可用 agena.provider 查询）。本地文件/命令/通用网页任务优先用 agena.fs、agena.shell 或 agena.web。输入会离开本机且无本地回退。"),
         locale("zh-TW", summary = "需要模型的工具預設使用目前工作階段模型。目前模型須為支援該操作的 OpenAI 模型，否則必須明確傳入 model 指定合適模型。沿用目前工作階段的 provider 連線，無需另外設定。使用 OpenAI 雲端搜尋、運算與影像功能。輸入會離開這台電腦；不會改用本機執行。"),
         locale("ja-JP", summary = "モデルが必要なツールは現在のセッションモデルを使用します。対象操作に対応する OpenAI モデルが必要です。現在のモデルが適合しない場合は model を明示してください。現在のセッションのプロバイダー接続を使用します。OpenAI のクラウド検索・計算・画像機能を利用します。入力はこの端末の外部に送信され、ローカル実行には切り替わりません。"),
         locale("ko-KR", summary = "모델이 필요한 도구는 현재 세션 모델을 기본으로 사용합니다. 작업을 지원하는 OpenAI 모델이 필요하며, 현재 모델이 적합하지 않으면 model을 명시하세요. 현재 세션의 공급자 연결을 사용합니다. OpenAI 클라우드 검색, 계산, 이미지 기능을 사용합니다. 입력은 이 컴퓨터 밖으로 전송되며 로컬 실행으로 대체되지 않습니다."),
@@ -766,7 +766,7 @@ impl ChatGptToolsPlugin {
     #[tool(
         name = "image_understanding",
         tags(query, network, mutate),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Send explicit images to OpenAI cloud for understanding; not local file viewing.",
+        summary = "Send explicit images to OpenAI cloud for understanding; not local file viewing (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends authorized inputs only to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Sends only the specified, permission-checked inputs and prompt to OpenAI. Accepts local paths with expected_sha256 or owned file_upload handles. Local preparation is bounded; no automatic whole-workspace or conversation upload. Cloud inference may be billed. Input sent inline is not a separate remote file. Results return input hashes, provider/model and usage. No local execution fallback.",
         translations(
             locale(
@@ -828,7 +828,7 @@ impl ChatGptToolsPlugin {
     #[tool(
         name = "document_understanding",
         tags(query, network, mutate),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Send explicit PDF/text documents to OpenAI cloud for understanding; not local file viewing.",
+        summary = "Send explicit PDF/text documents to OpenAI cloud for understanding; not local file viewing (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends authorized inputs only to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Sends only the specified, permission-checked inputs and prompt to OpenAI. Accepts local paths with expected_sha256 or owned file_upload handles. Local preparation is bounded; no automatic whole-workspace or conversation upload. Cloud inference may be billed. Input sent inline is not a separate remote file. Results return input hashes, provider/model and usage. No local execution fallback.",
         translations(
             locale(
@@ -1060,7 +1060,7 @@ impl ChatGptToolsPlugin {
     #[tool(
         name = "web_search",
         tags(network, interactive, discovery, read_only),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Search the web in OpenAI cloud and return sources; not a local browser operation.",
+        summary = "Search the web in OpenAI cloud and return sources; not a local browser operation (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. tool_options accepts the official WebSearchToolParam fields: filters.allowed_domains, search_context_size, user_location, and versioned type-compatible options. Hosted results and response_id are returned for follow-up; this plugin never executes client tool callbacks.",
         translations(
             locale(
@@ -1118,7 +1118,7 @@ impl ChatGptToolsPlugin {
     #[tool(
         name = "file_search",
         tags(network, interactive, discovery, read_only),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Search configured OpenAI cloud file stores, not files on this computer.",
+        summary = "Search configured OpenAI cloud file stores, not files on this computer (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Provider file-store identifiers refer to remote resources, not local filesystem paths. Set tool_options.vector_store_ids and optional filters, max_num_results, and ranking_options exactly as documented by OpenAI.",
         translations(
             locale(
@@ -1174,7 +1174,7 @@ impl ChatGptToolsPlugin {
         name = "code_interpreter",
         stream = code_interpreter_stream,
         tags(network, interactive, read_only),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Run Python in an OpenAI cloud container, not the Agena local workspace.",
+        summary = "Run Python in an OpenAI cloud container, not the Agena local workspace (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Cloud filesystem and runtime are separate from the Agena workspace; provide needed input files explicitly. tool_options.container may be a container id or an auto container object with file_ids, memory_limit, and network_policy.",
     translations(
         locale("ar-SA", summary = "شغّل Python في حاوية OpenAI سحابية، وليس في مساحة عمل Agena المحلية."),
@@ -1287,7 +1287,7 @@ impl ChatGptToolsPlugin {
         name = "shell",
         stream = shell_stream,
         tags(network, interactive, mutate),
-        summary = "Requires an OpenAI model; defaults to the current model or accepts model override. Run shell commands in an OpenAI cloud container, never in the local terminal.",
+        summary = "Run shell commands in an OpenAI cloud container, never in the local terminal (OpenAI model).",
         help = "Model-based tools default to the current session model. Use an OpenAI model that supports the requested operation; if the current model is from another vendor or lacks that capability, explicitly pass model. Uses the current session provider’s endpoint, credentials and network settings; the provider or gateway must support this API. Runs in OpenAI cloud, not on this computer. Sends prompts and explicitly supplied inputs to the current session's provider endpoint; local project files are not automatically available. No local execution fallback. Cloud filesystem and runtime are separate from the Agena workspace; provide needed input files explicitly. Defaults to container_auto. Only container_auto or container_reference with container_id is accepted. Local/custom environments and client callbacks are rejected. Uploaded provider files are separate from Agena local files; there is no local execution fallback.",
     translations(
         locale("ar-SA", summary = "نفّذ أوامر الصدفة في حاوية OpenAI سحابية، وليس في الطرفية المحلية أبدًا."),

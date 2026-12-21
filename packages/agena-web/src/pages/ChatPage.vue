@@ -592,6 +592,21 @@ const workspaceChatTabTitle = computed(() => {
   return String(t('nav.chat'))
 })
 
+const externalAgentCatalog = useExternalAgentCatalog()
+const externalAgentLabel = computed(() => {
+  const agent = chat.selectedSession?.external_agent
+  return agent ? formatExternalAgentLabel(agent, externalAgentCatalog.value) : undefined
+})
+watch(
+  () => chat.selectedSession?.external_agent,
+  (agent) => {
+    if (agent && !externalAgentCatalog.value.some((entry) => entry.id === agent)) {
+      void listExternalAgents().catch(() => {})
+    }
+  },
+  { immediate: true },
+)
+
 const workspaceAcpTabTitle = computed(() => {
   const title = String(sessionTitle.value || '').trim()
   if (title) return title
@@ -674,21 +689,6 @@ async function openSide(question = '') {
 function returnFromSide() {
   if (sideParentId.value) void chat.selectSession(sideParentId.value)
 }
-
-const externalAgentCatalog = useExternalAgentCatalog()
-const externalAgentLabel = computed(() => {
-  const agent = chat.selectedSession?.external_agent
-  return agent ? formatExternalAgentLabel(agent, externalAgentCatalog.value) : undefined
-})
-watch(
-  () => chat.selectedSession?.external_agent,
-  (agent) => {
-    if (agent && !externalAgentCatalog.value.some((entry) => entry.id === agent)) {
-      void listExternalAgents().catch(() => {})
-    }
-  },
-  { immediate: true },
-)
 
 const modelTriggerRef = ref<HTMLElement | null>(null)
 const profileTriggerRef = ref<HTMLElement | null>(null)
@@ -1638,13 +1638,13 @@ async function forkAcpSession() {
 
 function canForkMessage(messageId: string): boolean {
   if (!externalAgentLabel.value) return true
-  if (acpReadOnly.value) return false
+  if (acpSessionStatus.isReadOnly.value) return false
   return Boolean(String(messageId || '').trim())
 }
 
 function canRevertMessage(messageId: string): boolean {
   if (!externalAgentLabel.value) return true
-  if (acpReadOnly.value) return false
+  if (acpSessionStatus.isReadOnly.value) return false
   return Boolean(String(messageId || '').trim())
 }
 

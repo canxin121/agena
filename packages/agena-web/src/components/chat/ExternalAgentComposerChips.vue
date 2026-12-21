@@ -457,8 +457,8 @@ watch(
 
 watch(
   () => [props.sessionId, props.executionReady, props.disabled] as const,
-  ([sid, ready, isDisabled], [prevSid]) => {
-    if (sid !== prevSid) {
+  ([sid, ready, isDisabled], prev) => {
+    if (sid !== prev?.[0]) {
       closeMenu()
       error.value = ''
       autoRefreshedMissingModelSession = ''
@@ -569,8 +569,8 @@ watch(quotaOpen, (open) => {
 
 watch(
   () => [props.agent, props.executionReady, props.disabled] as const,
-  ([agent, ready, isDisabled], [prevAgent]) => {
-    if (agent !== prevAgent) {
+  ([agent, ready, isDisabled], prev) => {
+    if (agent !== prev?.[0]) {
       closeQuotaPopover()
       quota.value = null
       quotaError.value = ''

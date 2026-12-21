@@ -1153,6 +1153,7 @@ async fn truncate(
         metadata.membership_generation,
         sequence,
         ordinal,
+        true,
     )
     .await?;
     if let Some(native) = external_agent {
@@ -1192,6 +1193,7 @@ async fn truncate_history(
     generation: MembershipGeneration,
     sequence: i64,
     ordinal: i64,
+    reset_external_agent_state: bool,
 ) -> Result<()> {
     let next = generation.next().map_err(storage)?;
     snapshots::retire_removed_edges(connection, session, next, sequence, ordinal).await?;
@@ -1210,7 +1212,9 @@ async fn truncate_history(
     history_runs::rebuild_response_segment(connection, session, sequence).await?;
     sqlx::query("UPDATE agena_sessions SET membership_generation=?,updated_at_ms=MAX(?,updated_at_ms+1) WHERE id=?").bind(next.get()).bind(now_ms()).bind(session.get()).execute(&mut *connection).await.map_err(sql_error)?;
     reset_prompt_window(connection, session).await?;
-    reset_external_agent(connection, session).await?;
+    if reset_external_agent_state {
+        reset_external_agent(connection, session).await?;
+    }
     recount(connection, session).await
 }
 
@@ -1399,14 +1403,57 @@ async fn withdraw(
             "withdraw requires the final completed user message".into(),
         ));
     }
+    let execution: ExecutionId = row
+        .try_get::<&str, _>("execution_id")
+        .map_err(storage)?
+        .parse()
+        .map_err(storage)?;
+    let visible = reads::execution_visible(connection, session, execution).await?;
+    let config_before = configuration(connection, session).await?;
+    // Withdrawing a cancelled/failed/interrupted turn (for example, when the
+    // user cancels a prompt before any assistant response and restores it to
+    // the composer) must preserve the session's native ACP conversation link
+    // rather than resetting it and silently starting a brand-new native session
+    // on the next send.
+    let preserve_external_agent = config_before.external_agent.is_some()
+        && visible.phase != ExecutionPhase::Succeeded
+        && config_before
+            .external_agent_resume
+            .as_ref()
+            .is_none_or(|resume| resume.message != message);
     truncate_history(
         connection,
         session,
         metadata.membership_generation,
         sequence,
         ordinal,
+        !preserve_external_agent,
     )
     .await?;
+    if preserve_external_agent {
+        if config_before.external_agent_resume.is_some() {
+            sqlx::query(
+                "UPDATE agena_sessions SET configuration_json=json_remove(configuration_json,'$.external_agent_pending_turn') WHERE id=?",
+            )
+            .bind(session.get())
+            .execute(&mut *connection)
+            .await
+            .map_err(sql_error)?;
+        } else if let Some(mut link) = config_before.external_agent_link {
+            if link.resume_at.is_none() {
+                let tail = super::external_agent::current_anchor_tail(connection, session).await?;
+                link.resume_at = Some(ExternalAgentHistoryAnchor { tail });
+            }
+            sqlx::query(
+                "UPDATE agena_sessions SET configuration_json=json_set(json_remove(configuration_json,'$.external_agent_pending_turn'),'$.external_agent_link',json(?)) WHERE id=?",
+            )
+            .bind(encode(&link)?)
+            .bind(session.get())
+            .execute(&mut *connection)
+            .await
+            .map_err(sql_error)?;
+        }
+    }
     Ok(Mutation::Session(Box::new(
         reads::metadata(connection, session).await?,
     )))
@@ -2224,6 +2271,7 @@ pub(super) async fn apply(
             delivery: id,
             message,
             text,
+            blobs,
         } => {
             reads::metadata(connection, *session).await?;
             let previous = delivery(connection, *session, *id).await?;
@@ -2255,6 +2303,9 @@ pub(super) async fn apply(
                     ));
                 }
                 let entry = notice(connection, *session, *message, text).await?;
+                if !blobs.is_empty() {
+                    super::blobs::publish(connection, *session, entry.get(), blobs).await?;
+                }
                 sqlx::query("UPDATE agena_deliveries SET state='consumed',result_entry_id=? WHERE id=? AND session_id=? AND state='pending'").bind(entry.get()).bind(id.to_string()).bind(session.get()).execute(&mut *connection).await.map_err(sql_error)?;
                 Mutation::Checkpoint(entry)
             }

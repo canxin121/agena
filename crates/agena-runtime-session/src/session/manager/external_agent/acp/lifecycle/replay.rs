@@ -783,7 +783,11 @@ impl Replay {
                 Record::Blocks { key, blocks } if key.role == Role::User => {
                     let (document, blobs) = projection.user(blocks, media_allowed).await?;
                     if !document.is_empty() {
-                        let cursor = self.cursors.for_user(key.id.as_deref(), preceding.as_ref());
+                        let cursor = self.cursors.for_user_with_antigravity_fallback(
+                            key.id.as_deref(),
+                            preceding.as_ref(),
+                            projection.agent == ExternalAgent::Antigravity,
+                        );
                         turns.push(ExternalAgentHistoryTurn {
                             user: document,
                             cursor,

@@ -416,6 +416,32 @@ pub async fn external_agent_auth_by_agent(
     ))
 }
 
+/// Query parameters for inspecting live external agent quota.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ExternalAgentQuotaQuery {
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// HTTP handler inspecting live usage quota for an external agent backend.
+pub async fn external_agent_quota_by_agent(
+    State(state): State<AppState>,
+    Path(agent): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<ExternalAgentQuotaQuery>,
+) -> Result<impl IntoResponse, ServerError> {
+    let agent = agena_domain::ExternalAgent::try_from(agent).map_err(ServerError::bad_request)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(
+            state
+                .acp_application()?
+                .service()
+                .external_agent_quota_by_agent(agent, query.refresh)
+                .await?,
+        ),
+    ))
+}
+
 /// HTTP handler listing providers exposed by an external agent backend.
 pub async fn external_agent_providers_by_agent(
     State(state): State<AppState>,

@@ -741,3 +741,112 @@ async fn opening_authorization_completes_after_the_turn_settles() -> TestResult 
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_prompt_steering_returns_immediately_and_supports_consecutive_steers()
+-> TestResult {
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
+    builder
+        .run(|case| async move {
+            let user = attach(&case, ExternalAgent::Antigravity)
+                .await?
+                .with_timeout(Duration::from_secs(40));
+            let run = user.send("antigravity steer flow").await?;
+            run.wait_text_contains("Initial reply before steer").await?;
+
+            // First steer must return immediately without blocking on the long-running
+            // `session/prompt` RPC response.
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                user.client()
+                    .steer_external_agent(user.id(), "First mid-turn steer"),
+            )
+            .await
+            .context("first Antigravity steer timed out waiting for prompt completion")??;
+
+            // Even after the original prompt settles while steer 1 is still active,
+            // steer 1's output streams and a second consecutive steer is accepted immediately.
+            run.wait_text_contains("Steer 1 reply").await?;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                user.client()
+                    .steer_external_agent(user.id(), "Second mid-turn steer"),
+            )
+            .await
+            .context("second Antigravity steer timed out waiting for prompt completion")??;
+
+            let result = run.wait_settled().await?;
+            result.assert_succeeded()?;
+
+            let parts = user.parts().await?;
+            let steer_summaries: Vec<&str> = parts
+                .iter()
+                .filter(|part| {
+                    part.kind == "notice" && part.content["kind"] == "external_agent_steer"
+                })
+                .filter_map(|part| part.content["summary"].as_str())
+                .collect();
+            ensure!(
+                steer_summaries == vec!["First mid-turn steer", "Second mid-turn steer"],
+                "expected both Antigravity steer notices in transcript, got {steer_summaries:?}"
+            );
+
+            result.assert_text_contains("Initial reply before steer")?;
+            result.assert_text_contains("Steer 1 reply")?;
+            result.assert_text_contains("Steer 2 reply")?;
+
+            let assistant_text_parts = parts
+                .iter()
+                .filter(|part| part.kind == "text" && part.role == "assistant")
+                .count();
+            ensure!(
+                assistant_text_parts >= 3,
+                "expected separate assistant reply segments across steers, got {assistant_text_parts}"
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_steer_falls_back_to_normal_submit_when_idle_or_awaiting_permission()
+-> TestResult {
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
+    builder
+        .run(|case| async move {
+            let user = attach(&case, ExternalAgent::Antigravity)
+                .await?
+                .with_timeout(Duration::from_secs(40));
+
+            // 1. Calling steer while idle falls back to submitting a normal turn (matching native sessions).
+            user.client()
+                .steer_external_agent(user.id(), "antigravity steer idle fallback")
+                .await?;
+            user.wait_text_contains("Idle fallback reply").await?;
+            user.wait_state("Antigravity idle fallback turn settles", |state| {
+                state.session.state.active_execution().is_none()
+            })
+            .await?;
+
+            // 2. Calling steer while a permission prompt is pending queues as a normal turn
+            //    instead of failing, and runs once the permission is answered.
+            let run = user.send("antigravity permission steer fallback").await?;
+            let permission = run.wait_user_input().await?;
+            user.client()
+                .steer_external_agent(user.id(), "Queued follow-up during permission")
+                .await?;
+            permission
+                .answer(BTreeMap::from([("0".into(), vec!["Allow once".into()])]))
+                .await?;
+
+            run.wait_settled().await?.assert_succeeded()?;
+            user.wait_text_contains("Permission granted").await?;
+            user.wait_text_contains("Queued follow-up reply").await?;
+            user.wait_state("Antigravity queued follow-up settles", |state| {
+                state.session.state.active_execution().is_none()
+            })
+            .await?;
+            Ok(())
+        })
+        .await
+}

@@ -528,3 +528,478 @@ async fn mirrored_external_subagent_allows_terminal_refinement_while_native_stay
         .unwrap_err();
     assert!(matches!(native_err, KernelError::Conflict(_)));
 }
+
+#[tokio::test]
+async fn queued_followup_during_running_turn_preserves_continuity_for_queued_and_next_turns() {
+    let runtime = open_acp_kernel().await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .ensure_id("/external-agent-queued-followup")
+        .await
+        .unwrap();
+    let cwd = PathBuf::from("/external-agent-queued-followup");
+    let session = runtime
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Queued follow-up continuity".into(),
+            SessionConfiguration {
+                external_agent: Some(ExternalAgent::Antigravity),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    // Turn 1 starts and binds the native conversation.
+    let exec1 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Turn 1"))
+        .await
+        .unwrap()
+        .value;
+    let attempt1 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec1.id)
+        .await
+        .unwrap()
+        .value;
+    let opened1 = attempt1
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity1 = opened1.continuity.as_ref().unwrap();
+    let link = ExternalAgentLink {
+        native_id: "native-queued-1".into(),
+        cwd: cwd.clone(),
+        incarnation: Some(opened1.round.id()),
+        resume_at: None,
+    };
+    let pending1 = ExternalAgentPendingTurn {
+        message: exec1.message_id,
+        round: opened1.round.id(),
+        input: continuity1.pending_signature,
+        delivery: ExternalAgentPromptDelivery::Unsent,
+    };
+    opened1
+        .round
+        .bind_external_agent_link(RequestId::new(), link.clone(), pending1)
+        .await
+        .unwrap();
+    let tool1_before = opened1
+        .round
+        .begin_tool(
+            RequestId::new(),
+            ToolStart {
+                call_id: "call-before-queue".into(),
+                name: "read_file".into(),
+                input: json!({ "path": "a.rs" }),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    tool1_before
+        .complete(
+            RequestId::new(),
+            ToolResult {
+                phase: ToolPhase::Succeeded,
+                value: json!({ "ok": true }),
+            },
+        )
+        .await
+        .unwrap();
+
+    // While Turn 1 is still running, the operator queues Turn 2. Its user entry
+    // is physically appended before Turn 1's trailing entries.
+    let exec2 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Turn 2 queued"))
+        .await
+        .unwrap()
+        .value;
+
+    // Turn 1 emits trailing output after Turn 2 was queued, then finishes.
+    let tool1_after = opened1
+        .round
+        .begin_tool(
+            RequestId::new(),
+            ToolStart {
+                call_id: "call-after-queue".into(),
+                name: "read_file".into(),
+                input: json!({ "path": "b.rs" }),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    tool1_after
+        .complete(
+            RequestId::new(),
+            ToolResult {
+                phase: ToolPhase::Succeeded,
+                value: json!({ "ok": true }),
+            },
+        )
+        .await
+        .unwrap();
+    opened1
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+    attempt1
+        .prepare_stop(RequestId::new(), StopConditions::default())
+        .await
+        .unwrap();
+    attempt1
+        .finish_external_agent(
+            RequestId::new(),
+            ExternalAgentResume {
+                session,
+                cwd: cwd.clone(),
+                round: opened1.round.id(),
+                native_id: link.native_id.clone(),
+                incarnation: link.incarnation,
+                input: continuity1.resume_signature_structured,
+                message: exec1.message_id,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Turn 2 runs after Turn 1 finishes: must still resume the native session.
+    let attempt2 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec2.id)
+        .await
+        .unwrap()
+        .value;
+    let opened2 = attempt2
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity2 = opened2.continuity.as_ref().unwrap();
+    assert!(
+        continuity2.can_resume_previous,
+        "queued follow-up sent while prior turn was streaming must resume prior native session"
+    );
+    let tool2 = opened2
+        .round
+        .begin_tool(
+            RequestId::new(),
+            ToolStart {
+                call_id: "call-turn-2".into(),
+                name: "read_file".into(),
+                input: json!({ "path": "c.rs" }),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    tool2
+        .complete(
+            RequestId::new(),
+            ToolResult {
+                phase: ToolPhase::Succeeded,
+                value: json!({ "ok": true }),
+            },
+        )
+        .await
+        .unwrap();
+    opened2
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+    attempt2
+        .prepare_stop(RequestId::new(), StopConditions::default())
+        .await
+        .unwrap();
+    attempt2
+        .finish_external_agent(
+            RequestId::new(),
+            ExternalAgentResume {
+                session,
+                cwd: cwd.clone(),
+                round: opened2.round.id(),
+                native_id: link.native_id.clone(),
+                incarnation: link.incarnation,
+                input: continuity2.resume_signature_structured,
+                message: exec2.message_id,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Turn 3 sent normally after Turn 2: must also resume Turn 2 without a
+    // cascading context reset from Turn 2's earlier interleaved physical order.
+    let exec3 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Turn 3 normal"))
+        .await
+        .unwrap()
+        .value;
+    let attempt3 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec3.id)
+        .await
+        .unwrap()
+        .value;
+    let opened3 = attempt3
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity3 = opened3.continuity.as_ref().unwrap();
+    assert!(
+        continuity3.can_resume_previous,
+        "turn after a queued follow-up must also preserve native resume continuity"
+    );
+    opened3
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn withdrawing_cancelled_turn_before_reply_preserves_native_link_and_resume_continuity() {
+    let runtime = open_acp_kernel().await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .ensure_id("/external-agent-cancel-withdraw")
+        .await
+        .unwrap();
+    let cwd = PathBuf::from("/external-agent-cancel-withdraw");
+    let session = runtime
+        .ports
+        .sessions
+        .create_configured(
+            RequestId::new(),
+            workspace,
+            "Cancel withdraw continuity".into(),
+            SessionConfiguration {
+                external_agent: Some(ExternalAgent::Antigravity),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    // Turn 1 succeeds and establishes the native conversation link.
+    let exec1 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Turn 1"))
+        .await
+        .unwrap()
+        .value;
+    let attempt1 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec1.id)
+        .await
+        .unwrap()
+        .value;
+    let opened1 = attempt1
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity1 = opened1.continuity.as_ref().unwrap();
+    let link1 = ExternalAgentLink {
+        native_id: "native-agy-conv-1".into(),
+        cwd: cwd.clone(),
+        incarnation: Some(opened1.round.id()),
+        resume_at: None,
+    };
+    let pending1 = ExternalAgentPendingTurn {
+        round: opened1.round.id(),
+        message: exec1.message_id,
+        input: continuity1.pending_signature,
+        delivery: ExternalAgentPromptDelivery::Unsent,
+    };
+    opened1
+        .round
+        .bind_external_agent_link(RequestId::new(), link1.clone(), pending1)
+        .await
+        .unwrap();
+    opened1
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+    attempt1
+        .prepare_stop(RequestId::new(), StopConditions::default())
+        .await
+        .unwrap();
+    attempt1
+        .finish_external_agent(
+            RequestId::new(),
+            ExternalAgentResume {
+                session,
+                cwd: cwd.clone(),
+                round: opened1.round.id(),
+                native_id: link1.native_id.clone(),
+                incarnation: link1.incarnation,
+                input: continuity1.resume_signature_structured,
+                message: exec1.message_id,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Case A: Turn 2 is cancelled BEFORE bind_external_agent_link and withdrawn
+    // back to the composer input. Turn 3 must still resume Turn 1 cleanly.
+    let exec2 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Turn 2 cancelled early"))
+        .await
+        .unwrap()
+        .value;
+    runtime
+        .ports
+        .sessions
+        .cancel_owned(RequestId::new(), session, exec2.id)
+        .await
+        .unwrap();
+    runtime
+        .ports
+        .sessions
+        .withdraw(RequestId::new(), session, exec2.message_id)
+        .await
+        .unwrap();
+
+    let exec3 = runtime
+        .ports
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            user_doc("Turn 3 resent after early cancel"),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt3 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec3.id)
+        .await
+        .unwrap()
+        .value;
+    let opened3 = attempt3
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity3 = opened3.continuity.as_ref().unwrap();
+    assert!(
+        continuity3.can_resume_previous,
+        "withdrawing an early-cancelled turn must keep external_agent_resume valid"
+    );
+    assert_eq!(
+        opened3.link.as_ref().map(|link| link.native_id.as_str()),
+        Some("native-agy-conv-1")
+    );
+
+    // Case B: Turn 3 binds the native link (which clears external_agent_resume
+    // and records external_agent_pending_turn), then is cancelled BEFORE any
+    // assistant response is committed and withdrawn back to the composer input.
+    let pending3 = ExternalAgentPendingTurn {
+        round: opened3.round.id(),
+        message: exec3.message_id,
+        input: continuity3.pending_signature,
+        delivery: ExternalAgentPromptDelivery::Unsent,
+    };
+    opened3
+        .round
+        .bind_external_agent_link(RequestId::new(), link1.clone(), pending3)
+        .await
+        .unwrap();
+    runtime
+        .ports
+        .sessions
+        .cancel_owned(RequestId::new(), session, exec3.id)
+        .await
+        .unwrap();
+    runtime
+        .ports
+        .sessions
+        .withdraw(RequestId::new(), session, exec3.message_id)
+        .await
+        .unwrap();
+
+    // Turn 4 (re-sent from the composer) must still see the preserved native
+    // link anchored at Turn 1's tail and be able to re-bind the same native ID.
+    let exec4 = runtime
+        .ports
+        .sessions
+        .send(
+            RequestId::new(),
+            session,
+            user_doc("Turn 4 resent after bound cancel"),
+        )
+        .await
+        .unwrap()
+        .value;
+    let attempt4 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec4.id)
+        .await
+        .unwrap()
+        .value;
+    let opened4 = attempt4
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+    let continuity4 = opened4.continuity.as_ref().unwrap();
+    assert!(
+        opened4.pending.is_none(),
+        "withdrawn pending turn must be cleared"
+    );
+    let link4 = opened4
+        .link
+        .as_ref()
+        .expect("native link must survive withdrawing a cancelled bound turn");
+    assert_eq!(link4.native_id, "native-agy-conv-1");
+    assert_eq!(link4.incarnation, link1.incarnation);
+    assert_eq!(
+        link4.resume_at, continuity4.resume_anchor,
+        "preserved link anchor must match the next turn's resume_anchor"
+    );
+    let pending4 = ExternalAgentPendingTurn {
+        round: opened4.round.id(),
+        message: exec4.message_id,
+        input: continuity4.pending_signature,
+        delivery: ExternalAgentPromptDelivery::Unsent,
+    };
+    opened4
+        .round
+        .bind_external_agent_link(RequestId::new(), link1.clone(), pending4)
+        .await
+        .expect("resuming and re-binding the preserved native link must succeed");
+    opened4
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+}

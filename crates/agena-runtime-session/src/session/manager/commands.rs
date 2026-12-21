@@ -795,10 +795,17 @@ impl SessionManager {
                     }
                     after = page.next;
                 }
-                self.kernel()
+                let truncated = self
+                    .kernel()
                     .sessions
                     .truncate(RequestId::new(), session, message)
-                    .await
+                    .await;
+                if truncated.is_ok() {
+                    // Truncation resets external_agent_link/resume in SQLite; close
+                    // any idle warm peer bound to the retracted native session.
+                    self.close_idle_external_agent(session).await;
+                }
+                truncated
             }
             crate::RewindMode::Fork => {
                 self.validate_existing_session_permissions(session).await?;
@@ -1393,44 +1400,82 @@ impl SessionManager {
         self.require_writable_bot_history(id).await?;
         self.require_writable_session(session).await?;
         if self.external_agent(session).await?.is_some() {
-            if document
-                .0
-                .iter()
-                .any(|node| !matches!(node, agena_domain::ComposerNode::Text { .. }))
-            {
-                return Err(AppError::Config(
-                    "Additional ACP instructions use text.".into(),
-                ));
+            if matches!(
+                self.steer_external_agent(session, &document).await?,
+                super::external_agent::steering::SteerAttempt::Delivered
+            ) {
+                return Ok(());
             }
-            return self.steer_external_agent(session, document.text()).await;
+            let session_view = self.get_session(id).await?;
+            let options = self
+                .options_for_session(session, &session_view.execution.selection)
+                .await?;
+            let author = agena_domain::MessageAuthor::instance_operator();
+            let origin =
+                agena_domain::MessageOrigin::local(agena_domain::LocalSurface::Api, id.to_string());
+            self.submit(
+                crate::SessionUserRunRequest::new(id, options, document)
+                    .with_identity(Some(author), Some(origin)),
+            )
+            .await?;
+            return Ok(());
         }
 
-        // For native sessions with an actively running execution and text-only
-        // steering input within the delivery budget, inject directly into the
-        // running execution via a durable targeted delivery:
+        // For native sessions with an actively running execution, prepare the
+        // full multimodal document (text, images, files, skills) and inject it
+        // into the running execution via a durable targeted delivery:
         // - During StreamingModel, preempts the in-flight stream so the next
         //   round immediately consumes all batched steering messages.
         // - During ExecutingTools, leaves running tools undisturbed so steering
         //   takes effect right before the next model call.
-        let text_only = document
-            .0
-            .iter()
-            .all(|node| matches!(node, agena_domain::ComposerNode::Text { .. }));
         let dispatch = self.session_dispatch(session);
-        if text_only && let Some(running) = dispatch.active_running() {
-            let text = document.text();
-            if text.trim().is_empty() {
+        if let Some(running) = dispatch.active_running() {
+            let has_activity = document
+                .0
+                .iter()
+                .any(|node| !matches!(node, agena_domain::ComposerNode::Text { .. }));
+            if !has_activity && document.text().trim().is_empty() {
                 return Err(AppError::Config(
                     "steering message must not be empty".into(),
                 ));
             }
             let steer_id = RequestId::new();
+            let state = self.state_for_session(session).await?;
+            let context = self
+                .execution_context_for_submission(session, &state, None)
+                .await?;
+            let mut prepared_doc = self
+                .submit_hook(session, document.clone(), &state)
+                .await?;
+            let model_context = if super::mcp_skills::has_mcp_skill_reference(&prepared_doc) {
+                let resource_executor = state.executor.for_session_resource_context(&context);
+                super::mcp_skills::selected_mcp_skill_context(
+                    &resource_executor,
+                    &mut prepared_doc,
+                    context.owner.is_none() && context.channel_authority.is_none(),
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
+            let (prepared_doc, blobs) = self
+                .prepare_user_media_with_state(
+                    session,
+                    super::media::MediaTarget::Provider(running.model.clone()),
+                    prepared_doc,
+                    steer_id,
+                    state,
+                    Some(context),
+                )
+                .await?;
             let payload = serde_json::json!({
                 "kind": "user_steer",
                 "steer_id": steer_id.to_string(),
-                "text": text,
+                "document": prepared_doc,
+                "model_context": model_context,
             });
             if serde_json::to_vec(&payload)?.len() <= 64 * 1024 {
+                dispatch.insert_steer_blobs(running.execution, steer_id, blobs);
                 match persist(|| {
                     self.kernel().executor.deliver_to_execution(
                         steer_id,
@@ -1448,15 +1493,20 @@ impl SessionManager {
                     }
                     Err(KernelError::Conflict(_)) => {
                         // The running execution finished just before delivery;
-                        // fall through to submit as a normal turn so no input is lost.
+                        // release staged steer blobs and fall through to submit
+                        // as a normal turn so no input is lost.
+                        let _ = dispatch.take_steer_blobs(running.execution, steer_id);
                     }
-                    Err(error) => return Err(kernel_error(error)),
+                    Err(error) => {
+                        let _ = dispatch.take_steer_blobs(running.execution, steer_id);
+                        return Err(kernel_error(error));
+                    }
                 }
             }
         }
 
-        // Idle session, rich attachment document, oversized payload, or
-        // terminal-race fallback: submit as a normal committed turn.
+        // Idle session, oversized payload, or terminal-race fallback:
+        // submit as a normal committed turn.
         let session_view = self.get_session(id).await?;
         let options = self
             .options_for_session(session, &session_view.execution.selection)
@@ -1873,6 +1923,16 @@ impl SessionExecutionCommandService for SessionManager {
         agent: agena_domain::ExternalAgent,
     ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError> {
         self.inspect_external_agent_providers_by_agent(agent)
+            .await
+            .map_err(command_error)
+    }
+
+    async fn external_agent_quota_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        refresh: bool,
+    ) -> Result<agena_domain::ExternalAgentQuota, SessionExecutionCommandError> {
+        self.inspect_external_agent_quota_by_agent(agent, refresh)
             .await
             .map_err(command_error)
     }

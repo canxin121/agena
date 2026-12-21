@@ -111,6 +111,89 @@ pub(in crate::session) async fn hydrate(
     };
     hydrate_uri(reader, session, entry, uri, sha256, model, budget, fallback).await
 }
+pub(in crate::session) async fn hydrate_prepared(
+    session: SessionId,
+    blobs: &[PreparedBlob],
+    resource: &ResourceActivity,
+    model: &ModelRef,
+    budget: &ReadBudget,
+) -> Result<HydratedMedia> {
+    let fallback = resource_attachment(resource);
+    let ResourceReference::Artifact { uri, sha256 } = &resource.reference else {
+        return Ok(degraded(
+            fallback,
+            "it was recorded without a prepared immutable binding",
+        ));
+    };
+    let binding = match decode_binding(uri) {
+        Ok(binding) => binding,
+        Err(reason) => return Ok(degraded(fallback, reason)),
+    };
+    if binding.version != 1 {
+        return Ok(degraded(
+            binding.attachment,
+            "it was recorded by an unsupported version of this application",
+        ));
+    }
+    if binding.model != *model {
+        return Ok(degraded(
+            binding.attachment,
+            format!("it was attached for model `{}`", binding.model),
+        ));
+    }
+    let mut item = binding.attachment;
+    let Some(prepared) = blobs.iter().find(|b| b.descriptor().id == binding.blob) else {
+        return Ok(degraded(
+            item,
+            "its stored content is no longer available",
+        ));
+    };
+    let descriptor = prepared.descriptor();
+    if hex::encode(descriptor.sha256) != *sha256 || item.sha256.as_deref() != Some(sha256.as_str())
+    {
+        return Ok(degraded(
+            item,
+            "its stored content no longer matches the recorded attachment",
+        ));
+    }
+    let Ok(length) = usize::try_from(descriptor.byte_len) else {
+        return Ok(degraded(
+            item,
+            "its stored content exceeds the attachment size limit",
+        ));
+    };
+    if length > agena_runtime_tools::media_input::MAX_MEDIA_BYTES {
+        return Ok(degraded(
+            item,
+            "its stored content exceeds the attachment size limit",
+        ));
+    }
+    let Ok(lease) = budget.reserve_view(session, length.saturating_mul(4).saturating_add(4096))
+    else {
+        return Ok(degraded(
+            item,
+            "it could not be loaded within the current read budget",
+        ));
+    };
+    let mut bytes = Vec::with_capacity(length);
+    if prepared.reader().copy_to(&mut bytes).await.is_err() {
+        return Ok(degraded(
+            item,
+            "its stored content could not be read from this conversation",
+        ));
+    }
+    item.source = AttachmentSource::ProviderData {
+        route: binding.route,
+        data: STANDARD.encode(bytes),
+    };
+    let attachment = completion_attachment(&item);
+    let modeled = modeled_read_bytes(&attachment)?;
+    Ok(HydratedMedia {
+        attachment,
+        lease: Some(lease),
+        modeled,
+    })
+}
 pub(in crate::session) async fn hydrate_attachment(
     reader: &KernelReader,
     session: SessionId,

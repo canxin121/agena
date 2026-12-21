@@ -383,9 +383,21 @@ impl PromptLifecycle {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn into_fork_cursor(self) -> Option<ExternalAgentNativeCursor> {
         self.cursors
             .for_user(self.message_id.as_deref(), self.preceding.as_ref())
+    }
+
+    pub(super) fn into_fork_cursor_for_agent(
+        self,
+        agent: &agena_domain::ExternalAgent,
+    ) -> Option<ExternalAgentNativeCursor> {
+        self.cursors.for_user_with_antigravity_fallback(
+            self.message_id.as_deref(),
+            self.preceding.as_ref(),
+            *agent == agena_domain::ExternalAgent::Antigravity,
+        )
     }
 
     pub(super) fn cursor_tail(&self) -> Option<ExternalAgentCursorEntity> {
@@ -503,24 +515,18 @@ pub(super) fn antigravity_steers_with_prompt(version: Option<&str>) -> bool {
         .is_some_and(|parsed| parsed >= (1, 5, 0))
 }
 
-/// Decision made when a steer prompt is queued on Antigravity `>= 1.5.0`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SteerQueueAction {
-    /// No assistant output is currently open; record the steer instruction immediately.
-    ReleaseNow,
-    /// Assistant output is in flight; hold the steer until the next `usage_update`
-    /// (or interaction boundary) closes the pre-steer reply segment.
-    DeferUntilBoundary,
+pub(super) fn antigravity_supports_eager_mcp_servers(version: Option<&str>) -> bool {
+    version
+        .and_then(parse_antigravity_version)
+        .is_some_and(|parsed| parsed >= (1, 5, 26))
 }
 
-/// Action triggered by an incoming session update or interaction boundary while
-/// Antigravity `>= 1.5.0` prompt-based steering is active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Action returned when an Antigravity `session/update` crosses a reply
+/// boundary while a `session/prompt` steer is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SteerBoundaryAction {
     None,
-    /// Finalize the prior assistant reply segment and release the next deferred steer.
-    FinalizePriorAndReleaseSteer,
-    /// Finalize the current steered reply segment at a `usage_update` boundary.
+    /// Finalize the current assistant reply segment at a `usage_update` boundary.
     FinalizeReplySegment,
 }
 
@@ -530,32 +536,21 @@ pub(super) enum SteerBoundaryAction {
 #[derive(Default)]
 pub(super) struct AntigravitySteerBoundary {
     pending_steers: usize,
-    deferred_steers: usize,
     reply_has_output: bool,
     boundary_crossed: bool,
 }
 
 impl AntigravitySteerBoundary {
-    pub(super) fn on_steer_queued(&mut self) -> SteerQueueAction {
+    pub(super) fn on_steer_dispatched(&mut self) {
         self.pending_steers += 1;
+        self.reply_has_output = false;
         self.boundary_crossed = false;
-        if self.reply_has_output {
-            self.deferred_steers += 1;
-            SteerQueueAction::DeferUntilBoundary
-        } else {
-            SteerQueueAction::ReleaseNow
-        }
     }
 
     pub(super) fn on_session_update(&mut self, update: &Value) -> SteerBoundaryAction {
         match update["sessionUpdate"].as_str() {
             Some("usage_update") => {
-                if self.deferred_steers > 0 {
-                    self.deferred_steers -= 1;
-                    self.reply_has_output = false;
-                    self.boundary_crossed = true;
-                    SteerBoundaryAction::FinalizePriorAndReleaseSteer
-                } else if self.pending_steers > 0 && self.reply_has_output {
+                if self.pending_steers > 0 && self.reply_has_output {
                     self.reply_has_output = false;
                     self.boundary_crossed = true;
                     SteerBoundaryAction::FinalizeReplySegment
@@ -580,27 +575,11 @@ impl AntigravitySteerBoundary {
         }
     }
 
-    pub(super) fn on_interaction_boundary(&mut self) -> SteerBoundaryAction {
-        if self.deferred_steers > 0 {
-            self.deferred_steers -= 1;
-            self.reply_has_output = false;
-            self.boundary_crossed = true;
-            SteerBoundaryAction::FinalizePriorAndReleaseSteer
-        } else {
-            SteerBoundaryAction::None
-        }
-    }
-
     pub(super) fn on_steer_settled(&mut self) {
         self.pending_steers = self.pending_steers.saturating_sub(1);
         if self.pending_steers == 0 {
             self.boundary_crossed = false;
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_deferred(&self) -> bool {
-        self.deferred_steers > 0
     }
 
     #[cfg(test)]
@@ -1609,6 +1588,11 @@ mod tests {
         assert!(antigravity_steers_with_prompt(Some("1.5.0")));
         assert!(antigravity_steers_with_prompt(Some("1.5.22")));
         assert!(!antigravity_steers_with_prompt(None));
+
+        assert!(!antigravity_supports_eager_mcp_servers(Some("1.5.25")));
+        assert!(antigravity_supports_eager_mcp_servers(Some("1.5.26")));
+        assert!(antigravity_supports_eager_mcp_servers(Some("1.6.0")));
+        assert!(!antigravity_supports_eager_mcp_servers(None));
     }
 
     #[test]
@@ -1632,30 +1616,19 @@ mod tests {
             SteerBoundaryAction::None
         );
 
-        // With active assistant output, steer is deferred until usage_update closes the prior reply.
+        // Prior output before dispatch does not trigger a spurious boundary after dispatch.
         assert_eq!(
             boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
             SteerBoundaryAction::None
         );
-        assert_eq!(
-            boundary.on_steer_queued(),
-            SteerQueueAction::DeferUntilBoundary
-        );
+        boundary.on_steer_dispatched();
         assert!(boundary.is_active());
-        assert!(boundary.has_deferred());
-
-        assert_eq!(
-            boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
-            SteerBoundaryAction::None
-        );
         assert_eq!(
             boundary.on_session_update(&json!({"sessionUpdate": "usage_update"})),
-            SteerBoundaryAction::FinalizePriorAndReleaseSteer
+            SteerBoundaryAction::None
         );
-        assert!(!boundary.has_deferred());
-        assert!(boundary.boundary_crossed());
 
-        // Subsequent steered reply also finalizes cleanly at its usage_update.
+        // Once post-dispatch output arrives, usage_update finalizes the reply segment cleanly.
         assert_eq!(
             boundary.on_session_update(&json!({"sessionUpdate": "agent_message_chunk"})),
             SteerBoundaryAction::None
@@ -1664,6 +1637,12 @@ mod tests {
             boundary.on_session_update(&json!({"sessionUpdate": "usage_update"})),
             SteerBoundaryAction::FinalizeReplySegment
         );
+        assert!(boundary.boundary_crossed());
+
+        // Consecutive steers stay active until all dispatched steers settle.
+        boundary.on_steer_dispatched();
+        boundary.on_steer_settled();
+        assert!(boundary.is_active());
 
         boundary.on_steer_settled();
         assert!(!boundary.is_active());

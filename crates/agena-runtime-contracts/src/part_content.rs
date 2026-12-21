@@ -461,6 +461,8 @@ pub enum DecodedNotice<'a> {
     Failure(serde_json::Result<agena_failure::Failure>),
     /// A compaction summary notice carrying a [`CompactionContent`] payload.
     Compaction(serde_json::Result<CompactionContent>),
+    /// A mid-run user steering notice carrying a rich [`UserSteerNoticeContent`] payload.
+    UserSteer(serde_json::Result<UserSteerNoticeContent>),
     /// A legacy structured [`NoticePart`] serialized directly as JSON.
     StructuredNotice(NoticePart),
     /// An ordinary unstructured plain-text notice.
@@ -482,6 +484,9 @@ pub fn decode_notice(text: &str) -> DecodedNotice<'_> {
     }
     if let Some(decoded) = decode_compaction_notice(text) {
         return DecodedNotice::Compaction(decoded);
+    }
+    if let Some(decoded) = decode_user_steer_notice(text) {
+        return DecodedNotice::UserSteer(decoded);
     }
     if let Some(notice) = decode_notice_part(text) {
         return DecodedNotice::StructuredNotice(notice);
@@ -541,10 +546,86 @@ impl DecodedNotice<'_> {
             | Self::SystemNotification(Err(_))
             | Self::Failure(_)
             | Self::Compaction(_)
+            | Self::UserSteer(_)
             | Self::StructuredNotice(_)
             | Self::Plain(_) => None,
         }
     }
+}
+
+/// Marker prefix for a synthetic notice carrying a rich mid-run user steering
+/// [`UserSteerNoticeContent`] payload (text, multimodal resources, skills, and
+/// model context).
+pub const USER_STEER_NOTICE_PREFIX: &str = "\u{1f}agena.user_steer:";
+
+/// Typed payload persisted inside a mid-run user steering notice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserSteerNoticeContent {
+    pub document: agena_domain::ComposerDocument,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_context: Vec<String>,
+}
+
+impl UserSteerNoticeContent {
+    /// Human-readable summary of a steering document (typed text plus any
+    /// attachment/skill labels) for transcript display and permission context.
+    pub fn summary_text(&self) -> String {
+        composer_document_summary(&self.document)
+    }
+}
+
+/// Human-readable summary of a [`agena_domain::ComposerDocument`] suitable for
+/// steering notices and transcript labels.
+pub fn composer_document_summary(document: &agena_domain::ComposerDocument) -> String {
+    let text = document.text();
+    let trimmed = text.trim();
+    let mut labels = Vec::new();
+    for node in &document.0 {
+        if let agena_domain::ComposerNode::Activity { activity } = node {
+            match &activity.payload {
+                agena_domain::ActivityPayload::Resource(resource) => {
+                    let name = resource.name.trim();
+                    if !name.is_empty() {
+                        labels.push(format!("[{name}]"));
+                    } else {
+                        labels.push("[attachment]".to_owned());
+                    }
+                }
+                agena_domain::ActivityPayload::SkillReference(skill) => {
+                    labels.push(format!("[skill:{}]", skill.name));
+                }
+                agena_domain::ActivityPayload::TextArtifact(artifact) => {
+                    if let Some(label) = artifact.label.as_deref().filter(|t| !t.trim().is_empty()) {
+                        labels.push(format!("[{label}]"));
+                    } else {
+                        labels.push("[text]".to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    match (trimmed.is_empty(), labels.is_empty()) {
+        (false, true) => trimmed.to_owned(),
+        (true, false) => labels.join(" "),
+        (false, false) => format!("{trimmed}\n{}", labels.join(" ")),
+        (true, true) => String::new(),
+    }
+}
+
+/// Encode a [`UserSteerNoticeContent`] into a marker-prefixed kernel notice string.
+pub fn user_steer_notice_text(steer: &UserSteerNoticeContent) -> serde_json::Result<String> {
+    Ok(format!(
+        "{USER_STEER_NOTICE_PREFIX}{}",
+        serde_json::to_string(steer)?
+    ))
+}
+
+/// Decode a user-steering marker. `None` means this is not a user-steering
+/// notice; `Some(Err(_))` means the marker was present but malformed.
+pub fn decode_user_steer_notice(text: &str) -> Option<serde_json::Result<UserSteerNoticeContent>> {
+    let payload = text.strip_prefix(USER_STEER_NOTICE_PREFIX)?;
+    Some(serde_json::from_str(payload))
 }
 
 /// Marker prefix for a synthetic notice that carries a background-operation

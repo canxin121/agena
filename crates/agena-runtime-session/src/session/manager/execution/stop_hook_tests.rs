@@ -551,8 +551,10 @@ async fn live_antigravity_acp_hooks_e2e() {
         .ensure_id(ws.to_str().unwrap())
         .await
         .unwrap();
-    let mut cfg = agena_storage::kernel::SessionConfiguration::default();
-    cfg.external_agent = Some(agena_domain::ExternalAgent::Antigravity);
+    let cfg = agena_storage::kernel::SessionConfiguration {
+        external_agent: Some(agena_domain::ExternalAgent::Antigravity),
+        ..Default::default()
+    };
     let session = manager
         .kernel()
         .sessions

@@ -403,7 +403,7 @@ impl SessionManager {
         rx.await
             .map_err(|_| AppError::Internal("submission supervisor stopped before commit".into()))?
     }
-    async fn submit_hook(
+    pub(super) async fn submit_hook(
         &self,
         session: SessionId,
         mut document: ComposerDocument,
@@ -1212,6 +1212,8 @@ impl SessionManager {
         let key = (control.session.get(), tool.id().get());
         let cancel = tool_cancel.unwrap_or_else(|| control.cancel.clone());
         let permit_slot: ToolPermitSlot = Arc::new(tokio::sync::Mutex::new(None));
+        let media_input_binder =
+            super::media::tool_media_input_binder(media_target.clone(), state.providers.clone());
         self.tools.lock().unwrap_or_else(|p| p.into_inner()).insert(
             key,
             LiveTool {
@@ -1220,6 +1222,7 @@ impl SessionManager {
                 cancel: cancel.clone(),
                 permit: permit_slot.clone(),
                 permissions: Default::default(),
+                media_input_binder: Some(media_input_binder.clone()),
             },
         );
         let mut applied_invocation = invocation.clone();
@@ -1230,10 +1233,7 @@ impl SessionManager {
         let authority_tool = tool.clone();
         let authority_control = control.clone();
         let authority_state = state.clone();
-        let executor = executor.with_media_input_binder(super::media::tool_media_input_binder(
-            media_target.clone(),
-            state.providers.clone(),
-        ));
+        let executor = executor.with_media_input_binder(media_input_binder);
         let executor = executor.with_path_effect_authorizer(Arc::new(move |access, path| {
             let check = authorizer.path_permission_check(access, &path.to_string_lossy());
             runtime.block_on(agena_async::permission_wait::scope(
@@ -2960,9 +2960,23 @@ impl SessionManager {
                             ),
                             "execution failure notice could not be decoded; omitting it from permission context"
                         ),
+                        DecodedNotice::UserSteer(Err(error)) => tracing::warn!(
+                            session_id = session.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode user steering notice for permission context",
+                                error,
+                            ),
+                            "user steering notice could not be decoded; omitting it from permission context"
+                        ),
                         _ => {}
                     }
-                    decoded.model_text().map(|message| format!("{message}\n"))
+                    match decoded {
+                        DecodedNotice::UserSteer(Ok(steer)) => {
+                            let summary = steer.summary_text();
+                            (!summary.trim().is_empty()).then(|| format!("{summary}\n"))
+                        }
+                        _ => decoded.model_text().map(|message| format!("{message}\n")),
+                    }
                 }
                 EntryPayload::Compaction { summary, .. } => {
                     // Only the newest projected entry can need both ends of an

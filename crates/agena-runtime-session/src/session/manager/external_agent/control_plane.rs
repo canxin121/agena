@@ -40,12 +40,12 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{AppError, SessionManager, acp};
 
-const PROTOCOL_MEMO_TTL: Duration = Duration::from_secs(600);
+const PROTOCOL_MEMO_TTL: Duration = Duration::from_secs(3600);
 const MAX_MEMO_ENTRIES: usize = 64;
 const MAX_CONTROL_SLOTS: usize = 2;
 const CONTROL_IDLE_TTL: Duration = Duration::from_secs(60);
 const CONTROL_MAX_AGE: Duration = Duration::from_secs(900);
-const LIST_SNAPSHOT_TTL: Duration = Duration::from_secs(5);
+const LIST_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 const MAX_SNAPSHOT_ENTRIES: usize = 64;
 const MAX_CLOSING_CLIENTS: usize = 8;
 

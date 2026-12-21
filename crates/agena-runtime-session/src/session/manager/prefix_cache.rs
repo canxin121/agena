@@ -295,7 +295,8 @@ mod tests {
         );
         let scope = compute_scope_hash("openai/gpt-5", true, None);
         let other_scope = compute_scope_hash("openai/gpt-5", false, None);
-        let snapshot = WindowPrefixSnapshot::new(3, scope, "System core".to_owned(), vec![fragment]);
+        let snapshot =
+            WindowPrefixSnapshot::new(3, scope, "System core".to_owned(), vec![fragment]);
         assert!(snapshot.matches(3, scope));
         assert!(!snapshot.matches(4, scope));
         assert!(!snapshot.matches(3, other_scope));
@@ -311,8 +312,11 @@ mod tests {
         let scope_base = compute_scope_hash("anthropic/claude-sonnet", true, None);
         let scope_model = compute_scope_hash("openai/gpt-5", true, None);
         let scope_tools = compute_scope_hash("anthropic/claude-sonnet", false, None);
-        let scope_override =
-            compute_scope_hash("anthropic/claude-sonnet", true, Some("custom request system"));
+        let scope_override = compute_scope_hash(
+            "anthropic/claude-sonnet",
+            true,
+            Some("custom request system"),
+        );
 
         assert!(store.snapshot_for(session_a, 1, scope_base).is_none());
 

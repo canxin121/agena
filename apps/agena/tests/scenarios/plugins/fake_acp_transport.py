@@ -197,10 +197,13 @@ for line in sys.stdin:
             assert caps["fs"] == {"readTextFile": not antigravity, "writeTextFile": not antigravity}
             assert caps["terminal"] is (not antigravity)
             result = {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}}
-            if not antigravity:
+            if antigravity:
+                result["agentInfo"] = {"name": "Antigravity ACP Server", "version": "1.5.31"}
+                result["agentCapabilities"]["loadSession"] = True
+            else:
                 result["_meta"] = {"steering": {"supported": True}}
         send(id=identifier, result=result)
-    elif method in ("session/new", "session/resume"):
+    elif method in ("session/new", "session/resume", "session/load"):
         assert Path(params["cwd"]) == Path.cwd(), params
         [descriptor] = params["mcpServers"]
         if version == 2:
@@ -270,6 +273,13 @@ for line in sys.stdin:
                 assert ask("elicitation/create", {**url, "requestId": identifier},
                            expect_error=True)["code"] == -32602
             result = {"sessionId": session}
+            if antigravity:
+                result["models"] = {
+                    "currentModelId": "gemini-3-pro",
+                    "availableModels": [
+                        {"modelId": "gemini-3-pro", "name": "Gemini 3 Pro"},
+                    ],
+                }
             if version == 2:
                 result["availableCommands"] = [
                     {"type": "command", "name": "setup-command", "description": "From the setup response",
@@ -500,6 +510,56 @@ for line in sys.stdin:
             update("available_commands_update", availableCommands=[
                 {"name": "passive", "description": "Published while idle"},
             ])
+        elif antigravity and prompt == "antigravity steer idle fallback":
+            say("Idle fallback reply", "ag-idle-fallback")
+            send(id=identifier, result={"stopReason": "end_turn"})
+        elif antigravity and prompt == "antigravity permission steer fallback":
+            say("Waiting for permission", "ag-perm-wait")
+            allowed = ask(
+                "session/request_permission",
+                {
+                    "sessionId": session,
+                    "toolCall": {
+                        "toolCallId": "ag-perm-1",
+                        "title": "Run command",
+                        "kind": "execute",
+                    },
+                    "options": [
+                        {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject_once", "name": "Reject once", "kind": "reject_once"},
+                    ],
+                },
+            )
+            assert allowed == {
+                "outcome": {"outcome": "selected", "optionId": "allow_once"}
+            }, allowed
+            say("Permission granted", "ag-perm-done")
+            send(id=identifier, result={"stopReason": "end_turn"})
+        elif antigravity and prompt == "Queued follow-up during permission":
+            say("Queued follow-up reply", "ag-queued-followup")
+            send(id=identifier, result={"stopReason": "end_turn"})
+        elif antigravity and prompt == "antigravity steer flow":
+            say("Initial reply before steer", "ag-initial")
+            steer1 = receive()
+            assert steer1["method"] == "session/prompt" and steer1["id"] != identifier, steer1
+            assert steer1["params"] == {
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": "First mid-turn steer"}],
+            }, steer1
+            # Original prompt settles while steer 1 is still running; the turn must remain active.
+            send(id=identifier, result={"stopReason": "end_turn"})
+            say("Steer 1 reply", "ag-steer-1")
+            update("usage_update", used=120, size=1000)
+            steer2 = receive()
+            assert steer2["method"] == "session/prompt" and steer2["id"] != steer1["id"], steer2
+            assert steer2["params"] == {
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": "Second mid-turn steer"}],
+            }, steer2
+            say("Steer 2 reply", "ag-steer-2")
+            update("usage_update", used=240, size=1000)
+            send(id=steer1["id"], result={"stopReason": "end_turn"})
+            send(id=steer2["id"], result={"stopReason": "end_turn"})
         else:
             assert prompt == "client callbacks"
             say("Checking local callbacks", "callbacks-running")

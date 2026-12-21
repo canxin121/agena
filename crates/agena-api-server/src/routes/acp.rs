@@ -18,6 +18,10 @@ pub(crate) fn routes() -> Router<AppState> {
             get(rest::external_agent_providers_by_agent),
         )
         .route(
+            "/agents/{agent}/quota",
+            get(rest::external_agent_quota_by_agent),
+        )
+        .route(
             "/workspaces/{workspace_id}/sessions",
             post(rest::external_agent_workspace).layer(DefaultBodyLimit::max(16 * 1024)),
         )
@@ -98,6 +102,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/sessions/{session_id}/continue", post(rest::continue_run))
         .route("/sessions/{session_id}/clear", post(rest::clear_session))
         .route("/sessions/{session_id}/cancel", post(rest::cancel_run))
+        .route("/sessions/{session_id}/fork", post(rest::fork_session))
+        .route("/sessions/{session_id}/rewind", post(rest::rewind_session))
         .route(
             "/sessions/{session_id}/queue/{execution_id}",
             get(rest::queued_message_for_edit)

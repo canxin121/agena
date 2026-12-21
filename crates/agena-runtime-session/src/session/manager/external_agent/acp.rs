@@ -60,6 +60,7 @@ pub(super) use protocol::Version;
 use protocol::{ActivitySnapshot, PromptLifecycle};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const ANTIGRAVITY_AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 const CANCELLATION_GRACE: Duration = Duration::from_millis(500);
 const ANTIGRAVITY_CANCELLATION_GRACE: Duration = Duration::from_secs(5);
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
@@ -463,6 +464,7 @@ impl ReplayedUsers {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpenPurpose {
     Prompt,
+    ResumeOnly,
     RetryPrompt,
 }
 
@@ -824,6 +826,12 @@ fn agent_environment(command: &mut Command, effective_path: Option<&OsStr>) {
         .env("no_proxy", &no_proxy);
 }
 
+pub(super) fn configure_command_env(command: &mut Command, spec: &ResolvedExternalAgent) {
+    let effective_path = effective_agent_path(spec);
+    agent_environment(command, effective_path.as_deref());
+    command.envs(&spec.env);
+}
+
 impl AcpClient {
     pub(super) fn spawn(spec: ResolvedExternalAgent, cwd: &Path) -> Result<Self, AppError> {
         Self::spawn_with_directories(spec, cwd, &[])
@@ -1142,31 +1150,37 @@ impl AcpClient {
                 antigravity_prompt_append,
             ),
         };
-        let advertises_oauth_personal = !v2
-            && self.agent == ExternalAgent::Antigravity
-            && initialized["authMethods"]
-                .as_array()
-                .is_some_and(|methods| {
-                    methods.iter().any(|method| {
-                        method.as_str() == Some("oauth-personal")
-                            || method["id"].as_str() == Some("oauth-personal")
+        let antigravity_auth_method = (!v2 && self.agent == ExternalAgent::Antigravity)
+            .then(|| initialized["authMethods"].as_array())
+            .flatten()
+            .and_then(|methods| {
+                // agy 1.5.29 dropped `oauth-business`; prefer `oauth-personal`
+                // and fall back to `oauth-business` for older releases.
+                ["oauth-personal", "oauth-business"]
+                    .into_iter()
+                    .find(|candidate| {
+                        methods.iter().any(|method| {
+                            method.as_str() == Some(*candidate)
+                                || method["id"].as_str() == Some(*candidate)
+                        })
                     })
-                });
-        self.capabilities = Some(capabilities);
-        self.initialization = Some(initialized);
-        if advertises_oauth_personal && !self.antigravity_authenticated {
-            self.antigravity_authenticated = true;
+            });
+        if let Some(method_id) = antigravity_auth_method
+            && !self.antigravity_authenticated
+        {
             match self
                 .request_for(
-                    STARTUP_TIMEOUT,
+                    ANTIGRAVITY_AUTH_TIMEOUT,
                     "authenticate",
-                    json!({"methodId": "oauth-personal"}),
+                    json!({"methodId": method_id}),
                     SessionUpdates::Ignore,
                     cancel,
                 )
                 .await
             {
-                Ok(Ok(_)) => {}
+                Ok(Ok(_)) => {
+                    self.antigravity_authenticated = true;
+                }
                 Ok(Err(AppError::Cancelled)) => return Err(AppError::Cancelled),
                 Ok(Err(
                     error @ AppError::ProviderClassified {
@@ -1186,6 +1200,7 @@ impl AcpClient {
                             retryable: false,
                         });
                     }
+                    self.antigravity_authenticated = true;
                     tracing::debug!(%error, "ignoring non-fatal Antigravity proactive authenticate response");
                 }
                 Err(_) => {
@@ -1200,10 +1215,25 @@ impl AcpClient {
                             retryable: false,
                         });
                     }
-                    tracing::debug!("Antigravity proactive authenticate timed out");
+                    tracing::warn!(
+                        agent = self.agent_label(),
+                        timeout_secs = ANTIGRAVITY_AUTH_TIMEOUT.as_secs(),
+                        "Antigravity proactive authenticate timed out; failing initialization so the process is recycled"
+                    );
+                    return Err(AppError::ProviderClassified {
+                        provider: self.agent_label().into(),
+                        message: format!(
+                            "{} authentication timed out while starting. Please try again.",
+                            self.agent_label()
+                        ),
+                        kind: ProviderErrorKind::Timeout,
+                        retryable: true,
+                    });
                 }
             }
         }
+        self.capabilities = Some(capabilities);
+        self.initialization = Some(initialized);
         Ok(capabilities)
     }
 
@@ -1490,7 +1520,7 @@ impl AcpClient {
             let mcp_servers = Vec::from_iter(mcp);
             let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
             context.apply(&mut params, capabilities.lifecycle)?;
-            policy::apply_to_session(&self.agent, &mut params);
+            policy::apply_to_session(&self.agent, self.antigravity_version(), &mut params);
             let mut missing_previous = false;
             if let Some((previous, state)) = previous {
                 let mut resume = params.clone();
@@ -1592,7 +1622,7 @@ impl AcpClient {
                         }
                     }
                 }
-                if !missing_previous {
+                if !missing_previous || purpose == OpenPurpose::ResumeOnly {
                     return Err(AppError::ExternalAgentResumeUnavailable);
                 }
             }
@@ -2018,7 +2048,7 @@ impl AcpClient {
                         )
                     })
                     .flatten(),
-                    fork_cursor: lifecycle.into_fork_cursor(),
+                    fork_cursor: lifecycle.into_fork_cursor_for_agent(&self.agent),
                 })
             }
         }
@@ -2193,15 +2223,23 @@ impl AcpClient {
             None
         };
         let mut antigravity_last_real_progress = Instant::now();
-        let prompt_started_at = std::time::SystemTime::now();
+        let mut prompt_started_at = std::time::SystemTime::now();
         let mut steer_boundary = protocol::AntigravitySteerBoundary::default();
-        let mut deferred_steers: VecDeque<(super::RequestId, String)> = VecDeque::new();
-        let mut recorded_steers: HashSet<super::RequestId> = HashSet::new();
+        // Antigravity >= 1.5.0 steers via a long-running v1 `session/prompt`
+        // RPC that does not reply until the steered work completes. Track those
+        // in-flight prompt steers separately from immediate-ack steering RPCs so
+        // callers are released on dispatch instead of blocking/timing out.
+        let mut antigravity_prompt_steers: HashMap<u64, super::RequestId> = HashMap::new();
         const MAX_ALIVE_SUBAGENT_SILENCE: Duration = Duration::from_secs(1800);
         // Requests and updates share the transcript mutex. Let request tasks
         // make progress while the stream loop records updates.
         loop {
-            let steering_pending = !steering_requests.is_empty();
+            let steering_pending =
+                !steering_requests.is_empty() || !antigravity_prompt_steers.is_empty();
+            let original_prompt_awaiting = self
+                .active_request
+                .as_ref()
+                .is_some_and(|request| request.awaiting_reply);
             if v2
                 && let Some(result) = prompt
                     .as_mut()
@@ -2212,14 +2250,9 @@ impl AcpClient {
             }
             if v1_result.is_some()
                 && !steering_pending
+                && !original_prompt_awaiting
                 && let Some((turn, root)) = turn
             {
-                while let Some((steer_id, steer_text)) = deferred_steers.pop_front() {
-                    if recorded_steers.insert(steer_id) {
-                        finalize_steer_segment(turn).await?;
-                        record_steer_notice(turn, steer_id, steer_text).await?;
-                    }
-                }
                 if let Some(mut bridge) = antigravity_bridge.take() {
                     let final_poll = bridge.poll();
                     turn.update_antigravity_children(final_poll.active_children);
@@ -2244,6 +2277,7 @@ impl AcpClient {
             // completes its prompt. Inactivity applies to pending input and
             // foreground work, not to a reported independent task.
             let background_only = !steering_pending
+                && !original_prompt_awaiting
                 && (v1_result.is_some()
                     || (v2 && prompt.as_ref().is_some_and(|p| p.waiting_for_background())));
             self.prune_expired_url_elicitations();
@@ -2252,9 +2286,7 @@ impl AcpClient {
                 biased;
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
                 id = abandoned_steering(steering_requests), if !steering_requests.is_empty() => {
-                    if let Some(removed) = steering_requests.remove(&id) {
-                        deferred_steers.retain(|(sid, _)| *sid != removed.id);
-                    }
+                    steering_requests.remove(&id);
                     self.abandon_rpc(id).await;
                     continue;
                 }
@@ -2287,15 +2319,59 @@ impl AcpClient {
                         Some((_, receiver)) => receiver.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if steering_requests.len() < 8 && v1_result.is_none() => {
+                }, if steering_requests.len() + antigravity_prompt_steers.len() < 8
+                    && (v1_result.is_none() || !antigravity_prompt_steers.is_empty()) =>
+                {
                     if request.answer.is_closed() {
                         continue;
                     }
                     let Some((turn, root)) = turn else { unreachable!("steering is scoped to a prompt") };
                     let steer_method = steering.as_ref().expect("steering receiver").0;
+                    let antigravity_prompt_steer = self.agent == ExternalAgent::Antigravity
+                        && steer_method == "session/prompt";
+                    if antigravity_prompt_steer
+                        && self.pending.values().any(|pending| {
+                            matches!(
+                                pending.kind,
+                                InteractionKind::Permission | InteractionKind::Form
+                            )
+                        })
+                    {
+                        let _ = request
+                            .answer
+                            .send(Ok(steering::SteerAttempt::FallbackToNormalSubmit));
+                        continue;
+                    }
+                    let capabilities = self
+                        .capabilities
+                        .map(|caps| PromptCapabilities {
+                            image: caps.image,
+                            audio: caps.audio,
+                            embedded_context: caps.embedded_context,
+                            skill: caps.skill,
+                            skill_inline: caps.skill_inline,
+                        })
+                        .unwrap_or_default();
+                    let (blocks, _media_leases) = match super::prompt::blocks_for_prepared_document(
+                        turn.control.session,
+                        &request.document,
+                        &request.blobs,
+                        &request.model,
+                        self.agent.clone(),
+                        &self.cwd,
+                        capabilities,
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let _ = request.answer.send(Err(error));
+                            continue;
+                        }
+                    };
                     self.next_id += 1;
                     let request_id = self.next_id;
-                    let mut params = json!({"sessionId": root, "prompt": [{"type":"text", "text": request.text}]});
+                    let mut params = json!({"sessionId": root, "prompt": blocks});
                     if v2 {
                         params["idempotencyKey"] = json!(request.id.to_string());
                     } else if steer_method == "_session/steering" {
@@ -2311,22 +2387,18 @@ impl AcpClient {
                         if stream_broken {
                             return Err(error);
                         }
-                    } else {
-                        if self.agent == ExternalAgent::Antigravity
-                            && steer_method == "session/prompt"
-                        {
-                            match steer_boundary.on_steer_queued() {
-                                protocol::SteerQueueAction::ReleaseNow => {
-                                    if recorded_steers.insert(request.id) {
-                                        record_steer_notice(turn, request.id, request.text.clone())
-                                            .await?;
-                                    }
-                                }
-                                protocol::SteerQueueAction::DeferUntilBoundary => {
-                                    deferred_steers.push_back((request.id, request.text.clone()));
-                                }
-                            }
+                    } else if antigravity_prompt_steer {
+                        finalize_steer_segment(turn).await?;
+                        record_steer_notice(turn, request.id, request.summary_text()).await?;
+                        steer_boundary.on_steer_dispatched();
+                        prompt_started_at = std::time::SystemTime::now();
+                        antigravity_last_real_progress = Instant::now();
+                        if let Some(inactivity) = &mut inactivity {
+                            inactivity.record();
                         }
+                        antigravity_prompt_steers.insert(request_id, request.id);
+                        let _ = request.answer.send(Ok(steering::SteerAttempt::Delivered));
+                    } else {
                         steering_requests.insert(request_id, request);
                     }
                     continue;
@@ -2355,7 +2427,7 @@ impl AcpClient {
                         self.finish_interactions(replies, cancel).await?;
                         return Ok(result);
                     }
-                    if v1_result.is_some() && !steering_pending {
+                    if v1_result.is_some() && !steering_pending && !original_prompt_awaiting {
                         continue;
                     }
                     if self.agent == ExternalAgent::Antigravity
@@ -2599,16 +2671,6 @@ impl AcpClient {
                     if let Some(lifecycle) = &mut prompt {
                         lifecycle.note_side_effect();
                     }
-                    if self.agent == ExternalAgent::Antigravity
-                        && matches!(kind, InteractionKind::Permission | InteractionKind::Form)
-                        && steer_boundary.on_interaction_boundary()
-                            == protocol::SteerBoundaryAction::FinalizePriorAndReleaseSteer
-                        && let Some((steer_id, steer_text)) = deferred_steers.pop_front()
-                        && recorded_steers.insert(steer_id)
-                    {
-                        finalize_steer_segment(turn).await?;
-                        record_steer_notice(turn, steer_id, steer_text).await?;
-                    }
                     if v2
                         && kind == InteractionKind::Permission
                         && let Some(source) = params["sessionId"].as_str()
@@ -2757,15 +2819,6 @@ impl AcpClient {
                             if session == *root && self.agent == ExternalAgent::Antigravity {
                                 match steer_boundary.on_session_update(&update) {
                                     protocol::SteerBoundaryAction::None => {}
-                                    protocol::SteerBoundaryAction::FinalizePriorAndReleaseSteer => {
-                                        finalize_steer_segment(turn).await?;
-                                        if let Some((steer_id, steer_text)) =
-                                            deferred_steers.pop_front()
-                                            && recorded_steers.insert(steer_id)
-                                        {
-                                            record_steer_notice(turn, steer_id, steer_text).await?;
-                                        }
-                                    }
                                     protocol::SteerBoundaryAction::FinalizeReplySegment => {
                                         finalize_steer_segment(turn).await?;
                                     }
@@ -2846,14 +2899,33 @@ impl AcpClient {
                 continue;
             }
             let response_id = message.get("id").and_then(Value::as_u64);
-            if let Some(request) = response_id.and_then(|id| steering_requests.remove(&id)) {
-                let antigravity_prompt_steer = self.agent == ExternalAgent::Antigravity
-                    && steering
-                        .as_ref()
-                        .is_some_and(|(steer_method, _)| *steer_method == "session/prompt");
-                if antigravity_prompt_steer {
-                    steer_boundary.on_steer_settled();
+            if let Some(_steer_id) =
+                response_id.and_then(|id| antigravity_prompt_steers.remove(&id))
+            {
+                steer_boundary.on_steer_settled();
+                antigravity_last_real_progress = Instant::now();
+                if let Some(inactivity) = &mut inactivity {
+                    inactivity.record();
                 }
+                let Some((turn, _)) = turn else {
+                    unreachable!("steering reply without prompt")
+                };
+                if let Some(error) = message.get("error") {
+                    let err = self.peer_error("steering", error);
+                    record_steer_error_notice(turn, super::RequestId::new(), err.to_string())
+                        .await?;
+                    if !original_prompt_awaiting
+                        && antigravity_prompt_steers.is_empty()
+                        && v1_result.is_none()
+                    {
+                        return Err(err);
+                    }
+                } else if let Some(result) = message.get("result") {
+                    v1_result = Some(result.clone());
+                }
+                continue;
+            }
+            if let Some(request) = response_id.and_then(|id| steering_requests.remove(&id)) {
                 if let Some(inactivity) = &mut inactivity {
                     inactivity.record();
                 }
@@ -2863,29 +2935,17 @@ impl AcpClient {
                 let steer_message_id =
                     bounded_string(&message["result"]["messageId"], MAX_CURSOR_BYTES);
                 let result = if let Some(error) = message.get("error") {
-                    deferred_steers.retain(|(sid, _)| *sid != request.id);
                     Err(self.peer_error("steering", error))
                 } else if message["result"]["outcome"] == "promptRequired" {
-                    deferred_steers.retain(|(sid, _)| *sid != request.id);
-                    Err(AppError::Config("The external turn ended before it could accept the additional instruction.".into()))
+                    Ok(steering::SteerAttempt::FallbackToNormalSubmit)
                 } else if message.get("result").is_some() && (!v2 || steer_message_id.is_some()) {
                     if v2 && let Some(lifecycle) = &mut prompt {
                         lifecycle.note_steering_accepted(steer_message_id);
                     }
-                    if antigravity_prompt_steer {
-                        v1_result = Some(message["result"].clone());
-                        deferred_steers.retain(|(sid, _)| *sid != request.id);
-                        if recorded_steers.insert(request.id) {
-                            finalize_steer_segment(turn).await?;
-                            turn.record_steer(&request).await
-                        } else {
-                            Ok(())
-                        }
-                    } else {
-                        turn.record_steer(&request).await
-                    }
+                    turn.record_steer(&request)
+                        .await
+                        .map(|()| steering::SteerAttempt::Delivered)
                 } else {
-                    deferred_steers.retain(|(sid, _)| *sid != request.id);
                     Err(AppError::Internal(
                         "The external agent did not acknowledge the additional instruction.".into(),
                     ))
@@ -3954,6 +4014,23 @@ async fn record_steer_notice(
     Ok(())
 }
 
+async fn record_steer_error_notice(
+    turn: &ExternalTurn,
+    id: super::RequestId,
+    detail: String,
+) -> Result<(), AppError> {
+    let notice = serde_json::to_string(&agena_runtime_contracts::NoticePart {
+        kind: "external_agent_error".into(),
+        summary: "Additional instruction rejected".into(),
+        detail: Some(detail),
+        title: Some("Additional instruction rejected".into()),
+    })?;
+    super::persist(|| turn.attempt.notice(id, notice.clone()))
+        .await
+        .map_err(super::kernel_error)?;
+    Ok(())
+}
+
 fn should_retry_prompt(
     uses_v2: bool,
     has_side_effects: bool,
@@ -4020,6 +4097,7 @@ fn classify_peer_error(
         || lower.contains("unauthenticated")
         || lower.contains("unauthorized")
         || lower.contains("authentication required")
+        || lower.contains("validation_required")
         || lower.contains("not signed in")
         || lower.contains("sign in required")
         || lower.contains("login required")
@@ -4115,6 +4193,42 @@ fn classify_peer_error(
                 "Rejected {method} (ACP error {code}): context limit exceeded.{detail_suffix}"
             ),
             kind: ProviderErrorKind::ContextOverflow,
+            retryable: false,
+        };
+    }
+
+    if lower.contains("stream idle timeout") {
+        return AppError::ProviderClassified {
+            provider: agent_label.into(),
+            message: format!(
+                "Rejected {method} (ACP error {code}): stream idle timeout.{detail_suffix}"
+            ),
+            kind: ProviderErrorKind::Timeout,
+            retryable: true,
+        };
+    }
+
+    if lower.contains("inline media budget exceeded") {
+        return AppError::ProviderClassified {
+            provider: agent_label.into(),
+            message: format!(
+                "Rejected {method} (ACP error {code}): inline media budget exceeded (limit 30 MiB).{detail_suffix}"
+            ),
+            kind: ProviderErrorKind::InvalidRequest,
+            retryable: false,
+        };
+    }
+
+    if lower.contains("invalid_thinking_signature")
+        || lower.contains("invalid thinking signature")
+        || lower.contains("invalid signature in thinking block")
+    {
+        return AppError::ProviderClassified {
+            provider: agent_label.into(),
+            message: format!(
+                "Rejected {method} (ACP error {code}): invalid thinking signature.{detail_suffix}"
+            ),
+            kind: ProviderErrorKind::InvalidRequest,
             retryable: false,
         };
     }
@@ -4367,6 +4481,66 @@ mod path_tests {
                 assert!(message.contains("Unknown workspace flag"));
             }
             other => panic!("expected config error, got {other:?}"),
+        }
+
+        match classify_peer_error(
+            "Antigravity",
+            "session/prompt",
+            &json!({"code": -32002, "message": "VALIDATION_REQUIRED: verify your account"}),
+            None,
+        ) {
+            AppError::ProviderClassified {
+                kind, retryable, ..
+            } => {
+                assert_eq!(kind, ProviderErrorKind::Authentication);
+                assert!(!retryable);
+            }
+            other => panic!("expected authentication error, got {other:?}"),
+        }
+
+        match classify_peer_error(
+            "Antigravity",
+            "session/prompt",
+            &json!({"code": -32002, "message": "request failed: stream idle timeout"}),
+            None,
+        ) {
+            AppError::ProviderClassified {
+                kind, retryable, ..
+            } => {
+                assert_eq!(kind, ProviderErrorKind::Timeout);
+                assert!(retryable);
+            }
+            other => panic!("expected timeout error, got {other:?}"),
+        }
+
+        match classify_peer_error(
+            "Antigravity",
+            "session/prompt",
+            &json!({"code": -32602, "message": "mediaresolve: request inline media budget exceeded"}),
+            None,
+        ) {
+            AppError::ProviderClassified {
+                kind, retryable, ..
+            } => {
+                assert_eq!(kind, ProviderErrorKind::InvalidRequest);
+                assert!(!retryable);
+            }
+            other => panic!("expected invalid request error, got {other:?}"),
+        }
+
+        match classify_peer_error(
+            "Antigravity",
+            "session/prompt",
+            &json!({"code": -32602, "message": "INVALID_THINKING_SIGNATURE"}),
+            None,
+        ) {
+            AppError::ProviderClassified {
+                kind, retryable, ..
+            } => {
+                assert_eq!(kind, ProviderErrorKind::InvalidRequest);
+                assert!(!retryable);
+            }
+            other => panic!("expected invalid request error, got {other:?}"),
         }
     }
 

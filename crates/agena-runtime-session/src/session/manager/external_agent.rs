@@ -22,6 +22,7 @@ mod lifecycle;
 mod mcp;
 mod options;
 mod prompt;
+mod quota;
 mod state;
 pub(super) mod steering;
 mod transcript;
@@ -227,6 +228,17 @@ impl SessionManager {
             .await
     }
 
+    pub(in crate::session::manager) async fn inspect_external_agent_quota_by_agent(
+        &self,
+        agent: ExternalAgent,
+        refresh: bool,
+    ) -> Result<agena_domain::ExternalAgentQuota, AppError> {
+        let _permit = self.reserve_execution()?;
+        let spec = self.resolve_external_agent(&agent)?;
+        let cancel = self.shutdown.child_token();
+        quota::inspect_quota(&spec, refresh, &cancel).await
+    }
+
     async fn inspect_external_agent_providers_in_cwd(
         &self,
         agent: &ExternalAgent,
@@ -352,6 +364,10 @@ impl SessionManager {
             self.close_idle_external_agent(control.session).await;
             return Err(AppError::ExternalAgentPromptUncertain);
         }
+        if self.is_acp_scope() && opened.link.is_some() && native_resume.is_none() {
+            self.close_idle_external_agent(control.session).await;
+            return Err(AppError::ExternalAgentResumeUnavailable);
+        }
         let spec = self.resolve_external_agent(&agent)?;
         let mut reclaimed = false;
         let mut client = if control_plane::supports_concurrent_control_plane(&spec)
@@ -448,6 +464,25 @@ impl SessionManager {
             // native prefix cache before Agena attaches its prompt and MCP tools.
             session_context.system_prompt.clear();
         }
+        if native_resume.is_none()
+            && input.has_prior_turns()
+            && let Some(handoff) = input
+                .prior_transcript_handoff(&self.kernel().reader, control.session, &facts.sources)
+                .await?
+        {
+            if client
+                .lifecycle_capabilities(&control.cancel)
+                .await?
+                .system_prompt
+            {
+                if !session_context.system_prompt.trim().is_empty() {
+                    session_context.system_prompt.push_str("\n\n");
+                }
+                session_context.system_prompt.push_str(&handoff);
+            } else {
+                blocks.insert(0, serde_json::json!({ "type": "text", "text": handoff }));
+            }
+        }
         if !session_context.system_prompt.trim().is_empty()
             && !client
                 .lifecycle_capabilities(&control.cancel)
@@ -490,11 +525,17 @@ impl SessionManager {
             turn.agena_mcp_injected
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        let open_purpose = if keyed_retry.is_some() {
+        let fresh_open_purpose = if keyed_retry.is_some() {
             acp::OpenPurpose::RetryPrompt
         } else {
             acp::OpenPurpose::Prompt
         };
+        let initial_open_purpose =
+            if reclaimed && native_resume.is_some() && keyed_retry.is_none() {
+                acp::OpenPurpose::ResumeOnly
+            } else {
+                fresh_open_purpose
+            };
         let mut native = None;
         let mut created_new_native = false;
         let mut client = Some(client);
@@ -507,7 +548,7 @@ impl SessionManager {
                     bridge.as_ref().map(mcp::Bridge::descriptor),
                     native_resume.map(|id| (id, &opened.state)),
                     has_images,
-                    open_purpose,
+                    initial_open_purpose,
                     &session_context,
                     &control.cancel,
                 )
@@ -519,7 +560,6 @@ impl SessionManager {
                         && !matches!(
                             error,
                             AppError::Cancelled
-                                | AppError::ExternalAgentResumeUnavailable
                                 | AppError::ProviderClassified {
                                     kind: agena_provider::ProviderErrorKind::Authentication,
                                     ..
@@ -560,7 +600,7 @@ impl SessionManager {
                             bridge.as_ref().map(mcp::Bridge::descriptor),
                             native_resume.map(|id| (id, &opened.state)),
                             has_images,
-                            open_purpose,
+                            fresh_open_purpose,
                             &session_context,
                             &control.cancel,
                         )

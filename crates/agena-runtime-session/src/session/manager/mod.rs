@@ -124,6 +124,11 @@ struct LiveTool {
     /// One tool owns one interaction slot. Concurrent plugin callbacks must
     /// serialize approval and may reuse a grant only within this live call.
     permissions: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
+    /// The model-route media binder for this live model turn. Nested host,
+    /// plugin, and shell-bridge invocations reuse it so media they return is
+    /// attached to the same conversation route instead of losing an active
+    /// model route or failing route validation.
+    media_input_binder: Option<Arc<crate::tool::tool_registry::MediaInputBinder>>,
 }
 type ActiveToolMap = HashMap<(i64, i64), LiveTool>;
 
@@ -182,6 +187,8 @@ struct SessionDispatch {
     execution: tokio::sync::Mutex<()>,
     running: StdMutex<Option<Arc<RunControl>>>,
     tail: StdMutex<std::sync::Weak<RunControl>>,
+    pending_steer_blobs:
+        StdMutex<HashMap<(ExecutionId, RequestId), Vec<agena_storage::kernel::PreparedBlob>>>,
     external_steering: external_agent::steering::Slot,
     external_work: external_agent::cancellation::Slot,
     external_auth: external_agent::auth::StatusSlot,
@@ -206,6 +213,11 @@ impl Drop for RunningExecutionGuard {
         {
             *slot = None;
         }
+        self.dispatch
+            .pending_steer_blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(execution, _), _| *execution != self.control.execution);
     }
 }
 impl SessionDispatch {
@@ -221,6 +233,30 @@ impl SessionDispatch {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+    fn insert_steer_blobs(
+        &self,
+        execution: ExecutionId,
+        steer_id: RequestId,
+        blobs: Vec<agena_storage::kernel::PreparedBlob>,
+    ) {
+        if !blobs.is_empty() {
+            self.pending_steer_blobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert((execution, steer_id), blobs);
+        }
+    }
+    fn take_steer_blobs(
+        &self,
+        execution: ExecutionId,
+        steer_id: RequestId,
+    ) -> Vec<agena_storage::kernel::PreparedBlob> {
+        self.pending_steer_blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(execution, steer_id))
+            .unwrap_or_default()
     }
 }
 impl RunControl {

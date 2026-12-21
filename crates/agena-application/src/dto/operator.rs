@@ -111,6 +111,7 @@ impl OperatorToolResource {
                     id,
                     version: plugin.version.unwrap_or_default(),
                     summary: plugin.summary.unwrap_or_default(),
+                    help: plugin.help.unwrap_or_default(),
                     tags: plugin.tags.iter().map(ToString::to_string).collect(),
                     tool_count,
                 })

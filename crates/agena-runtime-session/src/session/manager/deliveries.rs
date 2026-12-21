@@ -118,14 +118,28 @@ impl SessionManager {
                     .delivery_message(session, &delivery.payload, message)
                     .await?;
                 let text = delivery_text(&delivery.payload)?;
+                let blobs = if delivery.payload.get("kind").and_then(Value::as_str)
+                    == Some("user_steer")
+                    && let Some(steer_id) = delivery
+                        .payload
+                        .get("steer_id")
+                        .and_then(Value::as_str)
+                        .and_then(|raw| raw.parse::<RequestId>().ok())
+                {
+                    self.session_dispatch(session)
+                        .take_steer_blobs(execution, steer_id)
+                } else {
+                    Vec::new()
+                };
                 let request = request_key("consume-delivery", &delivery.id.to_string());
                 persist(|| {
-                    self.kernel().executor.consume_delivery(
+                    self.kernel().executor.consume_delivery_with_blobs(
                         request,
                         session,
                         delivery.id,
                         target,
                         text.clone(),
+                        &blobs,
                     )
                 })
                 .await
@@ -667,19 +681,52 @@ pub(super) fn delivery_text(payload: &Value) -> Result<String, AppError> {
             "completed",
         )?),
         "user_steer" => {
-            let text = payload
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim();
-            if text.is_empty() {
-                return Err(AppError::Config(
-                    "user steering delivery must not be empty".into(),
-                ));
+            if let Some(doc_value) = payload.get("document") {
+                let document: ComposerDocument = serde_json::from_value(doc_value.clone())
+                    .map_err(|error| {
+                        AppError::Config(format!("invalid user steering document: {error}"))
+                    })?;
+                let has_activity = document
+                    .0
+                    .iter()
+                    .any(|node| !matches!(node, agena_domain::ComposerNode::Text { .. }));
+                if !has_activity && document.text().trim().is_empty() {
+                    return Err(AppError::Config(
+                        "user steering delivery must not be empty".into(),
+                    ));
+                }
+                let model_context: Vec<String> = payload
+                    .get("model_context")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| {
+                        AppError::Config(format!("invalid user steering context: {error}"))
+                    })?
+                    .unwrap_or_default();
+                Some(
+                    agena_runtime_contracts::part_content::user_steer_notice_text(
+                        &agena_runtime_contracts::part_content::UserSteerNoticeContent {
+                            document,
+                            model_context,
+                        },
+                    )?,
+                )
+            } else {
+                let text = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                if text.is_empty() {
+                    return Err(AppError::Config(
+                        "user steering delivery must not be empty".into(),
+                    ));
+                }
+                Some(format!(
+                    "[User steering message sent while you were working — prioritize this instruction immediately]\n{text}"
+                ))
             }
-            Some(format!(
-                "[User steering message sent while you were working — prioritize this instruction immediately]\n{text}"
-            ))
         }
         "agent_message" => {
             let sender = delivery_operation_id(payload.get("sender_agent_id")).unwrap_or_default();

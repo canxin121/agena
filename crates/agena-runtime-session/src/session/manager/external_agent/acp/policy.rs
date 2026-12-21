@@ -143,7 +143,11 @@ pub(super) async fn antigravity_cli_default_model(spec: &ResolvedExternalAgent) 
     Some(model.to_owned())
 }
 
-pub(super) fn apply_to_session(agent: &ExternalAgent, params: &mut Value) {
+pub(super) fn apply_to_session(
+    agent: &ExternalAgent,
+    antigravity_version: Option<&str>,
+    params: &mut Value,
+) {
     match agent {
         ExternalAgent::ClaudeCode => {
             if params["mcpServers"]
@@ -163,7 +167,9 @@ pub(super) fn apply_to_session(agent: &ExternalAgent, params: &mut Value) {
                 for server in servers {
                     server["_meta"]["antigravity"]["forceAllToolsEager"] = json!(true);
                 }
-                params["_meta"]["antigravity"]["eagerMcpServers"] = json!(["agena"]);
+                if super::protocol::antigravity_supports_eager_mcp_servers(antigravity_version) {
+                    params["_meta"]["antigravity"]["eagerMcpServers"] = json!(["agena"]);
+                }
             }
         }
         ExternalAgent::Custom(_) => {}

@@ -732,7 +732,7 @@ fn is_passive_acp_state(state: Option<&str>) -> bool {
     }
 }
 
-fn local_view_state_label(view: agena_storage_sqlite::AcpLocalViewState) -> Option<&'static str> {
+fn local_view_state_label(view: &agena_storage_sqlite::AcpLocalViewState) -> Option<&'static str> {
     use agena_domain::SessionStateKind;
     match view.processing_state {
         SessionStateKind::AwaitingInteraction => Some("requires_action"),
@@ -750,10 +750,13 @@ fn apply_local_view_states(
     local_views: &std::collections::HashMap<String, agena_storage_sqlite::AcpLocalViewState>,
 ) {
     for row in sessions {
-        let Some(view) = local_views.get(&row.session.native_id).copied() else {
+        let Some(view) = local_views.get(&row.session.native_id) else {
             continue;
         };
         row.session_id = Some(view.session_id.get());
+        if let Some(manual_title) = view.manual_title.as_ref() {
+            row.session.title = Some(manual_title.clone());
+        }
         if is_passive_acp_state(row.state.as_deref())
             && let Some(local_state) = local_view_state_label(view)
         {
@@ -816,6 +819,7 @@ mod tests {
                 processing_state: SessionStateKind::Failed,
                 running_executions: 0,
                 queued_executions: 0,
+                manual_title: Some("Custom Renamed Title".to_owned()),
             },
         );
         views.insert(
@@ -825,6 +829,7 @@ mod tests {
                 processing_state: SessionStateKind::Failed,
                 running_executions: 0,
                 queued_executions: 0,
+                manual_title: None,
             },
         );
         views.insert(
@@ -834,6 +839,7 @@ mod tests {
                 processing_state: SessionStateKind::AwaitingInteraction,
                 running_executions: 1,
                 queued_executions: 0,
+                manual_title: None,
             },
         );
         views.insert(
@@ -843,6 +849,7 @@ mod tests {
                 processing_state: SessionStateKind::Ready,
                 running_executions: 0,
                 queued_executions: 1,
+                manual_title: None,
             },
         );
         views.insert(
@@ -852,10 +859,19 @@ mod tests {
                 processing_state: SessionStateKind::Ready,
                 running_executions: 0,
                 queued_executions: 0,
+                manual_title: None,
             },
         );
 
         apply_local_view_states(&mut sessions, &views);
+        assert_eq!(
+            sessions[0].session.title.as_deref(),
+            Some("Custom Renamed Title")
+        );
+        assert_eq!(
+            sessions[1].session.title.as_deref(),
+            Some("acp-none-local-failed")
+        );
 
         // ACP active state wins over local state, while session_id is still hydrated.
         assert_eq!(sessions[0].session_id, Some(100));

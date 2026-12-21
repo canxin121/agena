@@ -839,6 +839,20 @@ impl Application {
                                     // banner notices.
                                     continue;
                                 }
+                                DecodedNotice::UserSteer(decoded) => {
+                                    if let Err(error) = decoded {
+                                        tracing::warn!(
+                                            session_id = change.session.get(),
+                                            entry_id = id.get(),
+                                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                                "decode user steering notice for notification aggregation",
+                                                &error,
+                                            ),
+                                            "user steering notice could not be decoded; skipping notification"
+                                        );
+                                    }
+                                    continue;
+                                }
                                 DecodedNotice::StructuredNotice(notice) => notice,
                                 DecodedNotice::Plain(text) => agena_runtime_contracts::NoticePart {
                                     kind: "session_notice".into(),

@@ -346,6 +346,21 @@ impl ApplicationService {
             .map_err(|error| ApplicationError::from_failure(error.failure))
     }
 
+    /// Inspects live usage quota for an external agent backend by id.
+    pub async fn external_agent_quota_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        refresh: bool,
+    ) -> ApplicationResult<agena_domain::ExternalAgentQuota> {
+        let commands = self.session_commands.as_ref().ok_or_else(|| {
+            ApplicationError::internal("Session execution commands are unavailable.")
+        })?;
+        commands
+            .external_agent_quota_by_agent(agent, refresh)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))
+    }
+
     /// Fetches active work status for an external agent session.
     pub async fn external_agent_work(
         &self,

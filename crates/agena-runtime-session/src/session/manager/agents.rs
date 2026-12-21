@@ -384,19 +384,18 @@ impl SessionManager {
         let preparation = self.agent_preparation.lock().await;
         let parent_session_id = session_id(parent.id)?;
         let existing = request.existing;
-        if existing.is_none() {
-            if self
+        if existing.is_none()
+            && self
                 .kernel()
                 .reader
                 .find_agent(parent_session_id, &name)
                 .await
                 .map_err(kernel_error)?
                 .is_some()
-            {
-                return Err(AppError::Config(
-                    "agent name already exists; use agent.followup".into(),
-                ));
-            }
+        {
+            return Err(AppError::Config(
+                "agent name already exists; use agent.followup".into(),
+            ));
         }
         match self
             .check_session_tree_budget(parent_session_id, &state.config)

@@ -405,6 +405,7 @@
 //! | GET | `/agents` | `list_external_agents()` |
 //! | POST | `/agents/{agent}/auth` | `external_agent_auth_by_agent()` |
 //! | GET | `/agents/{agent}/providers` | `external_agent_providers_by_agent()` |
+//! | GET | `/agents/{agent}/quota` | `external_agent_quota_by_agent()` |
 //! | POST | `/workspaces/{workspace_id}/sessions` | `external_agent_workspace()` |
 //! | GET,POST | `/sessions` | `list_sessions()`, `create_session()` |
 //! | GET,PUT,DELETE | `/sessions/{session_id}` | `get_session()`, `replace_session()`, `delete_session()` |

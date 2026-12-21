@@ -351,7 +351,7 @@ impl AcpClient {
         replay.allow_rewind = capabilities.air_rewind;
         let mut params = json!({"cwd": cwd, "sessionId": native_id, "mcpServers": []});
         context.apply(&mut params, capabilities.lifecycle)?;
-        policy::apply_to_session(&self.agent, &mut params);
+        policy::apply_to_session(&self.agent, self.antigravity_version(), &mut params);
         let method = if self.uses_v2() {
             params["replayFrom"] = json!({"type": "start"});
             "session/resume"
@@ -395,10 +395,10 @@ impl AcpClient {
         }
         let mut params = json!({"cwd": cwd, "sessionId": native_id, "mcpServers": []});
         if let Some(cursor) = cursor {
-            params["cursorId"] = json!(cursor);
+            apply_fork_cursor_param(&mut params, cursor);
         }
         context.apply(&mut params, caps)?;
-        policy::apply_to_session(&self.agent, &mut params);
+        policy::apply_to_session(&self.agent, self.antigravity_version(), &mut params);
         self.prepare_provider_routes(cancel).await?;
         self.apply_initial_config_options(cwd, &mut params, context, cancel)
             .await?;
@@ -484,7 +484,7 @@ impl AcpClient {
         };
         let mut params = json!({"cwd": cwd, "sessionId": native_id, "mcpServers": []});
         context.apply(&mut params, caps.lifecycle)?;
-        policy::apply_to_session(&self.agent, &mut params);
+        policy::apply_to_session(&self.agent, self.antigravity_version(), &mut params);
         self.prepare_provider_routes(cancel).await?;
         self.lifecycle_request(method, params, SessionUpdates::Ignore, cancel)
             .await?;
@@ -703,6 +703,18 @@ pub(super) fn next_cursor(response: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn apply_fork_cursor_param(params: &mut Value, cursor: &str) {
+    if let Some(message_id) = cursor.strip_prefix(cursors::ANTIGRAVITY_FORK_MESSAGE_PREFIX)
+        && !message_id.is_empty()
+    {
+        params["_meta"]["jetbrains"]["air"]["fork"] = json!({
+            "messageId": message_id,
+        });
+    } else {
+        params["cursorId"] = json!(cursor);
+    }
+}
+
 pub(in crate::session::manager::external_agent) fn bounded_title(value: &Value) -> Option<String> {
     let title = value.as_str()?.trim();
     if title.is_empty() || title.chars().any(char::is_control) {
@@ -773,5 +785,21 @@ mod tests {
             row_state(&json!({ "sessionId": "s1", "cwd": "/repo" })),
             None
         );
+    }
+
+    #[test]
+    fn apply_fork_cursor_param_translates_antigravity_message_cursor() {
+        let mut agy_params = json!({"cwd": "/repo", "sessionId": "s1", "mcpServers": []});
+        apply_fork_cursor_param(&mut agy_params, "antigravity-message:step-7");
+        assert!(agy_params.get("cursorId").is_none());
+        assert_eq!(
+            agy_params["_meta"]["jetbrains"]["air"]["fork"]["messageId"],
+            "step-7"
+        );
+
+        let mut standard_params = json!({"cwd": "/repo", "sessionId": "s1", "mcpServers": []});
+        apply_fork_cursor_param(&mut standard_params, "cur-99");
+        assert_eq!(standard_params["cursorId"], "cur-99");
+        assert!(standard_params.get("_meta").is_none());
     }
 }

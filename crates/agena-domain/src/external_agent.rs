@@ -307,6 +307,42 @@ pub struct ExternalAgentProviderTarget {
     pub base_url: String,
 }
 
+/// Live usage and rate-limit quota snapshot reported by an external ACP agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExternalAgentQuota {
+    pub supported: bool,
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<ExternalAgentQuotaGroup>,
+}
+
+/// One model-family quota group reported by an external ACP agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExternalAgentQuotaGroup {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub buckets: Vec<ExternalAgentQuotaBucket>,
+}
+
+/// One rolling rate-limit window bucket within an [`ExternalAgentQuotaGroup`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExternalAgentQuotaBucket {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub window: String,
+    pub remaining_fraction: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_time: Option<String>,
+}
+
 /// Category of a configurable option exposed by an external ACP agent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

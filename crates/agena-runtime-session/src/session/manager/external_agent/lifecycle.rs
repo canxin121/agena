@@ -14,7 +14,8 @@ use super::*;
 
 mod index;
 
-static NATIVE_REPLAYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static NATIVE_REPLAYS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+const NATIVE_REPLAY_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 type NativeReplayKey = (PathBuf, String, String);
 type NativeReplayLocks = StdMutex<HashMap<NativeReplayKey, Weak<tokio::sync::Mutex<()>>>>;
 static NATIVE_REPLAY_LOCKS: LazyLock<NativeReplayLocks> = LazyLock::new(Default::default);
@@ -362,11 +363,17 @@ impl SessionManager {
             None
         };
         let _replay_slot = if native.is_some() {
-            Some(
-                NATIVE_REPLAYS
-                    .try_acquire()
-                    .map_err(|_| AppError::PersistenceBusy)?,
-            )
+            let permit = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                acquired = tokio::time::timeout(NATIVE_REPLAY_WAIT_TIMEOUT, NATIVE_REPLAYS.acquire()) => {
+                    match acquired {
+                        Ok(Ok(permit)) => permit,
+                        Ok(Err(_)) | Err(_) => return Err(AppError::PersistenceBusy),
+                    }
+                }
+            };
+            Some(permit)
         } else {
             None
         };

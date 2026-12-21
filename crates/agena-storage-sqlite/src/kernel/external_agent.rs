@@ -29,7 +29,7 @@ pub(super) fn validate_link(link: &ExternalAgentLink) -> Result<()> {
 }
 
 /// Local Agena session view state associated with an external ACP session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpLocalViewState {
     /// Local Agena session ID linked to the native ACP session.
     pub session_id: SessionId,
@@ -39,6 +39,9 @@ pub struct AcpLocalViewState {
     pub running_executions: u64,
     /// Number of queued executions waiting to run in the local session.
     pub queued_executions: u64,
+    /// User-assigned manual title stored locally in Agena when the native
+    /// agent does not support `session/set_title` (or when renamed locally).
+    pub manual_title: Option<String>,
 }
 
 /// All native bindings are written in the serialized kernel transaction so
@@ -81,6 +84,8 @@ pub(super) async fn workspace_view_states(
 ) -> Result<std::collections::HashMap<String, AcpLocalViewState>> {
     let rows = sqlx::query(
         "SELECT s.id,
+                s.title,
+                json_extract(s.configuration_json,'$.title_state.source') AS title_source,
                 COALESCE(json_extract(s.configuration_json,'$.external_agent_link.native_id'),
                          json_extract(s.configuration_json,'$.external_agent_resume.native_id')) AS native_id,
                 t.processing_state,
@@ -125,6 +130,12 @@ pub(super) async fn workspace_view_states(
             .try_get::<i64, _>("queued_executions")
             .map_err(storage)?
             .max(0) as u64;
+        let title_source: Option<String> = row.try_get("title_source").map_err(storage)?;
+        let title: Option<String> = row.try_get("title").map_err(storage)?;
+        let manual_title = (title_source.as_deref() == Some("manual"))
+            .then_some(title)
+            .flatten()
+            .filter(|value| !value.trim().is_empty());
         map.insert(
             native_id,
             AcpLocalViewState {
@@ -132,6 +143,7 @@ pub(super) async fn workspace_view_states(
                 processing_state,
                 running_executions,
                 queued_executions,
+                manual_title,
             },
         );
     }
@@ -869,7 +881,7 @@ pub(super) async fn scan_round_continuity(
             } else if kind == "user"
                 && matches!(
                     execution_phase,
-                    ExecutionPhase::Failed | ExecutionPhase::Cancelled
+                    ExecutionPhase::Failed | ExecutionPhase::Cancelled | ExecutionPhase::Interrupted
                 )
             {
                 self.failed_users_before_msg.insert(id);
@@ -1007,7 +1019,9 @@ pub(super) async fn scan_round_continuity(
                         || (kind == "user"
                             && matches!(
                                 execution_phase,
-                                ExecutionPhase::Failed | ExecutionPhase::Cancelled
+                                ExecutionPhase::Failed
+                                    | ExecutionPhase::Cancelled
+                                    | ExecutionPhase::Interrupted
                             ));
                     if !follows {
                         self.prev_after_ok = false;
@@ -1029,7 +1043,9 @@ pub(super) async fn scan_round_continuity(
                         || (kind == "user"
                             && matches!(
                                 execution_phase,
-                                ExecutionPhase::Failed | ExecutionPhase::Cancelled
+                                ExecutionPhase::Failed
+                                    | ExecutionPhase::Cancelled
+                                    | ExecutionPhase::Interrupted
                             ));
                     if !follows {
                         self.pend_after_ok = false;
@@ -1083,50 +1099,42 @@ pub(super) async fn scan_round_continuity(
         }
     }
 
+    // Order entries by logical turn (`COALESCE(e.message_id, e.id)`) while
+    // preserving segment order within each turn. When a user queues a follow-up
+    // message while the previous turn is still streaming, the queued user entry
+    // is physically appended before the previous turn's trailing entries;
+    // logical turn ordering keeps the previous turn's output ahead of the
+    // queued message so continuity checks and SHA-256 resume signatures stay
+    // aligned for both the queued turn and subsequent turns.
     let segment_sql = format!(
         "SELECT {CONTINUITY_SELECT_COLS}
-         FROM agena_segment_entries m
+         FROM agena_session_segments s
+         JOIN agena_segment_entries m
+           ON m.segment_id=s.segment_id
+          AND m.ordinal>=CASE
+                WHEN ?2 IS NOT NULL AND s.sequence=?2 THEN MAX(s.first_ordinal,?3)
+                ELSE s.first_ordinal
+              END
+          AND m.ordinal<s.end_ordinal
          JOIN agena_entries e ON e.id=m.entry_id
          {CONTINUITY_JOINS}
-         WHERE m.segment_id=?2 AND m.ordinal>=?3 AND m.ordinal<?4
-         ORDER BY m.ordinal"
+         WHERE s.session_id=?1
+           AND s.sequence>=?4
+           AND COALESCE(e.message_id,e.id)<=?5
+         ORDER BY COALESCE(e.message_id,e.id),s.sequence,m.ordinal"
     );
-    let mut after = through_sequence.unwrap_or(0);
-    loop {
-        let segments = sqlx::query(
-            "SELECT sequence,segment_id,first_ordinal,end_ordinal FROM agena_session_segments WHERE session_id=? AND sequence>=? ORDER BY sequence LIMIT 64",
-        )
-        .bind(session.get())
-        .bind(after)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(sql_error)?;
-        if segments.is_empty() {
-            break;
-        }
-        for segment in segments {
-            let sequence: i64 = segment.try_get("sequence").map_err(storage)?;
-            let mut first: i64 = segment.try_get("first_ordinal").map_err(storage)?;
-            if Some(sequence) == through_sequence {
-                first = first.max(through_ordinal.unwrap_or(-1) + 1);
-            }
-            let end: i64 = segment.try_get("end_ordinal").map_err(storage)?;
-            if first < end {
-                let rows = sqlx::query(&segment_sql)
-                    .bind(session.get())
-                    .bind(segment.try_get::<i64, _>("segment_id").map_err(storage)?)
-                    .bind(first)
-                    .bind(end)
-                    .fetch_all(&mut *connection)
-                    .await
-                    .map_err(sql_error)?;
-                for row in &rows {
-                    state.process_row(row, false)?;
-                }
-            }
-            after = sequence
-                .checked_add(1)
-                .ok_or_else(|| storage("prompt sequence overflow"))?;
+    {
+        use futures_util::TryStreamExt;
+
+        let mut rows = sqlx::query(&segment_sql)
+            .bind(session.get())
+            .bind(through_sequence)
+            .bind(through_ordinal.unwrap_or(-1).saturating_add(1))
+            .bind(through_sequence.unwrap_or(0))
+            .bind(message.get())
+            .fetch(&mut *connection);
+        while let Some(row) = rows.try_next().await.map_err(sql_error)? {
+            state.process_row(&row, false)?;
         }
     }
 
@@ -1168,4 +1176,92 @@ pub(super) async fn scan_round_continuity(
             pending_signature,
         },
     })
+}
+
+/// Computes the current external-agent history anchor tail for `session`,
+/// matching the exact filtering and failed/cancelled/interrupted user skipping
+/// used by `scan_round_continuity`.
+pub(super) async fn current_anchor_tail(
+    connection: &mut SqliteConnection,
+    session: SessionId,
+) -> Result<Option<EntryId>> {
+    use futures_util::TryStreamExt;
+
+    let window_state = sqlx::query(
+        "SELECT checkpoint_entry_id,through_sequence,through_ordinal FROM agena_prompt_windows WHERE session_id=?",
+    )
+    .bind(session.get())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(sql_error)?
+    .ok_or_else(|| KernelError::NotFound("prompt window".into()))?;
+    let checkpoint: Option<i64> = window_state
+        .try_get("checkpoint_entry_id")
+        .map_err(storage)?;
+    let through_sequence: Option<i64> =
+        window_state.try_get("through_sequence").map_err(storage)?;
+    let through_ordinal: Option<i64> = window_state.try_get("through_ordinal").map_err(storage)?;
+
+    let mut failed_users = std::collections::HashSet::new();
+    let mut anchor_tail = checkpoint.map(EntryId::try_from).transpose().map_err(storage)?;
+
+    let segment_sql = format!(
+        "SELECT {CONTINUITY_SELECT_COLS}
+         FROM agena_session_segments s
+         JOIN agena_segment_entries m
+           ON m.segment_id=s.segment_id
+          AND m.ordinal>=CASE
+                WHEN ?2 IS NOT NULL AND s.sequence=?2 THEN MAX(s.first_ordinal,?3)
+                ELSE s.first_ordinal
+              END
+          AND m.ordinal<s.end_ordinal
+         JOIN agena_entries e ON e.id=m.entry_id
+         {CONTINUITY_JOINS}
+         WHERE s.session_id=?1
+           AND s.sequence>=?4
+         ORDER BY COALESCE(e.message_id,e.id),s.sequence,m.ordinal"
+    );
+    let mut rows = sqlx::query(&segment_sql)
+        .bind(session.get())
+        .bind(through_sequence)
+        .bind(through_ordinal.unwrap_or(-1).saturating_add(1))
+        .bind(through_sequence.unwrap_or(0))
+        .fetch(&mut *connection);
+    while let Some(row) = rows.try_next().await.map_err(sql_error)? {
+        let id_raw: i64 = row.try_get("id").map_err(storage)?;
+        let kind: &str = row.try_get("kind").map_err(storage)?;
+        let msg_id_raw: i64 = row.try_get("message_id").map_err(storage)?;
+        let execution_phase_str: &str = row.try_get("execution_phase").map_err(storage)?;
+        let execution_purpose: &str = row.try_get("execution_purpose").map_err(storage)?;
+        if kind == "notice" && id_raw == msg_id_raw && execution_purpose == "compaction" {
+            continue;
+        }
+        let ever_started: bool = row.try_get("ever_started").map_err(storage)?;
+        if kind == "user" && execution_phase_str == "cancelled" && !ever_started {
+            continue;
+        }
+        let round_phase: Option<&str> = row.try_get("round_phase").map_err(storage)?;
+        let compaction_round: Option<i64> = row.try_get("compaction_round").map_err(storage)?;
+        if kind == "compaction"
+            || (kind != "notice"
+                && (compaction_round.is_some()
+                    || matches!(round_phase, Some("failed" | "interrupted"))))
+        {
+            continue;
+        }
+        let id = EntryId::try_from(id_raw).map_err(storage)?;
+        let msg_id = EntryId::try_from(msg_id_raw).map_err(storage)?;
+        let execution_phase: ExecutionPhase = decode(&encode(&execution_phase_str)?)?;
+        if kind == "user"
+            && matches!(
+                execution_phase,
+                ExecutionPhase::Failed | ExecutionPhase::Cancelled | ExecutionPhase::Interrupted
+            )
+        {
+            failed_users.insert(id);
+        } else if !(kind == "notice" && failed_users.contains(&msg_id)) {
+            anchor_tail = Some(id);
+        }
+    }
+    Ok(anchor_tail)
 }

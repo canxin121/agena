@@ -146,6 +146,12 @@ pub trait SessionExecutionCommandService: Send + Sync {
         agent: agena_domain::ExternalAgent,
     ) -> Result<agena_domain::ExternalAgentProviders, SessionExecutionCommandError>;
 
+    async fn external_agent_quota_by_agent(
+        &self,
+        agent: agena_domain::ExternalAgent,
+        refresh: bool,
+    ) -> Result<agena_domain::ExternalAgentQuota, SessionExecutionCommandError>;
+
     async fn external_agent_work(
         &self,
         session_id: i64,

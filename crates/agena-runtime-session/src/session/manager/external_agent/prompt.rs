@@ -33,8 +33,14 @@ impl<'a> TurnInput<'a> {
         execution: &ExecutionView,
         continuity: Option<agena_storage::kernel::ExternalAgentRoundContinuity>,
     ) -> Result<Self, AppError> {
-        let message_index = facts
-            .entries
+        let mut ordered: Vec<&'a PromptEntry> = facts.entries.iter().collect();
+        let checkpoint_prefix = usize::from(
+            ordered
+                .first()
+                .is_some_and(|entry| matches!(entry.entry.payload, EntryPayload::Compaction { .. })),
+        );
+        ordered[checkpoint_prefix..].sort_by_key(|entry| entry.entry.message_id);
+        let message_index = ordered
             .iter()
             .position(|entry| entry.entry.id == execution.message_id);
         let Some(EntryPayload::User {
@@ -42,7 +48,7 @@ impl<'a> TurnInput<'a> {
             author,
             origin,
             ..
-        }) = message_index.map(|index| &facts.entries[index].entry.payload)
+        }) = message_index.map(|index| &ordered[index].entry.payload)
         else {
             return Err(AppError::Config(
                 "Send a user message to start an external agent turn.".into(),
@@ -58,7 +64,7 @@ impl<'a> TurnInput<'a> {
                 // native context. Preserve the original cut when retrying it, and
                 // skip any earlier failed/cancelled user messages that never
                 // committed a native round.
-                facts.entries[index + 1..]
+                ordered[index + 1..]
                     .iter()
                     .all(|entry| {
                         entry.entry.message_id == execution.message_id
@@ -66,7 +72,7 @@ impl<'a> TurnInput<'a> {
                     })
                     .then(|| {
                         let mut failed_users = BTreeSet::new();
-                        let tail = facts.entries[..index].iter().rev().find_map(|entry| {
+                        let tail = ordered[..index].iter().rev().find_map(|entry| {
                             if matches!(entry.entry.payload, EntryPayload::Notice { .. })
                                 && failed_users.contains(&entry.entry.message_id)
                             {
@@ -75,7 +81,9 @@ impl<'a> TurnInput<'a> {
                             if matches!(entry.entry.payload, EntryPayload::User { .. })
                                 && matches!(
                                     entry.entry.execution_phase,
-                                    ExecutionPhase::Failed | ExecutionPhase::Cancelled
+                                    ExecutionPhase::Failed
+                                        | ExecutionPhase::Cancelled
+                                        | ExecutionPhase::Interrupted
                                 )
                             {
                                 failed_users.insert(entry.entry.id);
@@ -88,9 +96,8 @@ impl<'a> TurnInput<'a> {
             })
         };
         Ok(Self {
-            entries: facts
-                .entries
-                .iter()
+            entries: ordered
+                .into_iter()
                 .filter(|entry| !matches!(entry.entry.payload, EntryPayload::Notice { .. }))
                 .collect(),
             structured: facts
@@ -226,128 +233,19 @@ impl<'a> TurnInput<'a> {
         cwd: &std::path::Path,
         capabilities: PromptCapabilities,
     ) -> Result<(Vec<Value>, Vec<ReadLease>), AppError> {
-        let mut blocks = Vec::new();
-        let mut media_leases = Vec::new();
-        let mut text = String::new();
-        for node in &self.document.0 {
-            let activity = match node {
-                ComposerNode::Text { text: chunk } => {
-                    text.push_str(chunk);
-                    continue;
-                }
-                ComposerNode::Activity { activity } => activity,
-            };
-            if !text.is_empty() {
-                blocks.push(text_block(std::mem::take(&mut text)));
-            }
-            let block = match &activity.payload {
-                ActivityPayload::Resource(resource)
-                    if resource.delivery == ResourceDelivery::ModelInput =>
-                {
-                    let direct_type = match resource.kind {
-                        ResourceKind::Image if capabilities.image => Some("image"),
-                        ResourceKind::Audio if capabilities.audio => Some("audio"),
-                        ResourceKind::Image => {
-                            return Err(AppError::Config(format!(
-                                "{} does not support image input over ACP. Send the image as a project file reference.",
-                                agent.label(),
-                            )));
-                        }
-                        ResourceKind::Audio => {
-                            return Err(AppError::Config(format!(
-                                "{} does not support audio input over ACP. Send the audio as a project file reference.",
-                                agent.label(),
-                            )));
-                        }
-                        _ if capabilities.embedded_context => None,
-                        _ => {
-                            return Err(AppError::Config(format!(
-                                "{} does not support embedded ACP resources. Send a project file reference.",
-                                agent.label(),
-                            )));
-                        }
-                    };
-                    let hydrated = media::hydrate(
-                        reader,
-                        session,
-                        self.message,
-                        resource,
-                        model,
-                        run_read_budget(),
-                    )
-                    .await
-                    .map_err(kernel_error)?;
-                    let data = match hydrated.attachment.source {
-                        CompletionInputAttachmentSource::ProviderData { data, .. } => data,
-                        CompletionInputAttachmentSource::Unavailable { reason } => {
-                            return Err(AppError::Config(format!(
-                                "The attachment is unavailable because {reason}."
-                            )));
-                        }
-                        _ => {
-                            return Err(AppError::Internal(
-                                "expected stored ACP attachment bytes".into(),
-                            ));
-                        }
-                    };
-                    media_leases.extend(hydrated.lease);
-                    if let Some(kind) = direct_type {
-                        json!({"type":kind,"mimeType":hydrated.attachment.mime,"data":data})
-                    } else {
-                        let uri = format!("agena:attachment/{}", activity.id);
-                        embedded_resource(uri, &hydrated.attachment.mime, data)
-                    }
-                }
-                ActivityPayload::Resource(resource) => {
-                    let uri = match &resource.reference {
-                        ResourceReference::WorkspacePath { path } => {
-                            url::Url::from_file_path(cwd.join(path))
-                                .map_err(|_| {
-                                    AppError::Config(
-                                        "The project file reference has no valid URI.".into(),
-                                    )
-                                })?
-                                .to_string()
-                        }
-                        ResourceReference::Url { url } => url::Url::parse(url)
-                            .map_err(|_| {
-                                AppError::Config(
-                                    "The attachment reference has no valid URI.".into(),
-                                )
-                            })?
-                            .to_string(),
-                        _ => unreachable!("external agent document was validated"),
-                    };
-                    let mut block = json!({"type":"resource_link","name":resource.name,"uri":uri});
-                    if let Some(mime) = &resource.media_type {
-                        block["mimeType"] = json!(mime);
-                    }
-                    if let Some(size) = resource.size_bytes {
-                        block["size"] = json!(size);
-                    }
-                    block
-                }
-                ActivityPayload::SkillReference(skill) => {
-                    if let Some(owner) = &skill.external_agent {
-                        if owner != &agent || !capabilities.skill {
-                            return Err(AppError::Config(
-                                "The current ACP agent does not accept this native Skill reference.".into(),
-                            ));
-                        }
-                        json!({"type":"skill", "name":skill.name})
-                    } else {
-                        text_block(skill.model_context_text())
-                    }
-                }
-                ActivityPayload::TextArtifact(artifact) => text_block(artifact.text.clone()),
-                _ => unreachable!("external agent document was validated"),
-            };
-            blocks.push(block);
-        }
-        if !text.is_empty() {
-            blocks.push(text_block(text));
-        }
-        Ok((blocks, media_leases))
+        blocks_for_document(
+            MediaSource::Entry {
+                reader,
+                entry: self.message,
+            },
+            session,
+            self.document,
+            model,
+            agent,
+            cwd,
+            capabilities,
+        )
+        .await
     }
 
     pub(super) fn has_prior_turns(&self) -> bool {
@@ -359,6 +257,346 @@ impl<'a> TurnInput<'a> {
                 && matches!(entry.entry.payload, EntryPayload::User { .. })
         })
     }
+
+    /// Build a bounded transcript handoff of surviving turns prior to `self.message`.
+    ///
+    /// Used when an external agent session starts a fresh native `session/new`
+    /// with surviving Agena history (for example after a local rewind or fork on
+    /// an agent like Antigravity that lacks native `_session/rewind` or message-level
+    /// fork cursors).
+    pub(super) async fn prior_transcript_handoff(
+        &self,
+        reader: &KernelReader,
+        session: SessionId,
+        sources: &[agena_storage::kernel::ContentStreamView],
+    ) -> Result<Option<String>, AppError> {
+        let Some(current_pos) = self
+            .entries
+            .iter()
+            .position(|entry| entry.entry.id == self.message)
+        else {
+            return Ok(None);
+        };
+        if current_pos == 0 {
+            return Ok(None);
+        }
+        let source_map: std::collections::HashMap<ContentId, &agena_storage::kernel::ContentStreamView> =
+            sources.iter().map(|stream| (stream.id, stream)).collect();
+        let mut turns = Vec::new();
+        for entry in &self.entries[..current_pos] {
+            match &entry.entry.payload {
+                EntryPayload::Compaction { summary, .. } => {
+                    if let Some(stream) = source_map.get(summary) {
+                        let text = read_stream_text_bounded(reader, session, stream, 8_192).await?;
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            turns.push(format!("[Compacted earlier conversation summary]\n{trimmed}"));
+                        }
+                    }
+                }
+                EntryPayload::User { document, .. } => {
+                    if matches!(
+                        entry.entry.execution_phase,
+                        ExecutionPhase::Failed
+                            | ExecutionPhase::Cancelled
+                            | ExecutionPhase::Interrupted
+                    ) {
+                        continue;
+                    }
+                    let rendered = render_handoff_user_document(document);
+                    if !rendered.is_empty() {
+                        turns.push(format!("User:\n{rendered}"));
+                    }
+                }
+                EntryPayload::Text { content_id } => {
+                    if let Some(stream) = source_map.get(content_id) {
+                        let text = read_stream_text_bounded(reader, session, stream, 8_192).await?;
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            turns.push(format!("Assistant:\n{trimmed}"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(format_prior_transcript_handoff(&turns))
+    }
+}
+
+const PRIOR_TRANSCRIPT_HANDOFF_MAX_CHARS: usize = 24_000;
+
+fn render_handoff_user_document(document: &ComposerDocument) -> String {
+    let mut out = String::new();
+    for node in &document.0 {
+        match node {
+            ComposerNode::Text { text } => out.push_str(text),
+            ComposerNode::Activity { activity } => {
+                if let ActivityPayload::Resource(resource) = &activity.payload {
+                    let label = if resource.name.trim().is_empty() {
+                        "attachment"
+                    } else {
+                        resource.name.trim()
+                    };
+                    if !out.is_empty() && !out.ends_with('\n') && !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    out.push_str(&format!("[attachment: {label}]"));
+                }
+            }
+        }
+    }
+    out.trim().to_owned()
+}
+
+async fn read_stream_text_bounded(
+    reader: &KernelReader,
+    session: SessionId,
+    head: &agena_storage::kernel::ContentStreamView,
+    max_bytes: usize,
+) -> Result<String, AppError> {
+    let start = head.retained_start;
+    let available = usize::try_from(head.committed.saturating_sub(start)).unwrap_or(0);
+    let count = available.min(max_bytes);
+    if count == 0 {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::with_capacity(count);
+    let mut cursor = agena_storage::kernel::TextCursor {
+        content: head.id,
+        epoch: head.epoch,
+        offset: start,
+    };
+    while bytes.len() < count {
+        let page = reader
+            .text_range_at(
+                session,
+                head,
+                Some(cursor),
+                (count - bytes.len()).clamp(1, 64 * 1024),
+            )
+            .await
+            .map_err(kernel_error)?;
+        if page.next.offset <= cursor.offset {
+            break;
+        }
+        bytes.extend_from_slice(&page.bytes);
+        cursor = page.next;
+    }
+    if count < available
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if count < available {
+        text.push_str("\n...[truncated]");
+    }
+    Ok(text)
+}
+
+fn format_prior_transcript_handoff(turns: &[String]) -> Option<String> {
+    if turns.is_empty() {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut total_chars = 0usize;
+    let mut omitted = 0usize;
+    for turn in turns.iter().rev() {
+        let turn_chars = turn.chars().count();
+        if !kept.is_empty() && total_chars + turn_chars + 2 > PRIOR_TRANSCRIPT_HANDOFF_MAX_CHARS {
+            omitted += 1;
+            continue;
+        }
+        let clipped = if turn_chars > PRIOR_TRANSCRIPT_HANDOFF_MAX_CHARS {
+            let mut s: String = turn
+                .chars()
+                .take(PRIOR_TRANSCRIPT_HANDOFF_MAX_CHARS)
+                .collect();
+            s.push_str("\n...[truncated]");
+            s
+        } else {
+            turn.clone()
+        };
+        total_chars += clipped.chars().count() + 2;
+        kept.push(clipped);
+    }
+    kept.reverse();
+    let mut body = String::from(
+        "<prior_conversation_history>\n\
+         The user branched or rewound this conversation to the point below. \
+         Treat these prior turns as the exact established conversation history and continue seamlessly from them without mentioning this handoff wrapper.\n\n",
+    );
+    if omitted > 0 {
+        body.push_str(&format!("[... {omitted} earlier turn(s) omitted ...]\n\n"));
+    }
+    body.push_str(&kept.join("\n\n"));
+    body.push_str("\n</prior_conversation_history>");
+    Some(body)
+}
+
+enum MediaSource<'a> {
+    Entry {
+        reader: &'a KernelReader,
+        entry: EntryId,
+    },
+    Prepared(&'a [agena_storage::kernel::PreparedBlob]),
+}
+
+pub(super) async fn blocks_for_prepared_document(
+    session: SessionId,
+    document: &ComposerDocument,
+    blobs: &[agena_storage::kernel::PreparedBlob],
+    model: &ModelRef,
+    agent: ExternalAgent,
+    cwd: &std::path::Path,
+    capabilities: PromptCapabilities,
+) -> Result<(Vec<Value>, Vec<ReadLease>), AppError> {
+    blocks_for_document(
+        MediaSource::Prepared(blobs),
+        session,
+        document,
+        model,
+        agent,
+        cwd,
+        capabilities,
+    )
+    .await
+}
+
+async fn blocks_for_document(
+    source: MediaSource<'_>,
+    session: SessionId,
+    document: &ComposerDocument,
+    model: &ModelRef,
+    agent: ExternalAgent,
+    cwd: &std::path::Path,
+    capabilities: PromptCapabilities,
+) -> Result<(Vec<Value>, Vec<ReadLease>), AppError> {
+    let mut blocks = Vec::new();
+    let mut media_leases = Vec::new();
+    let mut text = String::new();
+    for node in &document.0 {
+        let activity = match node {
+            ComposerNode::Text { text: chunk } => {
+                text.push_str(chunk);
+                continue;
+            }
+            ComposerNode::Activity { activity } => activity,
+        };
+        if !text.is_empty() {
+            blocks.push(text_block(std::mem::take(&mut text)));
+        }
+        let block = match &activity.payload {
+            ActivityPayload::Resource(resource)
+                if resource.delivery == ResourceDelivery::ModelInput =>
+            {
+                let direct_type = match resource.kind {
+                    ResourceKind::Image if capabilities.image => Some("image"),
+                    ResourceKind::Audio if capabilities.audio => Some("audio"),
+                    ResourceKind::Image => {
+                        return Err(AppError::Config(format!(
+                            "{} does not support image input over ACP. Send the image as a project file reference.",
+                            agent.label(),
+                        )));
+                    }
+                    ResourceKind::Audio => {
+                        return Err(AppError::Config(format!(
+                            "{} does not support audio input over ACP. Send the audio as a project file reference.",
+                            agent.label(),
+                        )));
+                    }
+                    _ if capabilities.embedded_context => None,
+                    _ => {
+                        return Err(AppError::Config(format!(
+                            "{} does not support embedded ACP resources. Send a project file reference.",
+                            agent.label(),
+                        )));
+                    }
+                };
+                let hydrated = match source {
+                    MediaSource::Entry { reader, entry } => {
+                        media::hydrate(reader, session, entry, resource, model, run_read_budget())
+                            .await
+                            .map_err(kernel_error)?
+                    }
+                    MediaSource::Prepared(blobs) => {
+                        media::hydrate_prepared(session, blobs, resource, model, run_read_budget())
+                            .await
+                            .map_err(kernel_error)?
+                    }
+                };
+                let data = match hydrated.attachment.source {
+                    CompletionInputAttachmentSource::ProviderData { data, .. } => data,
+                    CompletionInputAttachmentSource::Unavailable { reason } => {
+                        return Err(AppError::Config(format!(
+                            "The attachment is unavailable because {reason}."
+                        )));
+                    }
+                    _ => {
+                        return Err(AppError::Internal(
+                            "expected stored ACP attachment bytes".into(),
+                        ));
+                    }
+                };
+                media_leases.extend(hydrated.lease);
+                if let Some(kind) = direct_type {
+                    json!({"type":kind,"mimeType":hydrated.attachment.mime,"data":data})
+                } else {
+                    let uri = format!("agena:attachment/{}", activity.id);
+                    embedded_resource(uri, &hydrated.attachment.mime, data)
+                }
+            }
+            ActivityPayload::Resource(resource) => {
+                let uri = match &resource.reference {
+                    ResourceReference::WorkspacePath { path } => {
+                        url::Url::from_file_path(cwd.join(path))
+                            .map_err(|_| {
+                                AppError::Config(
+                                    "The project file reference has no valid URI.".into(),
+                                )
+                            })?
+                            .to_string()
+                    }
+                    ResourceReference::Url { url } => url::Url::parse(url)
+                        .map_err(|_| {
+                            AppError::Config("The attachment reference has no valid URI.".into())
+                        })?
+                        .to_string(),
+                    _ => unreachable!("external agent document was validated"),
+                };
+                let mut block = json!({"type":"resource_link","name":resource.name,"uri":uri});
+                if let Some(mime) = &resource.media_type {
+                    block["mimeType"] = json!(mime);
+                }
+                if let Some(size) = resource.size_bytes {
+                    block["size"] = json!(size);
+                }
+                block
+            }
+            ActivityPayload::SkillReference(skill) => {
+                if let Some(owner) = &skill.external_agent {
+                    if owner != &agent || !capabilities.skill {
+                        return Err(AppError::Config(
+                            "The current ACP agent does not accept this native Skill reference."
+                                .into(),
+                        ));
+                    }
+                    json!({"type":"skill", "name":skill.name})
+                } else {
+                    text_block(skill.model_context_text())
+                }
+            }
+            ActivityPayload::TextArtifact(artifact) => text_block(artifact.text.clone()),
+            _ => unreachable!("external agent document was validated"),
+        };
+        blocks.push(block);
+    }
+    if !text.is_empty() {
+        blocks.push(text_block(text));
+    }
+    Ok((blocks, media_leases))
 }
 
 fn embedded_resource(uri: String, mime: &str, data: String) -> Value {
@@ -460,7 +698,7 @@ fn follows_native_round(entry: &PromptEntry, round: RoundId) -> bool {
     entry.round_id == Some(round)
         || (matches!(
             entry.entry.execution_phase,
-            ExecutionPhase::Failed | ExecutionPhase::Cancelled
+            ExecutionPhase::Failed | ExecutionPhase::Cancelled | ExecutionPhase::Interrupted
         ) && matches!(entry.entry.payload, EntryPayload::User { .. }))
 }
 
@@ -541,5 +779,27 @@ mod tests {
         let routed = route_command(&mut blocks, &[], PromptCapabilities::default()).unwrap();
         assert!(routed);
         assert_eq!(blocks, vec![json!({"type": "text", "text": "/compact"})]);
+    }
+
+    #[test]
+    fn format_prior_transcript_handoff_preserves_recent_turns_and_bounds_size() {
+        assert_eq!(format_prior_transcript_handoff(&[]), None);
+
+        let turns = vec![
+            "User:\nRemember token ALPHA-123".to_owned(),
+            "Assistant:\nNoted ALPHA-123.".to_owned(),
+        ];
+        let handoff = format_prior_transcript_handoff(&turns).expect("handoff expected");
+        assert!(handoff.contains("<prior_conversation_history>"));
+        assert!(handoff.contains("Remember token ALPHA-123"));
+        assert!(handoff.contains("Noted ALPHA-123."));
+        assert!(handoff.contains("</prior_conversation_history>"));
+
+        let huge_early = format!("User:\n{}", "x".repeat(PRIOR_TRANSCRIPT_HANDOFF_MAX_CHARS));
+        let recent = "Assistant:\nLatest surviving answer.".to_owned();
+        let bounded = format_prior_transcript_handoff(&[huge_early, recent])
+            .expect("bounded handoff expected");
+        assert!(bounded.contains("1 earlier turn(s) omitted"));
+        assert!(bounded.contains("Latest surviving answer."));
     }
 }

@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::{MAX_CURSOR_BYTES, bounded_string};
 
 pub(super) const REWIND_CAPABILITY: &str = "sessionRewind";
+pub(super) const ANTIGRAVITY_FORK_MESSAGE_PREFIX: &str = "antigravity-message:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Entity {
@@ -16,6 +17,9 @@ pub(super) struct Entity {
 }
 
 impl Entity {
+    pub(super) fn antigravity_fork_message_id(&self) -> Option<&str> {
+        matches!(self.kind, "agent_message" | "agent_thought").then_some(self.id.as_str())
+    }
     fn update_kind(update: &Value) -> Option<&'static str> {
         Some(match update["sessionUpdate"].as_str()? {
             "user_message" | "user_message_chunk" => "user_message",
@@ -250,12 +254,84 @@ impl Book {
             rewind: grant.rewind,
         })
     }
+
+    /// Resolves a native cursor for a user turn, falling back to Antigravity's
+    /// per-turn `_meta.jetbrains.air.fork.messageId` cursor when no explicit
+    /// `cursor_update` grant exists and the preceding turn produced an
+    /// `agent_message` or `agent_thought` `messageId`.
+    pub(super) fn for_user_with_antigravity_fallback(
+        &self,
+        message: Option<&str>,
+        previous: Option<&Entity>,
+        allow_antigravity_fallback: bool,
+    ) -> Option<ExternalAgentNativeCursor> {
+        let base = self.for_user(message, previous);
+        if !allow_antigravity_fallback {
+            return base;
+        }
+        if base.as_ref().and_then(|c| c.cursor_id.as_ref()).is_some() {
+            return base;
+        }
+        let Some(prev_msg_id) = previous.and_then(Entity::antigravity_fork_message_id) else {
+            return base;
+        };
+        Some(ExternalAgentNativeCursor {
+            message_id: base
+                .map(|c| c.message_id)
+                .unwrap_or_else(|| message.unwrap_or_default().to_owned()),
+            cursor_id: Some(format!("{ANTIGRAVITY_FORK_MESSAGE_PREFIX}{prev_msg_id}")),
+            fork: true,
+            rewind: false,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn antigravity_fallback_synthesizes_fork_cursor_from_preceding_agent_message() {
+        let book = Book::default();
+        let prev_agent = Entity::message("agent_message", "step-42");
+        let cursor = book
+            .for_user_with_antigravity_fallback(Some("u-2"), Some(&prev_agent), true)
+            .expect("antigravity fallback cursor");
+        assert_eq!(cursor.message_id, "u-2");
+        assert_eq!(
+            cursor.cursor_id.as_deref(),
+            Some("antigravity-message:step-42")
+        );
+        assert!(cursor.fork);
+        assert!(!cursor.rewind);
+
+        // Disabled for non-Antigravity agents.
+        let non_agy = book
+            .for_user_with_antigravity_fallback(Some("u-2"), Some(&prev_agent), false)
+            .expect("base message id only");
+        assert!(non_agy.cursor_id.is_none());
+        assert!(!non_agy.fork);
+
+        // Explicit cursor_update grant takes precedence over fallback.
+        let mut with_grant = Book::default();
+        with_grant.observe(
+            &json!({
+                "sessionUpdate": "cursor_update",
+                "cursorId": "explicit-cur-1",
+                "anchor": {"type": "user_message", "position": "before", "messageId": "u-2"},
+                "capabilities": {"fork": true, "rewind": true}
+            }),
+            true,
+            64,
+        );
+        let explicit = with_grant
+            .for_user_with_antigravity_fallback(Some("u-2"), Some(&prev_agent), true)
+            .expect("explicit cursor");
+        assert_eq!(explicit.cursor_id.as_deref(), Some("explicit-cur-1"));
+        assert!(explicit.fork);
+        assert!(explicit.rewind);
+    }
 
     #[test]
     fn tail_observe_preserves_latest_after_seen_cap_is_reached() {

@@ -625,6 +625,33 @@ pub(crate) async fn project_kernel_entry(
                         }
                     }
                 }
+                agena_runtime_contracts::part_content::DecodedNotice::UserSteer(decoded) => {
+                    match decoded {
+                        Ok(steer) => apply_notice_part(
+                            &mut part,
+                            agena_runtime_contracts::NoticePart {
+                                kind: "user_steer".into(),
+                                summary: steer.summary_text(),
+                                detail: None,
+                                title: Some("Additional instruction".into()),
+                            },
+                        ),
+                        Err(error) => {
+                            tracing::warn!(
+                                entry_id = entry.id.get(),
+                                diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                    "decode user steering notice for transcript projection",
+                                    &error,
+                                ),
+                                "user steering notice could not be decoded; hiding its marker"
+                            );
+                            apply_unreadable_notice(
+                                &mut part,
+                                "Additional instruction could not be decoded.",
+                            );
+                        }
+                    }
+                }
                 agena_runtime_contracts::part_content::DecodedNotice::StructuredNotice(notice) => {
                     apply_notice_part(&mut part, notice);
                 }

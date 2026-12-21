@@ -132,7 +132,7 @@ fn request_at(request: RequestId, tag: &[u8], offset: u64) -> RequestId {
         .expect("128-bit request identity")
 }
 
-fn bindings(
+pub(super) fn bindings(
     inner: &Arc<KernelInner>,
     session: SessionId,
     blobs: &[PreparedBlob],

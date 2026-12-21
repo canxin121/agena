@@ -498,15 +498,89 @@ impl KernelPromptHydrator {
                             ),
                             "execution failure notice could not be decoded; omitting it from model input"
                         ),
+                        DecodedNotice::UserSteer(Err(error)) => tracing::warn!(
+                            entry_id = item.entry.id.get(),
+                            diagnostic = %agena_failure::diagnostic::format_error_chain_with_context(
+                                "decode user steering notice for model input",
+                                error,
+                            ),
+                            "user steering notice could not be decoded; omitting it from model input"
+                        ),
                         _ => {}
                     }
-                    let Some(message) = decoded.model_text() else {
-                        continue;
-                    };
-                    parts.push(CompletionInputPart::Text {
-                        text: wrap_system_reminder(message),
-                    });
-                    Role::User
+                    if let DecodedNotice::UserSteer(Ok(steer)) = decoded {
+                        parts.push(CompletionInputPart::Text {
+                            text: wrap_system_reminder(
+                                "[User steering message sent while you were working — prioritize this instruction immediately]",
+                            ),
+                        });
+                        for node in &steer.document.0 {
+                            match node {
+                                ComposerNode::Text { text } => {
+                                    parts.push(CompletionInputPart::Text { text: text.clone() });
+                                }
+                                ComposerNode::Activity { activity } => match &activity.payload {
+                                    ActivityPayload::TextArtifact(artifact) => {
+                                        parts.push(CompletionInputPart::Text {
+                                            text: artifact.text.clone(),
+                                        });
+                                    }
+                                    ActivityPayload::SkillReference(skill) => {
+                                        let text = skill.model_context_text();
+                                        charge(&mut remaining, text.len().saturating_mul(2) + 256)?;
+                                        parts.push(CompletionInputPart::Text { text });
+                                    }
+                                    ActivityPayload::Resource(resource) => {
+                                        if resource.delivery == ResourceDelivery::ModelInput {
+                                            let hydrated = super::media::hydrate(
+                                                reader,
+                                                facts.metadata.id,
+                                                item.entry.id,
+                                                resource,
+                                                model,
+                                                &self.budget,
+                                            )
+                                            .await?;
+                                            media_modeled =
+                                                media_modeled.saturating_add(hydrated.modeled);
+                                            media_leases.extend(hydrated.lease);
+                                            parts.push(CompletionInputPart::Attachment {
+                                                attachment: hydrated.attachment,
+                                            });
+                                            continue;
+                                        }
+                                        let encoded = encoded_json(resource, &mut remaining)?;
+                                        parts.push(CompletionInputPart::Text {
+                                            text: format!(
+                                                "<agena_resource_reference>\n{encoded}\nThis is a resource reference. Media contents were not included.\n</agena_resource_reference>"
+                                            ),
+                                        });
+                                    }
+                                    _ => {
+                                        return Err(KernelError::Invalid(
+                                            "user steering input contains a runtime-only activity"
+                                                .into(),
+                                        ));
+                                    }
+                                },
+                            }
+                        }
+                        parts.extend(
+                            steer
+                                .model_context
+                                .into_iter()
+                                .map(|text| CompletionInputPart::Text { text }),
+                        );
+                        Role::User
+                    } else {
+                        let Some(message) = decoded.model_text() else {
+                            continue;
+                        };
+                        parts.push(CompletionInputPart::Text {
+                            text: wrap_system_reminder(message),
+                        });
+                        Role::User
+                    }
                 }
                 // A cleared context is a boundary, not content: the prompt
                 // already starts after it, so it contributes nothing.

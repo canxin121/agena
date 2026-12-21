@@ -236,7 +236,7 @@ async fn resuming_during_paused_supervisor_retirement_does_not_strand_the_same_a
         budget: None,
         failure: Default::default(),
         settled: std::sync::atomic::AtomicBool::new(false),
-            stream_preempt: std::sync::Mutex::new(None),
+        stream_preempt: std::sync::Mutex::new(None),
     });
     manager
         .active
@@ -530,7 +530,7 @@ async fn tool_authorization_uses_session_workspace_rules_without_default_fallbac
                 budget: None,
                 failure: Default::default(),
                 settled: std::sync::atomic::AtomicBool::new(false),
-            stream_preempt: std::sync::Mutex::new(None),
+                stream_preempt: std::sync::Mutex::new(None),
             });
             manager.tools.lock().unwrap().insert(
                 (session.get(), tool.id().get()),
@@ -540,6 +540,7 @@ async fn tool_authorization_uses_session_workspace_rules_without_default_fallbac
                     control: control.clone(),
                     permit: Arc::new(tokio::sync::Mutex::new(None)),
                     permissions: Default::default(),
+                    media_input_binder: None,
                 },
             );
             control
@@ -685,8 +686,6 @@ async fn prompt_projection_preserves_the_session_layer_without_a_usable_provider
         .await
         .unwrap();
 }
-
-
 
 struct SteerTestProvider {
     model: ModelId,

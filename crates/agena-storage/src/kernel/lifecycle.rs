@@ -1715,6 +1715,19 @@ impl ExecutorCommands {
         message: EntryId,
         text: String,
     ) -> Result<CommitReceipt<EntryId>> {
+        self.consume_delivery_with_blobs(request, session, delivery, message, text, &[])
+            .await
+    }
+    pub async fn consume_delivery_with_blobs(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        delivery: agena_domain::CommandId,
+        message: EntryId,
+        text: String,
+        blobs: &[PreparedBlob],
+    ) -> Result<CommitReceipt<EntryId>> {
+        let blobs = super::blob::bindings(&self.0, session, blobs)?;
         let r = self
             .0
             .command(
@@ -1724,6 +1737,7 @@ impl ExecutorCommands {
                     delivery,
                     message,
                     text,
+                    blobs,
                 },
             )
             .await?;

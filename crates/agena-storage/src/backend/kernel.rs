@@ -240,6 +240,7 @@ pub enum KernelCommand {
         delivery: CommandId,
         message: EntryId,
         text: String,
+        blobs: Vec<BlobLease>,
     },
     CreateSession {
         workspace_id: i64,

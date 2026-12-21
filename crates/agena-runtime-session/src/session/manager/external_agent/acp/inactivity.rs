@@ -288,6 +288,14 @@ fn detect_host_sleep_drift(
 }
 
 fn is_daemon_tool(update: &Value) -> bool {
+    // Antigravity keeps scheduled wake calls in progress until the wake fires,
+    // so they outlive the foreground prompt like daemon commands.
+    if matches!(
+        update.get("title").and_then(Value::as_str).map(str::trim),
+        Some("Run schedule" | "Running schedule")
+    ) {
+        return true;
+    }
     let Some(raw_input) = update.get("rawInput").and_then(Value::as_object) else {
         return false;
     };
@@ -456,6 +464,29 @@ mod tests {
                 "toolCallId": "daemon-2",
                 "status": "in_progress",
                 "rawInput": {"is_daemon": true}
+            }),
+        ));
+        assert!(!idle.has_active_foreground_tools());
+
+        // Antigravity scheduled wake calls outlive the prompt like daemons.
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "schedule-1",
+                "title": "Run schedule",
+                "status": "in_progress"
+            }),
+        ));
+        assert!(!idle.has_active_foreground_tools());
+
+        assert!(idle.observe_update(
+            true,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "schedule-2",
+                "title": "Running schedule",
+                "status": "in_progress"
             }),
         ));
         assert!(!idle.has_active_foreground_tools());

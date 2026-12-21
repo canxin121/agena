@@ -195,10 +195,17 @@ impl NativeMessages {
             let block_id = format!("content-{}", message.document.blocks.len());
             let mut new_asset = None;
             let projected = match block["type"].as_str() {
-                Some("text") => block["text"].as_str().map(|text| ViewBlock::Markdown {
-                    id: Some(block_id),
-                    text: text.to_owned(),
-                }),
+                Some("text") => block["text"]
+                    .as_str()
+                    .filter(|text| {
+                        !(!update.snapshot
+                            && !update.reasoning
+                            && is_antigravity_cancellation_leak(&agent, text))
+                    })
+                    .map(|text| ViewBlock::Markdown {
+                        id: Some(block_id),
+                        text: text.to_owned(),
+                    }),
                 Some("resource_link") => Some(ViewBlock::Text {
                     id: Some(block_id),
                     text: format!("\n{}\n", resource_label(block)),
@@ -452,4 +459,43 @@ fn mark_truncated(document: &mut ContentDocument, approx_bytes: &mut usize) {
     };
     *approx_bytes += serde_json::to_vec(&block).map_or(64, |b| b.len() + 1);
     document.blocks.push(block);
+}
+
+fn is_antigravity_cancellation_leak(agent: &ExternalAgent, text: &str) -> bool {
+    if *agent != ExternalAgent::Antigravity {
+        return false;
+    }
+    matches!(
+        text.trim(),
+        "context canceledThe request was cancelled by the client."
+            | "context canceledThe request was canceled by the client."
+            | "context canceled"
+            | "The request was cancelled by the client."
+            | "The request was canceled by the client."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_antigravity_cancellation_leak_chunks_only_for_antigravity() {
+        assert!(is_antigravity_cancellation_leak(
+            &ExternalAgent::Antigravity,
+            "context canceledThe request was cancelled by the client."
+        ));
+        assert!(is_antigravity_cancellation_leak(
+            &ExternalAgent::Antigravity,
+            "  context canceled\n"
+        ));
+        assert!(!is_antigravity_cancellation_leak(
+            &ExternalAgent::Antigravity,
+            "Here is the normal reply."
+        ));
+        assert!(!is_antigravity_cancellation_leak(
+            &ExternalAgent::ClaudeCode,
+            "context canceledThe request was cancelled by the client."
+        ));
+    }
 }

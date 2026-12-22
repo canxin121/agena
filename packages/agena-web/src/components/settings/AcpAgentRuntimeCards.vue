@@ -95,7 +95,6 @@ const fallbackTerminalCommand = computed(() => {
   if (activeSessionIdForAgent.value) {
     return `agena sessions agent-auth ${activeSessionIdForAgent.value} --terminal`
   }
-  if (props.agentId === 'claude-code') return 'claude'
   if (props.agentId === 'antigravity') {
     const cmd = props.command?.trim() || 'agy'
     return `${cmd} acp --login`

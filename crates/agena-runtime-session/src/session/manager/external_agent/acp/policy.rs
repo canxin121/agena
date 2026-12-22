@@ -235,17 +235,6 @@ pub(super) fn apply_to_session(
     params: &mut Value,
 ) {
     match agent {
-        ExternalAgent::ClaudeCode => {
-            if params["mcpServers"]
-                .as_array()
-                .is_some_and(|servers| servers.iter().any(|server| server["name"] == "agena"))
-            {
-                // The injected server applies Agena's own approval rules.
-                params["_meta"]["claudeCode"]["options"] = json!({
-                    "allowedTools": ["mcp__agena__*"],
-                });
-            }
-        }
         ExternalAgent::Antigravity => {
             if let Some(servers) = params.get_mut("mcpServers").and_then(Value::as_array_mut)
                 && !servers.is_empty()
@@ -819,10 +808,10 @@ mod tests {
         let non_acp = antigravity_spec(&["chat"], BTreeMap::new());
         assert!(prepare_antigravity_host_agent(&non_acp).unwrap().is_none());
 
-        let mut claude_spec = antigravity_spec(&["acp"], BTreeMap::new());
-        claude_spec.id = ExternalAgent::ClaudeCode;
+        let mut custom_spec = antigravity_spec(&["acp"], BTreeMap::new());
+        custom_spec.id = ExternalAgent::Custom("custom-acp".into());
         assert!(
-            prepare_antigravity_host_agent(&claude_spec)
+            prepare_antigravity_host_agent(&custom_spec)
                 .unwrap()
                 .is_none()
         );

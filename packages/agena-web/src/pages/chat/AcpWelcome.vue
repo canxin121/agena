@@ -55,7 +55,7 @@ const lifetime = new AbortController()
 const activeError = computed(() => props.error || launchError.value)
 const errorMissingAgentId = computed(() =>
   isMissingAcpCommandError(activeError.value)
-    ? inferAcpAgentIdFromError(activeError.value) || selectedGuideAgentId.value || agents.value[0]?.id || 'claude-code'
+    ? inferAcpAgentIdFromError(activeError.value) || selectedGuideAgentId.value || agents.value[0]?.id || 'antigravity'
     : null,
 )
 const activeGuideAgent = computed(() => {

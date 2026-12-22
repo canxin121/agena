@@ -2548,10 +2548,10 @@ mod external_hook_tests {
         assert_eq!(agy_key.plugin().name(), "antigravity");
         assert_eq!(agy_key.name(), "run_command");
 
-        let claude_key = external_native_tool_key("claude-code", "Bash: git status").unwrap();
-        assert_eq!(claude_key.plugin().namespace(), "acp");
-        assert_eq!(claude_key.plugin().name(), "claude_code");
-        assert_eq!(claude_key.name(), "bash_git_status");
+        let custom_key = external_native_tool_key("custom-acp", "Bash: git status").unwrap();
+        assert_eq!(custom_key.plugin().namespace(), "acp");
+        assert_eq!(custom_key.plugin().name(), "custom_acp");
+        assert_eq!(custom_key.name(), "bash_git_status");
 
         let empty_key = external_native_tool_key("!!!", "///").unwrap();
         assert_eq!(empty_key.plugin().name(), "external");

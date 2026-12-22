@@ -24,7 +24,7 @@ use super::fixture;
 
 fn peers() -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    for executable in ["agy", "claude-agent-acp"] {
+    for executable in ["agy"] {
         let path = bin.path().join(executable);
         std::fs::write(&path, include_str!("plugins/fake_acp.py"))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
@@ -123,7 +123,7 @@ async fn recover_interrupted_acp_prompt(
     submissions: usize,
 ) -> TestResult {
     let bin = tempfile::tempdir()?;
-    let peer = bin.path().join("claude-agent-acp");
+    let peer = bin.path().join("agy");
     std::fs::write(&peer, include_str!("plugins/fake_acp_recovery.py"))?;
     std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
@@ -144,7 +144,7 @@ async fn recover_interrupted_acp_prompt(
             let created = ordinary
                 .client()
                 .create_session_configured(CreateSessionParams {
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     workspace_id,
                     title: "Recover native submission".into(),
                     parent_id: None,
@@ -281,7 +281,7 @@ async fn acp_subagent_tool_calls_isolate_into_mirrored_child_session() -> TestRe
         let parent_id = ordinary
             .client()
             .create_session_configured(CreateSessionParams {
-                external_agent: Some(ExternalAgent::ClaudeCode),
+                external_agent: Some(ExternalAgent::Antigravity),
                 workspace_id: ordinary
                     .snapshot()
                     .await?
@@ -460,7 +460,7 @@ async fn projects_acp_rich_content_and_session_activity() -> TestResult {
             let id = ordinary
                 .client()
                 .create_session_configured(CreateSessionParams {
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     workspace_id: ordinary
                         .snapshot()
                         .await?
@@ -577,7 +577,7 @@ async fn external_agent_forms_stream_and_withdraw_independently_of_the_turn() ->
             let created = ordinary
                 .client()
                 .create_session_configured(CreateSessionParams {
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     workspace_id: ordinary
                         .snapshot()
                         .await?
@@ -724,7 +724,7 @@ async fn external_agent_plans_and_context_follow_the_native_conversation() -> Te
             let id = ordinary
                 .client()
                 .create_session_configured(CreateSessionParams {
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     workspace_id: ordinary
                         .snapshot()
                         .await?
@@ -880,7 +880,7 @@ async fn external_agent_commands_follow_their_native_conversation() -> TestResul
                         prompts: None,
                     })
             };
-            let claude_id = create(ExternalAgent::ClaudeCode).await?.id;
+            let claude_id = create(ExternalAgent::Antigravity).await?.id;
             let antigravity_id = create(ExternalAgent::Antigravity).await?.id;
             let claude = case.user().attach_session(claude_id).await?;
             let antigravity = case.user().attach_session(antigravity_id).await?;
@@ -1928,12 +1928,12 @@ async fn claude_code_loads_sessions_and_projects_native_tools_and_composer_input
                     "--workspace",
                     workspace,
                     "--external-agent",
-                    "claude-code",
+                    "antigravity",
                 ])
                 .await?;
             let state: Value = serde_json::from_str(&created.require_success()?.stdout)?;
             ensure!(
-                state["session"]["external_agent"] == "claude-code",
+                state["session"]["external_agent"] == "antigravity",
                 "{state}"
             );
             let id = state["session"]["id"]
@@ -2053,7 +2053,7 @@ async fn acp_rest_parity_mode_cli_and_long_streamed_reply_succeed() -> TestResul
             let created = ordinary
                 .client()
                 .create_session_configured(CreateSessionParams {
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     workspace_id,
                     title: "Initial ACP View".into(),
                     parent_id: None,
@@ -2231,7 +2231,7 @@ async fn custom_generic_acp_agent_catalog_and_execution() -> TestResult {
             ensure!(!catalog_raw.contains("custom-state"), "{catalog_raw}");
             let catalog: Vec<agena_domain::ExternalAgentCatalogEntry> = catalog_resp.json()?;
             let ids: Vec<&str> = catalog.iter().map(|entry| entry.id.id()).collect();
-            ensure!(ids == vec!["claude-code", "codex-custom"], "{ids:?}");
+            ensure!(ids == vec!["codex-custom"], "{ids:?}");
             let custom = &catalog[1];
             ensure!(
                 custom.name == "Codex Custom"

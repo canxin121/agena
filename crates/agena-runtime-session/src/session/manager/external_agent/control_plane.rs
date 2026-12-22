@@ -2371,8 +2371,11 @@ mod tests {
             vec!["acp", "--sandbox"]
         );
 
-        let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp", "--process-per-session"]);
-        assert_eq!(control_plane_spec(&claude).args, claude.args);
+        let custom = sample_spec(
+            ExternalAgent::Custom("custom-acp".into()),
+            &["acp", "--process-per-session"],
+        );
+        assert_eq!(control_plane_spec(&custom).args, custom.args);
     }
 
     #[test]
@@ -2467,8 +2470,8 @@ mod tests {
         );
         assert!(supports_concurrent_control_plane(&agy));
 
-        let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp"]);
-        assert!(!supports_concurrent_control_plane(&claude));
+        let custom = sample_spec(ExternalAgent::Custom("custom-acp".into()), &["acp"]);
+        assert!(!supports_concurrent_control_plane(&custom));
     }
 
     #[test]
@@ -2509,9 +2512,12 @@ mod tests {
         );
 
         // Non-Antigravity agents keep their arguments untouched.
-        let claude = sample_spec(ExternalAgent::ClaudeCode, &["acp", "--process-per-session"]);
+        let custom = sample_spec(
+            ExternalAgent::Custom("custom-acp".into()),
+            &["acp", "--process-per-session"],
+        );
         assert_eq!(
-            control_plane_spec(&claude).args,
+            control_plane_spec(&custom).args,
             vec!["acp", "--process-per-session"]
         );
     }

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 fn fixture(version: &str) -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    let agent = bin.path().join("claude-agent-acp");
+    let agent = bin.path().join("agy");
     std::fs::write(&agent, include_str!("plugins/fake_acp_startup.py"))?;
     std::fs::set_permissions(agent, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -45,7 +45,7 @@ fn skill(name: &str) -> ComposerNode {
     ComposerNode::activity(ComposerActivity {
         id: ActivityId::new(),
         payload: ActivityPayload::SkillReference(SkillReferenceActivity::external(
-            ExternalAgent::ClaudeCode,
+            ExternalAgent::Antigravity,
             name.to_owned(),
             String::new(),
         )),
@@ -69,7 +69,7 @@ async fn startup(version: &'static str) -> TestResult {
         let client = ordinary.client();
         let created = client.create_session_configured(CreateSessionParams {
             workspace_id,
-            external_agent: Some(ExternalAgent::ClaudeCode),
+            external_agent: Some(ExternalAgent::Antigravity),
             title: "ACP startup parity".into(),
             profile: Some("acp-startup".into()),
             parent_id: None,
@@ -179,7 +179,7 @@ async fn persisted_workspace_denial_blocks_project_guidance_in_model_and_acp_pro
             let native = client
                 .create_session_configured(CreateSessionParams {
                     workspace_id,
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     title: "ACP persisted guidance rule".into(),
                     profile: Some("acp-startup".into()),
                     parent_id: None,

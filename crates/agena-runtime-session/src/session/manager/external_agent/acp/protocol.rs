@@ -88,14 +88,6 @@ pub(super) fn add_air_capability(params: &mut Value, capability: &str) {
     }
 }
 
-pub(super) fn advertises_air_capability(response: &Value, capability: &str) -> bool {
-    let air = &response["_meta"]["jetbrains"]["air"];
-    air["version"].as_u64().is_some_and(|version| version >= 1)
-        && air["capabilities"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry == capability))
-}
-
 pub(super) fn normalize_air_subagent_update(update: &mut Value) {
     let state = match update["sessionUpdate"].as_str() {
         Some("subagent_spawned") => json!({"state":"running"}),
@@ -1602,10 +1594,14 @@ mod tests {
         assert_eq!(agy["clientCapabilities"]["fs"]["writeTextFile"], false);
         assert_eq!(agy["clientCapabilities"]["terminal"], false);
 
-        let claude = Version::V1.initialize_params(&ExternalAgent::ClaudeCode, true, false);
-        assert_eq!(claude["clientCapabilities"]["fs"]["readTextFile"], true);
-        assert_eq!(claude["clientCapabilities"]["fs"]["writeTextFile"], true);
-        assert_eq!(claude["clientCapabilities"]["terminal"], true);
+        let custom = Version::V1.initialize_params(
+            &ExternalAgent::Custom("custom-acp".into()),
+            true,
+            false,
+        );
+        assert_eq!(custom["clientCapabilities"]["fs"]["readTextFile"], true);
+        assert_eq!(custom["clientCapabilities"]["fs"]["writeTextFile"], true);
+        assert_eq!(custom["clientCapabilities"]["terminal"], true);
     }
 
     #[test]

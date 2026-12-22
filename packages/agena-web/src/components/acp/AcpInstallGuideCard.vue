@@ -62,9 +62,6 @@ const guide = computed(() => getAcpInstallGuide(props.agentId, props.command))
 const displayName = computed(() => props.agentName?.trim() || formatExternalAgentLabel(guide.value.agentId))
 
 const summaryText = computed(() => {
-  if (guide.value.kind === 'claude-code') {
-    return t('chat.nativeAgent.installGuide.claudeSummary')
-  }
   if (guide.value.kind === 'antigravity') {
     return t('chat.nativeAgent.installGuide.antigravitySummary', { command: guide.value.expectedCommand })
   }
@@ -150,7 +147,7 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="guide.npxPreset && !showUseNpx" class="text-[11px] leading-relaxed text-muted-foreground">
-      {{ t('chat.nativeAgent.installGuide.claudeNpxTip', { pkg: guide.npxPreset.args[1] ?? '@agentclientprotocol/claude-agent-acp' }) }}
+      {{ t('chat.nativeAgent.installGuide.claudeNpxTip', { pkg: guide.npxPreset.args[1] ?? '' }) }}
     </p>
 
     <p class="text-[11px] leading-relaxed text-muted-foreground">

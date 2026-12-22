@@ -150,25 +150,25 @@ async fn v1_stdio_connects_without_a_transport_capability() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v1_legacy_sse_authenticates_both_channels() -> TestResult {
-    exercise(ExternalAgent::ClaudeCode, "1", "sse").await
+    exercise(ExternalAgent::Antigravity, "1", "sse").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_stdio_uses_the_tagged_descriptor() -> TestResult {
-    exercise(ExternalAgent::ClaudeCode, "2", "stdio").await
+    exercise(ExternalAgent::Antigravity, "2", "stdio").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_streamable_http_keeps_a_turn_open_during_an_active_tool_call() -> TestResult {
-    exercise(ExternalAgent::ClaudeCode, "2", "http").await
+    exercise(ExternalAgent::Antigravity, "2", "http").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_lost_connection_stops_the_mcp_tool_and_reports_the_failure() -> TestResult {
-    exercise_turn(ExternalAgent::ClaudeCode, "2", "http", true).await
+    exercise_turn(ExternalAgent::Antigravity, "2", "http", true).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_can_run_without_any_mcp_transport() -> TestResult {
-    exercise(ExternalAgent::ClaudeCode, "2", "none").await
+    exercise(ExternalAgent::Antigravity, "2", "none").await
 }

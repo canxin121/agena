@@ -23,8 +23,8 @@ fn page() -> NativeAgentPage {
     NativeAgentPage {
         workspace_id: 9,
         workspace_path: "/test/project".into(),
-        agent: ExternalAgent::ClaudeCode,
-        agent_name: "Claude Code".into(),
+        agent: ExternalAgent::Antigravity,
+        agent_name: "Antigravity".into(),
         archived: ArchiveFilter::Unarchived,
         cursors: Vec::new(),
     }
@@ -94,7 +94,7 @@ fn native_browser_preserves_an_opaque_cursor_and_routes_archive_to_the_chosen_id
             NativeAgentChoice::Open { page, entry } if page.workspace_id == 9 && entry.session.native_id == "native-opaque-id"
         )));
     assert!(choices(&app).values().any(|action| matches!(action,
-            NativeAgentChoice::Archive { page, native_id, archived: true } if page.agent == ExternalAgent::ClaudeCode && native_id == "native-opaque-id"
+            NativeAgentChoice::Archive { page, native_id, archived: true } if page.agent == ExternalAgent::Antigravity && native_id == "native-opaque-id"
         )));
     app.handle_overlay_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(choices(&app).values().any(|action| matches!(action,
@@ -158,7 +158,7 @@ fn auth_menu_submits_agent_methods_and_exposes_supported_sign_out() {
     app.show_native_auth(
         session_id,
         ExternalAgentAuth {
-            agent: ExternalAgent::ClaudeCode,
+            agent: ExternalAgent::Antigravity,
             cwd: "/test/project".into(),
             command: None,
             base_args: Vec::new(),
@@ -316,7 +316,7 @@ fn auth_menu_renders_live_connection_status_and_full_account_details() {
     app.show_native_auth_with_live(
         session_id,
         ExternalAgentAuth {
-            agent: ExternalAgent::ClaudeCode,
+            agent: ExternalAgent::Antigravity,
             cwd: "/test/project".into(),
             command: None,
             base_args: Vec::new(),

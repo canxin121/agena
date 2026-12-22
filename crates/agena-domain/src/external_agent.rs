@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// An installed agent that owns the conversation's inference and tool loop.
-/// Built-in IDs are `antigravity` and `claude-code`; custom ACP agents use any
+/// The built-in ID is `antigravity`; custom ACP agents use any
 /// validated lowercase ASCII slug configured under `acp.agents`.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 pub enum ExternalAgent {
     /// Built-in Antigravity ACP agent (`antigravity`).
     Antigravity,
-    /// Built-in Claude Code ACP agent (`claude-code`).
-    ClaudeCode,
     /// User-configured ACP agent identified by a validated lowercase ASCII slug.
     Custom(String),
 }
@@ -690,20 +688,19 @@ pub fn external_agent_command_input(text: &str) -> Option<&str> {
 
 impl ExternalAgent {
     /// Return all built-in external agents in default catalog order.
-    pub fn builtins() -> [Self; 2] {
-        [Self::ClaudeCode, Self::Antigravity]
+    pub fn builtins() -> [Self; 1] {
+        [Self::Antigravity]
     }
 
     /// Return `true` if this variant is a built-in external agent.
     pub fn is_builtin(&self) -> bool {
-        matches!(self, Self::Antigravity | Self::ClaudeCode)
+        matches!(self, Self::Antigravity)
     }
 
     /// Return the default executable and arguments for a built-in external agent, or `None` for custom agents.
     pub fn builtin_command(&self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
             Self::Antigravity => Some(("agy", &["acp", "--process-per-session"])),
-            Self::ClaudeCode => Some(("claude-agent-acp", &[])),
             Self::Custom(_) => None,
         }
     }
@@ -712,7 +709,6 @@ impl ExternalAgent {
     pub fn id(&self) -> &str {
         match self {
             Self::Antigravity => "antigravity",
-            Self::ClaudeCode => "claude-code",
             Self::Custom(id) => id.as_str(),
         }
     }
@@ -721,7 +717,6 @@ impl ExternalAgent {
     pub fn label(&self) -> &str {
         match self {
             Self::Antigravity => "Antigravity",
-            Self::ClaudeCode => "Claude Code",
             Self::Custom(id) => id.as_str(),
         }
     }
@@ -751,7 +746,6 @@ impl TryFrom<String> for ExternalAgent {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "antigravity" => Ok(Self::Antigravity),
-            "claude-code" => Ok(Self::ClaudeCode),
             id if valid_external_agent_id(id) => Ok(Self::Custom(value)),
             _ => {
                 Err("external agent ID must be 1..=64 lowercase ASCII letters, digits, '-' or '_'")
@@ -867,16 +861,8 @@ mod tests {
             ExternalAgent::Antigravity
         );
         assert_eq!(
-            serde_json::from_str::<ExternalAgent>("\"claude-code\"").unwrap(),
-            ExternalAgent::ClaudeCode
-        );
-        assert_eq!(
             serde_json::to_string(&ExternalAgent::Antigravity).unwrap(),
             "\"antigravity\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ExternalAgent::ClaudeCode).unwrap(),
-            "\"claude-code\""
         );
 
         for valid in ["codex", "gemini-cli", "my_acp_1", "0agent"] {
@@ -1015,36 +1001,23 @@ mod tests {
     #[test]
     fn acp_config_resolve_and_catalog_supports_custom_overrides_and_hides_env() {
         let default_catalog = AcpConfig::default().resolve_catalog();
-        assert_eq!(default_catalog.len(), 2);
-        assert_eq!(default_catalog[0].id, ExternalAgent::ClaudeCode);
-        assert_eq!(default_catalog[0].command, "claude-agent-acp");
-        assert!(default_catalog[0].args.is_empty());
-        assert!(default_catalog[0].client_tools);
-        assert!(default_catalog[0].builtin);
-
-        assert_eq!(default_catalog[1].id, ExternalAgent::Antigravity);
-        assert_eq!(default_catalog[1].command, "agy");
+        assert_eq!(default_catalog.len(), 1);
+        assert_eq!(default_catalog[0].id, ExternalAgent::Antigravity);
+        assert_eq!(default_catalog[0].command, "agy");
         assert_eq!(
-            default_catalog[1].args,
+            default_catalog[0].args,
             vec!["acp", "--process-per-session"]
         );
-        assert!(!default_catalog[1].client_tools);
-        assert!(default_catalog[1].builtin);
+        assert!(!default_catalog[0].client_tools);
+        assert!(default_catalog[0].builtin);
 
         let config = AcpConfig {
             agents: BTreeMap::from([
                 (
                     ExternalAgent::Antigravity,
                     ExternalAgentConfig {
-                        disabled: true,
-                        ..Default::default()
-                    },
-                ),
-                (
-                    ExternalAgent::ClaudeCode,
-                    ExternalAgentConfig {
-                        name: Some("Claude Custom".into()),
-                        env: BTreeMap::from([("CLAUDE_EXTRA".into(), "secret".into())]),
+                        name: Some("Antigravity Custom".into()),
+                        env: BTreeMap::from([("AGY_EXTRA".into(), "secret".into())]),
                         ..Default::default()
                     },
                 ),
@@ -1070,7 +1043,6 @@ mod tests {
                 ),
             ]),
         };
-        assert!(config.resolve(&ExternalAgent::Antigravity).is_none());
         assert!(
             config
                 .resolve(&ExternalAgent::Custom("missing".into()))
@@ -1083,13 +1055,14 @@ mod tests {
                 .iter()
                 .map(|entry| entry.id.id())
                 .collect::<Vec<_>>(),
-            vec!["claude-code", "codex", "unnamed"]
+            vec!["antigravity", "codex", "unnamed"]
         );
         // Built-in override without command keeps built-in default command & args.
-        assert_eq!(catalog[0].name, "Claude Custom");
-        assert_eq!(catalog[0].command, "claude-agent-acp");
+        assert_eq!(catalog[0].name, "Antigravity Custom");
+        assert_eq!(catalog[0].command, "agy");
+        assert_eq!(catalog[0].args, vec!["acp", "--process-per-session"]);
         assert_eq!(
-            catalog[0].env.get("CLAUDE_EXTRA").map(String::as_str),
+            catalog[0].env.get("AGY_EXTRA").map(String::as_str),
             Some("secret")
         );
 
@@ -1104,6 +1077,17 @@ mod tests {
         assert!(!dto_json.contains("API_SECRET"));
         assert!(!dto_json.contains("top-secret"));
         assert!(!dto_json.contains("/tmp/codex"));
+
+        let disabled_agy = AcpConfig {
+            agents: BTreeMap::from([(
+                ExternalAgent::Antigravity,
+                ExternalAgentConfig {
+                    disabled: true,
+                    ..Default::default()
+                },
+            )]),
+        };
+        assert!(disabled_agy.resolve(&ExternalAgent::Antigravity).is_none());
 
         // Overriding a built-in command without explicit args clears default args.
         let override_cmd = AcpConfig {

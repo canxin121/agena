@@ -68,7 +68,6 @@ fn global_acp_config_round_trips_and_validates() {
     );
     assert!(!spec.client_tools);
     assert!(resolved.acp.resolve(&ExternalAgent::Antigravity).is_none());
-    assert!(resolved.acp.resolve(&ExternalAgent::ClaudeCode).is_some());
 
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("global.json");

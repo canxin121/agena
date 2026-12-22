@@ -171,7 +171,7 @@ const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
         view: 'acp-agents',
         icon: 'acp-agents',
         label: () => st('External agents'),
-        keywords: ['acp', 'external agent', 'claude-code', 'codex', 'antigravity', 'stdio', '外部智能体'],
+        keywords: ['acp', 'external agent', 'codex', 'antigravity', 'stdio', '外部智能体'],
       },
     ],
   },

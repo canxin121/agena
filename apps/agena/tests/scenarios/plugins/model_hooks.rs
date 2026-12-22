@@ -277,7 +277,7 @@ async fn acp_runs_tools_and_native_commands_without_agena_hooks() -> TestResult 
     use std::os::unix::fs::PermissionsExt;
 
     let bin = tempfile::tempdir()?;
-    let agent = bin.path().join("claude-agent-acp");
+    let agent = bin.path().join("agy");
     std::fs::write(&agent, include_str!("fake_acp_input_hooks.py"))?;
     std::fs::set_permissions(agent, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -317,7 +317,7 @@ async fn acp_runs_tools_and_native_commands_without_agena_hooks() -> TestResult 
                 .create_session_configured(CreateSessionParams {
                     workspace_id: workspace,
                     title: "ACP tool execution without hooks".into(),
-                    external_agent: Some(ExternalAgent::ClaudeCode),
+                    external_agent: Some(ExternalAgent::Antigravity),
                     auto_title: false,
                     parent_id: None,
                     profile: None,

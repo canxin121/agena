@@ -9,7 +9,6 @@ import ptBR from '../src/i18n/messages/pt-BR'
 import arSA from '../src/i18n/messages/ar-SA'
 import hiIN from '../src/i18n/messages/hi-IN'
 import {
-  CLAUDE_CODE_NPX_PRESET,
   getAcpInstallGuide,
   inferAcpAgentIdFromError,
   isMissingAcpCommandError,
@@ -17,11 +16,6 @@ import {
 
 describe('acpInstallGuide', () => {
   it('detects missing ACP CLI errors cleanly', () => {
-    expect(
-      isMissingAcpCommandError(
-        'Could not start Claude Code: No such file or directory (os error 2). Install Claude Code and `claude-agent-acp` on the server\'s PATH.',
-      ),
-    ).toBe(true)
     expect(
       isMissingAcpCommandError(
         'Could not start Antigravity: program not found. Install the official Antigravity CLI with ACP support.',
@@ -36,11 +30,6 @@ describe('acpInstallGuide', () => {
   it('infers agent id from server spawn errors', () => {
     expect(
       inferAcpAgentIdFromError(
-        'Could not start Claude Code: No such file or directory (os error 2). Configure acp.agents.claude-code.',
-      ),
-    ).toBe('claude-code')
-    expect(
-      inferAcpAgentIdFromError(
         'Could not start Antigravity: No such file or directory (os error 2).',
       ),
     ).toBe('antigravity')
@@ -52,13 +41,7 @@ describe('acpInstallGuide', () => {
     expect(inferAcpAgentIdFromError('Unrelated failure')).toBeUndefined()
   })
 
-  it('returns actionable install commands for claude-code, antigravity, and custom agents', () => {
-    const claude = getAcpInstallGuide('claude-code')
-    expect(claude.kind).toBe('claude-code')
-    expect(claude.expectedCommand).toBe('claude-agent-acp')
-    expect(claude.commands.some((c) => c.command.includes('@agentclientprotocol/claude-agent-acp'))).toBe(true)
-    expect(claude.npxPreset).toEqual(CLAUDE_CODE_NPX_PRESET)
-
+  it('returns actionable install commands for antigravity and custom agents', () => {
     const agy = getAcpInstallGuide('antigravity')
     expect(agy.kind).toBe('antigravity')
     expect(agy.expectedCommand).toBe('agy')
@@ -91,13 +74,9 @@ describe('acpInstallGuide', () => {
     })
     for (const locale of Object.keys(locales) as Array<keyof typeof locales>) {
       i18n.global.locale.value = locale
-      const tip = i18n.global.t('chat.nativeAgent.installGuide.claudeNpxTip', {
-        pkg: '@agentclientprotocol/claude-agent-acp',
-      })
-      expect(tip).toContain('@agentclientprotocol/claude-agent-acp')
       expect(
-        i18n.global.t('chat.nativeAgent.installGuide.title', { agent: 'Claude Code' }),
-      ).toContain('Claude Code')
+        i18n.global.t('chat.nativeAgent.installGuide.title', { agent: 'Antigravity' }),
+      ).toContain('Antigravity')
     }
   })
 })

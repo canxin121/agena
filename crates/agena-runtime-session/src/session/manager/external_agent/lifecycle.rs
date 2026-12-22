@@ -872,8 +872,6 @@ impl SessionManager {
                 | ExternalAgentSessionAction::Delete
                 | ExternalAgentSessionAction::Fork { .. }
         ) && native_directories.is_empty()
-            && !(matches!(action, ExternalAgentSessionAction::Delete)
-                && agent == ExternalAgent::ClaudeCode)
         {
             let link = link.filter(|link| link.cwd == cwd).ok_or_else(|| {
                 AppError::Config(
@@ -1080,7 +1078,7 @@ impl SessionManager {
                     .await
                     .map_err(kernel_error);
                     if result.is_err() {
-                        if capabilities.delete && agent != ExternalAgent::ClaudeCode {
+                        if capabilities.delete {
                             let _ = self
                                 .external_control_plane
                                 .release_native(

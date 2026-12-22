@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 
 fn configured_agents(version: &str) -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    for name in ["agy", "claude-agent-acp"] {
+    for name in ["agy"] {
         let executable = bin.path().join(name);
         std::fs::write(&executable, include_str!("plugins/fake_acp_controls.py"))?;
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
@@ -58,7 +58,7 @@ async fn external_agent_config_url_and_permission() -> TestResult {
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_with_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_with_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let user = case.user().attach_session(session).await?;
             let client = user.client();
             let options = client.external_agent_options(session, None).await?;
@@ -189,7 +189,7 @@ async fn external_agent_authenticate_and_logout() -> TestResult {
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_with_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_with_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let client = ordinary.client();
             let auth = client
                 .external_agent_auth(session, Auth::Inspect { terminal: false })
@@ -262,7 +262,7 @@ async fn external_agent_v2_auth_and_config_option_wire_shapes() -> TestResult {
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_with_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_with_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let client = ordinary.client();
             let inspect = client
                 .external_agent_auth(session, Auth::Inspect { terminal: true })
@@ -324,7 +324,7 @@ async fn external_agent_v2_cancels_only_live_advertised_work() -> TestResult {
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_with_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_with_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let user = case.user().attach_session(session).await?;
             let client = user.client();
             let run = user.send("check targeted cancellation").await?;

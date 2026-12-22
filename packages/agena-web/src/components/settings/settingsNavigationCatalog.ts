@@ -275,7 +275,6 @@ const SETTINGS_SUBPAGE_SOURCES: Record<SettingsTab, readonly SettingsSubpageSour
       keywords: [
         'acp',
         'external agent',
-        'claude-code',
         'antigravity',
         'codex',
         'stdio',

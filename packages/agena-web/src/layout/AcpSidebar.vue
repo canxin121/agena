@@ -110,7 +110,7 @@ const navigation = useWorkspaceNavigation()
 
 const agents = useExternalAgentCatalog()
 const savedAgent = getLocalString(localStorageKeys.ui.acpSidebarAgent).trim()
-const agent = ref<ExternalAgent>(savedAgent || agents.value[0]?.id || 'claude-code')
+const agent = ref<ExternalAgent>(savedAgent || agents.value[0]?.id || 'antigravity')
 const projects = ref<DirectoryEntry[]>([])
 const projectsLoading = ref(true)
 const projectsError = ref('')

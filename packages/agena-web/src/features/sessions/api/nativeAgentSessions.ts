@@ -6,7 +6,6 @@ import { invalidateResources } from '@/lib/resourceSync'
 import type { ExternalAgent, ExternalAgentAuthStatus, ExternalAgentCatalogEntry } from '@/types/chat'
 
 const externalAgentCatalog = ref<ExternalAgentCatalogEntry[]>([
-  { id: 'claude-code', name: 'Claude Code', builtin: true, command: 'claude-agent-acp' },
   { id: 'antigravity', name: 'Antigravity', builtin: true, command: 'agy', args: ['acp', '--process-per-session'] },
 ])
 
@@ -63,7 +62,7 @@ export type NativeArchiveFilter = 'unarchived' | 'archived' | 'all'
 
 export type NativeIndexCapabilities = {
   index: boolean
-  /** Public ACP archive support or the Claude Code AIR index extension. */
+  /** Public ACP archive support. */
   archive: boolean
   batch_get: boolean
   watch: boolean

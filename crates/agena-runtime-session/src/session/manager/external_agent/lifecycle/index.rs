@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use super::*;
 
-static INDEX_WATCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const DEFAULT_WAIT_SECONDS: u16 = 20;
 const MAX_WAIT_SECONDS: u16 = 30;
 
@@ -164,8 +163,6 @@ impl SessionManager {
             cursor, archived, ..
         } = action
         {
-            let allow_without_archive = agent != ExternalAgent::ClaudeCode && fallback;
-            let mut negotiation_error = None;
             match self
                 .external_control_plane
                 .list_standard_history(
@@ -173,7 +170,7 @@ impl SessionManager {
                     &cwd,
                     cursor.as_deref(),
                     archived,
-                    allow_without_archive,
+                    fallback,
                     &self.control_tasks,
                     &self.shutdown,
                     &cancel,
@@ -199,107 +196,12 @@ impl SessionManager {
                     });
                 }
                 Ok(control_plane::ControlListOutcome::NeedsAirIndexFallback) => {
-                    if agent != ExternalAgent::ClaudeCode {
-                        return Err(unsupported_index());
-                    }
-                }
-                Err(error)
-                    if agent == ExternalAgent::ClaudeCode
-                        && !matches!(error, AppError::Cancelled) =>
-                {
-                    negotiation_error = Some(error);
+                    return Err(unsupported_index());
                 }
                 Err(error) => return Err(error),
             }
-            let air_index_known_absent =
-                self.external_control_plane.cached_air_index(&spec) == Some(false);
-            let opened = if air_index_known_absent {
-                None
-            } else {
-                self.prepare_exclusive_external_agent_spawn(&spec).await;
-                match acp::AcpClient::open_index(spec.clone(), &cwd, &cancel).await {
-                    Ok(opened) => {
-                        self.external_control_plane
-                            .record_air_index(&spec, opened.is_some());
-                        opened
-                    }
-                    Err(error) if fallback && !matches!(error, AppError::Cancelled) => {
-                        tracing::debug!(%error, "could not negotiate optional Claude session index");
-                        None
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            let Some((mut client, capabilities)) = opened else {
-                if let Some(error) = negotiation_error {
-                    return Err(error);
-                }
-                if fallback {
-                    return match self
-                        .external_control_plane
-                        .list_standard_history(
-                            &spec,
-                            &cwd,
-                            cursor.as_deref(),
-                            archived,
-                            true,
-                            &self.control_tasks,
-                            &self.shutdown,
-                            &cancel,
-                        )
-                        .await?
-                    {
-                        control_plane::ControlListOutcome::Page {
-                            mut sessions,
-                            next_cursor,
-                            capabilities,
-                        } => {
-                            self.enrich_indexed_sessions_with_local_views(
-                                workspace,
-                                &agent,
-                                &cwd,
-                                &mut sessions,
-                            )
-                            .await;
-                            Ok(ExternalAgentWorkspaceResult::IndexPage {
-                                sessions,
-                                next_cursor,
-                                capabilities,
-                            })
-                        }
-                        control_plane::ControlListOutcome::NeedsAirIndexFallback => {
-                            Err(unsupported_index())
-                        }
-                    };
-                }
-                return Err(unsupported_index());
-            };
-            let outcome = async {
-                if archived != ExternalAgentArchiveFilter::Unarchived && !capabilities.archive {
-                    return Err(unsupported_index());
-                }
-                let (mut sessions, next_cursor) = client
-                    .list_indexed(&cwd, cursor.as_deref(), archived, &cancel)
-                    .await?;
-                self.enrich_indexed_sessions_with_local_views(
-                    workspace,
-                    &agent,
-                    &cwd,
-                    &mut sessions,
-                )
-                .await;
-                Ok(ExternalAgentWorkspaceResult::IndexPage {
-                    sessions,
-                    next_cursor,
-                    capabilities,
-                })
-            }
-            .await;
-            self.retire_external_agent_client(client).await;
-            return outcome;
         }
         let is_archive_mutation = matches!(action, Action::SetArchived { .. });
-        let mut negotiation_error = None;
         if let Action::SetArchived {
             native_id,
             archived,
@@ -326,13 +228,7 @@ impl SessionManager {
                     });
                 }
                 Ok(false) => {
-                    // Peer does not advertise standard ACP archive; fall through to Claude AIR index.
-                }
-                Err(error)
-                    if agent == ExternalAgent::ClaudeCode
-                        && !matches!(error, AppError::Cancelled) =>
-                {
-                    negotiation_error = Some(error);
+                    // Peer does not advertise standard ACP archive; fall through to optional index.
                 }
                 Err(error) => return Err(error),
             }
@@ -351,16 +247,13 @@ impl SessionManager {
                         opened
                     }
                     Err(error) if fallback && !matches!(error, AppError::Cancelled) => {
-                        tracing::debug!(%error, "could not negotiate optional Claude session index");
+                        tracing::debug!(%error, "could not negotiate optional native session index");
                         None
                     }
                     Err(error) => return Err(error),
                 }
             };
             let Some((mut client, capabilities)) = opened else {
-                if let Some(error) = negotiation_error {
-                    return Err(error);
-                }
                 return Err(unsupported_index());
             };
             let outcome = async {
@@ -447,49 +340,14 @@ impl SessionManager {
     async fn watch_native_index(
         &self,
         agent: ExternalAgent,
-        cwd: PathBuf,
-        wait: Duration,
+        _cwd: PathBuf,
+        _wait: Duration,
     ) -> Result<ExternalAgentWorkspaceResult, AppError> {
-        let spec = self.resolve_external_agent(&agent)?;
-        if agent != ExternalAgent::ClaudeCode
-            || self.external_control_plane.cached_air_index(&spec) == Some(false)
-        {
-            return Ok(ExternalAgentWorkspaceResult::Watch {
-                supported: false,
-                changed: false,
-            });
-        }
-        let permit = INDEX_WATCH_SLOTS.try_acquire().map_err(|_| {
-            AppError::Config("Too many native history subscriptions are open.".into())
-        })?;
-        let cancel = self.shutdown.child_token();
-        let _disconnect = cancel.clone().drop_guard();
-        self.control_tasks
-            .spawn(async move {
-                let _permit = permit;
-                let Some((mut client, capabilities)) =
-                    acp::AcpClient::open_index(spec, &cwd, &cancel).await?
-                else {
-                    return Ok(ExternalAgentWorkspaceResult::Watch {
-                        supported: false,
-                        changed: false,
-                    });
-                };
-                let result = if capabilities.watch {
-                    client.watch_indexed(&cwd, wait, &cancel).await
-                } else {
-                    Ok(false)
-                };
-                client.close().await;
-                Ok(ExternalAgentWorkspaceResult::Watch {
-                    supported: capabilities.watch,
-                    changed: result?,
-                })
-            })
-            .await
-            .map_err(|error| {
-                AppError::Internal(format!("Native history subscription stopped: {error}"))
-            })?
+        let _spec = self.resolve_external_agent(&agent)?;
+        Ok(ExternalAgentWorkspaceResult::Watch {
+            supported: false,
+            changed: false,
+        })
     }
 
     async fn mutate_workspace_native_session(
@@ -553,148 +411,77 @@ impl SessionManager {
         } else {
             None
         };
-        let use_pooled = !matches!(mutation, WorkspaceNativeMutation::Delete)
-            || agent != ExternalAgent::ClaudeCode;
-        if use_pooled {
-            return match mutation {
-                WorkspaceNativeMutation::SetTitle(title) => {
-                    let saved = self
-                        .external_control_plane
-                        .set_native_title(
-                            &spec,
-                            &cwd,
-                            &native_id,
-                            &title,
-                            &self.control_tasks,
-                            &self.shutdown,
-                            &cancel,
+        match mutation {
+            WorkspaceNativeMutation::SetTitle(title) => {
+                let saved = self
+                    .external_control_plane
+                    .set_native_title(
+                        &spec,
+                        &cwd,
+                        &native_id,
+                        &title,
+                        &self.control_tasks,
+                        &self.shutdown,
+                        &cancel,
+                    )
+                    .await?;
+                if let Some(id) = open_view {
+                    let request = RequestId::new();
+                    persist(|| {
+                        self.kernel().sessions.update_metadata(
+                            request,
+                            id,
+                            MetadataChange {
+                                title: Some(saved.clone()),
+                                sync_external_agent_title: true,
+                                ..Default::default()
+                            },
                         )
-                        .await?;
-                    if let Some(id) = open_view {
-                        let request = RequestId::new();
-                        persist(|| {
-                            self.kernel().sessions.update_metadata(
-                                request,
-                                id,
-                                MetadataChange {
-                                    title: Some(saved.clone()),
-                                    sync_external_agent_title: true,
-                                    ..Default::default()
-                                },
-                            )
-                        })
-                        .await
-                        .map_err(kernel_error)?;
-                    }
-                    Ok(ExternalAgentWorkspaceResult::Title {
-                        native_id,
-                        title: saved,
                     })
+                    .await
+                    .map_err(kernel_error)?;
                 }
-                WorkspaceNativeMutation::Delete => {
-                    self.external_control_plane
-                        .release_native(
-                            &spec,
-                            &cwd,
-                            &native_id,
-                            true,
-                            &self.control_tasks,
-                            &self.shutdown,
-                            &cancel,
+                Ok(ExternalAgentWorkspaceResult::Title {
+                    native_id,
+                    title: saved,
+                })
+            }
+            WorkspaceNativeMutation::Delete => {
+                self.external_control_plane
+                    .release_native(
+                        &spec,
+                        &cwd,
+                        &native_id,
+                        true,
+                        &self.control_tasks,
+                        &self.shutdown,
+                        &cancel,
+                    )
+                    .await?;
+                if let Some(id) = open_view {
+                    let stored_link = self
+                        .kernel()
+                        .reader
+                        .configuration(id)
+                        .await
+                        .ok()
+                        .and_then(|config| config.native_session_link())
+                        .unwrap_or(lookup);
+                    let request = RequestId::new();
+                    let _ = persist(|| {
+                        self.kernel().sessions.detach_external_agent(
+                            request,
+                            id,
+                            stored_link.clone(),
                         )
-                        .await?;
-                    if let Some(id) = open_view {
-                        let stored_link = self
-                            .kernel()
-                            .reader
-                            .configuration(id)
-                            .await
-                            .ok()
-                            .and_then(|config| config.native_session_link())
-                            .unwrap_or(lookup);
-                        let request = RequestId::new();
-                        let _ = persist(|| {
-                            self.kernel().sessions.detach_external_agent(
-                                request,
-                                id,
-                                stored_link.clone(),
-                            )
-                        })
-                        .await;
-                    }
-                    self.delete_persisted_acp_session_permissions(workspace, &agent, &native_id)
-                        .await;
-                    Ok(ExternalAgentWorkspaceResult::Deleted { native_id })
-                }
-            };
-        }
-        self.prepare_exclusive_external_agent_spawn(&spec).await;
-        let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
-        if matches!(mutation, WorkspaceNativeMutation::Delete) {
-            // Claude v1 maps Delete to Archive on legacy AIR connections.
-            client.use_plain_delete();
-        }
-        let outcome = async {
-            match mutation {
-                WorkspaceNativeMutation::SetTitle(title) => {
-                    let saved = client.set_native_title(&native_id, &title, &cancel).await?;
-                    if let Some(id) = open_view {
-                        let request = RequestId::new();
-                        persist(|| {
-                            self.kernel().sessions.update_metadata(
-                                request,
-                                id,
-                                MetadataChange {
-                                    title: Some(saved.clone()),
-                                    sync_external_agent_title: true,
-                                    ..Default::default()
-                                },
-                            )
-                        })
-                        .await
-                        .map_err(kernel_error)?;
-                    }
-                    Ok(ExternalAgentWorkspaceResult::Title {
-                        native_id,
-                        title: saved,
                     })
+                    .await;
                 }
-                WorkspaceNativeMutation::Delete => {
-                    client.release_native(&native_id, true, &cancel).await?;
-                    if let Some(id) = open_view {
-                        let stored_link = self
-                            .kernel()
-                            .reader
-                            .configuration(id)
-                            .await
-                            .ok()
-                            .and_then(|config| config.native_session_link())
-                            .unwrap_or(lookup);
-                        let request = RequestId::new();
-                        let _ = persist(|| {
-                            self.kernel().sessions.detach_external_agent(
-                                request,
-                                id,
-                                stored_link.clone(),
-                            )
-                        })
-                        .await;
-                    }
-                    self.delete_persisted_acp_session_permissions(workspace, &agent, &native_id)
-                        .await;
-                    Ok(ExternalAgentWorkspaceResult::Deleted { native_id })
-                }
+                self.delete_persisted_acp_session_permissions(workspace, &agent, &native_id)
+                    .await;
+                Ok(ExternalAgentWorkspaceResult::Deleted { native_id })
             }
         }
-        .await;
-        self.record_external_agent_memo(&spec, &client);
-        self.retire_external_agent_client(client).await;
-        if outcome.is_ok() {
-            let evict_process = !control_plane::supports_concurrent_control_plane(&spec);
-            self.invalidate_external_agent_control_plane(&agent, evict_process)
-                .await;
-        }
-        outcome
     }
 
     async fn enrich_indexed_sessions_with_local_views(

@@ -10,13 +10,13 @@ use super::fixture;
 
 async fn run_provider_scenario(version: &'static str) -> TestResult {
     let host = tempfile::tempdir()?;
-    let executable = host.path().join("claude-agent-acp");
+    let executable = host.path().join("agy");
     std::fs::write(&executable, include_str!("plugins/fake_acp_providers.py"))?;
     std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755))?;
     let routes = host.path().join("providers.json");
     std::fs::write(
         &routes,
-        serde_json::to_vec(&json!({"claude-code": [
+        serde_json::to_vec(&json!({"antigravity": [
             {"action":"set", "providerId":"main", "apiType":"_custom_provider",
              "baseUrl":"https://configured.example.invalid/llm", "headers":{
                  "Authorization":{"env":"AGENA_TEST_PROVIDER_HEADER"}, "X-Project":"routing-fixture"
@@ -40,7 +40,7 @@ async fn run_provider_scenario(version: &'static str) -> TestResult {
             let session = ordinary.client().create_session_configured(CreateSessionParams {
                 workspace_id,
                 title: "ACP routing".into(),
-                external_agent: Some(ExternalAgent::ClaudeCode),
+                external_agent: Some(ExternalAgent::Antigravity),
                 auto_title: false,
                 parent_id: None,
                 profile: None,
@@ -72,7 +72,7 @@ async fn run_provider_scenario(version: &'static str) -> TestResult {
 
             // Discovery rejects the complete invalid set before emitting a mutation.
             // Protocol version is already memoized from earlier requests on this peer.
-            tokio::fs::write(&routes, b"{\"claude-code\":[{\"action\":\"disable\",\"providerId\":\"optional\"},{\"action\":\"disable\",\"providerId\":\"main\"}]}").await?;
+            tokio::fs::write(&routes, b"{\"antigravity\":[{\"action\":\"disable\",\"providerId\":\"optional\"},{\"action\":\"disable\",\"providerId\":\"main\"}]}").await?;
             ensure!(user.client().external_agent_providers(session.id).await.is_err());
             let updated = tokio::fs::read_to_string(&wire_path).await?;
             ensure!(

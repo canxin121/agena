@@ -201,7 +201,7 @@ export function acpSupportsNativeCompaction(
   if (Array.isArray(commands) && commands.some((cmd) => String(cmd?.name || '').toLowerCase() === 'compact')) {
     return true
   }
-  return nativeLinked && (agent === 'antigravity' || agent === 'claude-code')
+  return nativeLinked && agent === 'antigravity'
 }
 
 export function hasCompletedAssistantTurn(messages: readonly MessageLike[] | undefined | null): boolean {

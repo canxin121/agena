@@ -578,7 +578,7 @@ onBeforeUnmount(() => {
             :command="selectedSummary.command"
             :show-configure="false"
             :show-retry="true"
-            :show-use-npx="selectedId === 'claude-code'"
+            :show-use-npx="false"
             :retrying="checkingAvailability"
             @retry="recheckAvailability"
             @use-npx="applyNpxPreset"

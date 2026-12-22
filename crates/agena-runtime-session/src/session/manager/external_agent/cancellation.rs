@@ -15,7 +15,6 @@ use super::*;
 const MAX_WORK_ITEMS: usize = 128;
 const MAX_CHILDREN: usize = 24;
 pub(super) const MAX_REQUESTS: usize = 8;
-pub(super) const ASYNC_TASKS_CAPABILITY: &str = "asyncTasks";
 
 pub(in crate::session::manager) type Slot = Mutex<Weak<Registry>>;
 

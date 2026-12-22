@@ -108,19 +108,6 @@ pub(super) fn wrap(
         ExternalAgent::Antigravity => {
             writes.push(policy::antigravity_store()?);
         }
-        ExternalAgent::ClaudeCode => {
-            let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .or_else(|| policy::native_home().map(|home| home.join(".claude")))
-                .filter(|path| path.is_absolute() && path.parent().is_some())
-                .ok_or_else(|| {
-                    AppError::Config(
-                        "Claude Code needs an absolute native configuration directory.".into(),
-                    )
-                })?;
-            command.env("CLAUDE_CONFIG_DIR", &config);
-            writes.push(config);
-        }
         ExternalAgent::Custom(_) => {}
     }
     for path in &spec.writable_paths {

@@ -537,7 +537,6 @@ impl OpeningMessages {
 enum SessionUpdates<'a> {
     Ignore,
     RequestInput(&'a input_requests::Host),
-    IndexChanges(&'a mut index::PendingChanges),
     Opening(
         &'a mut OpeningStates,
         Option<(&'a str, &'a mut OpeningMessages)>,
@@ -880,13 +879,6 @@ impl AcpClient {
                     "Install the official Antigravity CLI (`{}`) on the server's PATH (or configure an absolute path under `acp.agents.antigravity` in global settings), then sign in with `agy acp --login` or from the ACP session.",
                     spec.command
                 ),
-                ExternalAgent::ClaudeCode if spec.command == "claude-agent-acp" => {
-                    "Install Claude Code and run `npm install -g @agentclientprotocol/claude-agent-acp` (or `bun add -g @agentclientprotocol/claude-agent-acp`) on the server host, or configure `acp.agents.claude-code` in global settings, then sign in with `claude`.".to_owned()
-                }
-                ExternalAgent::ClaudeCode => format!(
-                    "Install Claude Code and `{}` on the server's PATH (or configure `acp.agents.claude-code` in global settings), then sign in with `claude`.",
-                    spec.command
-                ),
                 ExternalAgent::Custom(_) => format!(
                     "Check that `{}` is installed on the server's PATH or configured with an absolute path under `acp.agents.{}` in global settings.",
                     spec.command,
@@ -978,16 +970,6 @@ impl AcpClient {
                 self.spec.client_tools,
                 self.terminal_auth,
             );
-            if requested == Version::V1
-                && self.agent == ExternalAgent::ClaudeCode
-                && !self.air_index
-                && !self.plain_delete
-            {
-                protocol::add_air_capability(&mut params, cursors::REWIND_CAPABILITY);
-                if self.live_auth.is_some() {
-                    protocol::add_air_capability(&mut params, cancellation::ASYNC_TASKS_CAPABILITY);
-                }
-            }
             if self.air_index {
                 protocol::add_air_capability(&mut params, "sessionIndex");
             }
@@ -1137,16 +1119,8 @@ impl AcpClient {
                     "/agentCapabilities/auth/status"
                 })
                 .is_some_and(supports),
-            air_tasks: !v2
-                && self.agent == ExternalAgent::ClaudeCode
-                && self.live_auth.is_some()
-                && protocol::advertises_air_capability(
-                    &initialized,
-                    cancellation::ASYNC_TASKS_CAPABILITY,
-                ),
-            air_rewind: !v2
-                && self.agent == ExternalAgent::ClaudeCode
-                && protocol::advertises_air_capability(&initialized, cursors::REWIND_CAPABILITY),
+            air_tasks: false,
+            air_rewind: false,
             http_mcp: supports(&mcp["http"])
                 || (!v2
                     && self.agent == ExternalAgent::Antigravity
@@ -2055,18 +2029,14 @@ impl AcpClient {
                 }
                 let duration_ms =
                     u64::try_from(prompt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let mut usage = (v2
-                    || matches!(
-                        self.agent,
-                        ExternalAgent::ClaudeCode | ExternalAgent::Antigravity
-                    ))
-                .then(|| {
-                    protocol::foreground_usage_for_agent(
-                        &result["usage"],
-                        self.agent == ExternalAgent::Antigravity,
-                    )
-                })
-                .flatten();
+                let mut usage = (v2 || self.agent == ExternalAgent::Antigravity)
+                    .then(|| {
+                        protocol::foreground_usage_for_agent(
+                            &result["usage"],
+                            self.agent == ExternalAgent::Antigravity,
+                        )
+                    })
+                    .flatten();
                 if let Some(ref mut recorded) = usage
                     && recorded.request_performance.is_none()
                     && duration_ms > 0
@@ -2607,13 +2577,6 @@ impl AcpClient {
             };
             if let Some(peer_method) = message.get("method").and_then(Value::as_str) {
                 let params = &message["params"];
-                if peer_method == index::CHANGES_METHOD
-                    && message.get("id").is_none()
-                    && let SessionUpdates::IndexChanges(changes) = &mut updates
-                {
-                    changes.observe(params);
-                    continue;
-                }
                 if let Some(peer_id) = message.get("id") {
                     if self.pending.contains_key(peer_id) {
                         continue;

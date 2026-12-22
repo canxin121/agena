@@ -107,9 +107,7 @@ impl SessionManager {
     ) -> Result<ExternalAgentAuth, AppError> {
         let spec = self.resolve_external_agent(&agent)?;
         let cancel = self.shutdown.child_token();
-        if matches!(action, ExternalAgentAuthAction::Inspect { terminal: false })
-            && agent != ExternalAgent::ClaudeCode
-        {
+        if matches!(action, ExternalAgentAuthAction::Inspect { terminal: false }) {
             return self
                 .external_control_plane
                 .inspect_auth(&spec, &cwd, &self.control_tasks, &self.shutdown, &cancel)
@@ -119,9 +117,7 @@ impl SessionManager {
         let mut client = self.spawn_external_agent(spec.clone(), &cwd)?;
         let is_mutation = !matches!(action, ExternalAgentAuthAction::Inspect { .. });
         let terminal = matches!(action, ExternalAgentAuthAction::Inspect { terminal: true });
-        // Claude advertises its native methods when the client can reproduce
-        // the invocation in a terminal. Web only receives methods it can run.
-        if terminal || agent == ExternalAgent::ClaudeCode {
+        if terminal {
             client.enable_terminal_auth();
         }
         let result = async {

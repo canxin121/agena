@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 
 fn configured_agents(version: &str) -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    for agent in [ExternalAgent::ClaudeCode, ExternalAgent::Antigravity] {
+    for agent in [ExternalAgent::Antigravity] {
         let executable = bin.path().join(agent.builtin_command().expect("builtin").0);
         std::fs::write(&executable, include_str!("plugins/fake_acp_auth_work.py"))?;
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
@@ -54,8 +54,8 @@ async fn auth_status_scope(version: &'static str) -> TestResult {
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
-            let sibling = create_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_agent(&ordinary, ExternalAgent::Antigravity).await?;
+            let sibling = create_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let ignored = create_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let user = case.user().attach_session(session).await?;
             let client = user.client();
@@ -147,7 +147,7 @@ async fn external_agent_v1_cancels_negotiated_air_tasks_on_the_root() -> TestRes
     builder
         .run(|case| async move {
             let ordinary = case.user().new_session().await?;
-            let session = create_agent(&ordinary, ExternalAgent::ClaudeCode).await?;
+            let session = create_agent(&ordinary, ExternalAgent::Antigravity).await?;
             let user = case.user().attach_session(session).await?;
             let client = user.client();
             user.send("control legacy tasks")

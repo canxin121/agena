@@ -494,7 +494,7 @@ mod tests {
             "Here is the normal reply."
         ));
         assert!(!is_antigravity_cancellation_leak(
-            &ExternalAgent::ClaudeCode,
+            &ExternalAgent::Custom("custom-acp".into()),
             "context canceledThe request was cancelled by the client."
         ));
     }

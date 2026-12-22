@@ -17,7 +17,7 @@ fn cursor_fixture(
     version: &str,
 ) -> anyhow::Result<(tempfile::TempDir, agena_testkit::TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    let peer = bin.path().join("claude-agent-acp");
+    let peer = bin.path().join("agy");
     std::fs::write(&peer, include_str!("plugins/fake_acp_cursors.py"))?;
     std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
@@ -46,7 +46,7 @@ async fn v1_replays_acp_cursor_anchors_and_rewinds_the_same_claude_conversation(
                 .external_agent_workspace(
                     workspace,
                     WorkspaceAction::Open {
-                        agent: ExternalAgent::ClaudeCode,
+                        agent: ExternalAgent::Antigravity,
                         native_id: "native-cursors".into(),
                     },
                 )
@@ -118,7 +118,7 @@ async fn v2_applies_late_native_cursor_grants_and_withdrawals() -> TestResult {
         let client = ordinary.client();
         let WorkspaceResult::Opened { session_id } = client.external_agent_workspace(
             workspace,
-            WorkspaceAction::Open { agent: ExternalAgent::ClaudeCode, native_id: "native-cursors".into() },
+            WorkspaceAction::Open { agent: ExternalAgent::Antigravity, native_id: "native-cursors".into() },
         ).await? else {
             anyhow::bail!("expected v2 history");
         };
@@ -173,7 +173,7 @@ async fn exercise_native_reopen_failure(version: &'static str) -> TestResult {
                 .external_agent_workspace(
                     workspace,
                     WorkspaceAction::Import {
-                        agent: ExternalAgent::ClaudeCode,
+                        agent: ExternalAgent::Antigravity,
                         native_id: "native-project".into(),
                     },
                 )
@@ -297,7 +297,7 @@ async fn acp_views_reload_native_history_and_leave_the_database_untouched() -> T
             let http = case.http().await;
             let history = format!("/api/v1/acp/workspaces/{workspace}/sessions");
             let open = WorkspaceAction::Open {
-                agent: ExternalAgent::ClaudeCode,
+                agent: ExternalAgent::Antigravity,
                 native_id: "native-project".into(),
             };
             let opened = http.send_json(Method::POST, &history, &open).await?.require_success()?;
@@ -362,7 +362,7 @@ async fn acp_views_reload_native_history_and_leave_the_database_untouched() -> T
 
             let created: agena_api::resource::SessionResource = http
                 .send_json(Method::POST, "/api/v1/acp/sessions", &json!({
-                    "workspace_id": workspace, "title": "In-memory view", "external_agent": "claude-code"
+                    "workspace_id": workspace, "title": "In-memory view", "external_agent": "antigravity"
                 }))
                 .await?.require_success()?.json()?;
             let path = format!("/api/v1/acp/sessions/{}", created.id);
@@ -451,7 +451,7 @@ async fn open_fixture_history(case: &TestCase) -> TestResult<UserSession> {
         .external_agent_workspace(
             workspace,
             WorkspaceAction::Open {
-                agent: ExternalAgent::ClaudeCode,
+                agent: ExternalAgent::Antigravity,
                 native_id: "native-project".into(),
             },
         )
@@ -698,7 +698,7 @@ async fn concurrent_native_history_open_and_preview_share_the_replay_slot() -> T
             let client = ordinary.client();
             let open = async {
                 Ok::<_, anyhow::Error>(client.external_agent_workspace(workspace, WorkspaceAction::Open {
-                    agent: ExternalAgent::ClaudeCode,
+                    agent: ExternalAgent::Antigravity,
                     native_id: "native-project".into(),
                 }).await?)
             };
@@ -710,7 +710,7 @@ async fn concurrent_native_history_open_and_preview_share_the_replay_slot() -> T
                     }
                 }).await.context("first replay did not start")?;
                 let preview = client.external_agent_workspace(workspace, WorkspaceAction::PreviewHistory {
-                    agent: ExternalAgent::ClaudeCode,
+                    agent: ExternalAgent::Antigravity,
                     native_id: "native-project".into(),
                     before_turn: None,
                 });
@@ -745,7 +745,7 @@ async fn v2_replay_uses_a_successful_response_and_preserves_the_view_on_failure(
                 .workspace_id
                 .context("workspace")?;
             let client = user.client();
-            let agent = ExternalAgent::ClaudeCode;
+            let agent = ExternalAgent::Antigravity;
             let native_id = "native-project".to_owned();
             let old_parts = user.parts().await?;
             ensure!(!old_parts.is_empty());
@@ -833,7 +833,7 @@ async fn native_history_preview_pages_earlier_turns_without_replacing_the_view()
                 let http = case.http().await;
                 let path = format!("/api/v1/acp/workspaces/{workspace}/sessions");
                 let request = |id: &str, before_turn| WorkspaceAction::PreviewHistory {
-                    agent: ExternalAgent::ClaudeCode,
+                    agent: ExternalAgent::Antigravity,
                     native_id: id.into(),
                     before_turn,
                 };
@@ -911,7 +911,7 @@ async fn native_history_preview_pages_earlier_turns_without_replacing_the_view()
                     .external_agent_workspace(
                         workspace,
                         WorkspaceAction::Import {
-                            agent: ExternalAgent::ClaudeCode,
+                            agent: ExternalAgent::Antigravity,
                             native_id: "native-project".into(),
                         },
                     )
@@ -962,7 +962,7 @@ async fn v2_native_skills_are_scoped_to_the_current_agent_capabilities() -> Test
                 .external_agent_workspace(
                     workspace,
                     WorkspaceAction::Import {
-                        agent: ExternalAgent::ClaudeCode,
+                        agent: ExternalAgent::Antigravity,
                         native_id: "native-project".into(),
                     },
                 )
@@ -993,7 +993,7 @@ async fn v2_native_skills_are_scoped_to_the_current_agent_capabilities() -> Test
             let skill = &historic_user.content["document"][0]["activity"]["payload"];
             ensure!(skill["activity_type"] == "skill_reference");
             ensure!(
-                skill["external_agent"] == "claude-code" && skill["name"] == "summarize-fixture"
+                skill["external_agent"] == "antigravity" && skill["name"] == "summarize-fixture"
             );
 
             let run = user
@@ -1029,7 +1029,7 @@ fn lifecycle_fixture(
     version: &'static str,
 ) -> anyhow::Result<(tempfile::TempDir, agena_testkit::TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    let executable = bin.path().join("claude-agent-acp");
+    let executable = bin.path().join("agy");
     std::fs::write(&executable, include_str!("plugins/fake_acp_lifecycle.py"))?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(
@@ -1053,7 +1053,7 @@ async fn exercise_native_lifecycle(version: &'static str) -> TestResult {
             let ordinary = case.user().new_session().await?;
             let workspace = ordinary.snapshot().await?.session.workspace_id.context("workspace")?;
             let client = ordinary.client();
-            let agent = ExternalAgent::ClaudeCode;
+            let agent = ExternalAgent::Antigravity;
             let WorkspaceResult::Page { sessions, next_cursor } = client
                 .external_agent_workspace(workspace, WorkspaceAction::List { agent: agent.clone(), cursor: None })
                 .await?
@@ -1210,7 +1210,7 @@ async fn claude_v2_historical_forks_copy_exact_anchored_prefix() -> TestResult {
                 .external_agent_workspace(
                     workspace,
                     WorkspaceAction::Import {
-                        agent: ExternalAgent::ClaudeCode,
+                        agent: ExternalAgent::Antigravity,
                         native_id: "native-project".into(),
                     },
                 )
@@ -1377,7 +1377,7 @@ async fn standard_session_archive_v1_preserves_saved_history() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standard_session_archive_v2_preserves_saved_history() -> TestResult {
-    exercise_standard_archive(ExternalAgent::ClaudeCode, "claude-agent-acp", "2").await
+    exercise_standard_archive(ExternalAgent::Antigravity, "agy", "2").await
 }
 
 fn archive_fixture(
@@ -1578,7 +1578,7 @@ fn index_fixture(
     version: &'static str,
 ) -> anyhow::Result<(tempfile::TempDir, agena_testkit::TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    let executable = bin.path().join("claude-agent-acp");
+    let executable = bin.path().join("agy");
     std::fs::write(&executable, include_str!("plugins/fake_acp_index.py"))?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::join_paths(std::iter::once(bin.path().to_owned()).chain(
@@ -1605,7 +1605,7 @@ async fn claude_history_index_scopes_archive_batches_and_notifications() -> Test
             let ordinary = case.user().new_session().await?;
             let workspace = ordinary.snapshot().await?.session.workspace_id.context("workspace")?;
             let client = ordinary.client();
-            let agent = ExternalAgent::ClaudeCode;
+            let agent = ExternalAgent::Antigravity;
             let list = |archived, cursor| client.external_agent_workspace(workspace,
                 WorkspaceAction::IndexList { agent: agent.clone(), archived, cursor });
             let batch = |native_ids: &[&str]| client.external_agent_workspace(workspace,
@@ -1668,7 +1668,7 @@ async fn claude_index_absence_falls_back_to_ordinary_configured_protocol() -> Te
         let ordinary = case.user().new_session().await?;
         let workspace = ordinary.snapshot().await?.session.workspace_id.context("workspace")?;
         let client = ordinary.client();
-        let agent = ExternalAgent::ClaudeCode;
+        let agent = ExternalAgent::Antigravity;
         let request = |action| client.external_agent_workspace(workspace, action);
         let fallback = request(WorkspaceAction::IndexList { agent: agent.clone(), archived: Filter::Unarchived, cursor: None }).await?;
         ensure!(matches!(fallback, WorkspaceResult::IndexPage { sessions, capabilities, .. }
@@ -1701,7 +1701,7 @@ async fn cli_preview_history_subcommand_returns_saved_turns() -> TestResult {
                     "--workspace",
                     workspace,
                     "preview-history",
-                    "claude-code",
+                    "antigravity",
                     "native-project",
                 ])
                 .await?;

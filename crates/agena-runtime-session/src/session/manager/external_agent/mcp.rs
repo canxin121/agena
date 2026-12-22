@@ -1013,7 +1013,7 @@ mod tests {
         ));
 
         let (claude_blocks, claude_notices) = mcp_media_blocks_for_attachments(
-            &ExternalAgent::ClaudeCode,
+            &ExternalAgent::Custom("custom-acp".into()),
             vec![
                 provider_attachment(
                     CompletionInputAttachmentKind::Image,

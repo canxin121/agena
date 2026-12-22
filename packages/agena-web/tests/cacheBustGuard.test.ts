@@ -100,7 +100,6 @@ describe('ACP compaction capability and transcript helpers', () => {
       ),
     ).toBe(true)
     expect(acpSupportsNativeCompaction('antigravity', [], true)).toBe(true)
-    expect(acpSupportsNativeCompaction('claude-code', [], true)).toBe(true)
     expect(acpSupportsNativeCompaction('antigravity', [], false)).toBe(false)
     expect(acpSupportsNativeCompaction('custom' as never, [], true)).toBe(false)
   })

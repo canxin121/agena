@@ -39,7 +39,7 @@ fn transport_fixture(agent: ExternalAgent) -> Result<(tempfile::TempDir, TestAge
 }
 
 fn v1_callback_fixture() -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
-    let (bin, builder) = transport_fixture(ExternalAgent::ClaudeCode)?;
+    let (bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
     Ok((
         bin,
         builder.seed_file("workspace/.acp-force-v1", Vec::new()),
@@ -110,10 +110,10 @@ async fn read_tool_preview(user: &UserSession, part: &PartResource) -> Result<Co
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_replaces_same_id_rich_messages_and_preserves_forked_history() -> TestResult {
-    let (_bin, builder) = transport_fixture(ExternalAgent::ClaudeCode)?;
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
     builder
         .run(|case| async move {
-            let user = attach(&case, ExternalAgent::ClaudeCode).await?;
+            let user = attach(&case, ExternalAgent::Antigravity).await?;
             let run = user.send("edit the same message").await?;
             run.wait_text_contains("Draft trailer").await?;
             let parts = user.parts().await?;
@@ -377,10 +377,10 @@ async fn preview_replaces_same_id_rich_messages_and_preserves_forked_history() -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_waits_for_foreground_and_background_and_accepts_steering_and_mcp() -> TestResult {
-    let (_bin, builder) = transport_fixture(ExternalAgent::ClaudeCode)?;
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
     builder
         .run(|case| async move {
-            let user = attach(&case, ExternalAgent::ClaudeCode).await?;
+            let user = attach(&case, ExternalAgent::Antigravity).await?;
             let run = user.send("start preview").await?;
             run.wait_text_contains("Preview is still running").await?;
             ensure!(!run.status().await?.phase.is_terminal());
@@ -499,10 +499,10 @@ async fn preview_waits_for_foreground_and_background_and_accepts_steering_and_mc
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_permission_subject_updates_the_existing_tool_before_answer() -> TestResult {
-    let (_bin, builder) = transport_fixture(ExternalAgent::ClaudeCode)?;
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
     builder
         .run(|case| async move {
-            let user = attach(&case, ExternalAgent::ClaudeCode).await?;
+            let user = attach(&case, ExternalAgent::Antigravity).await?;
             let run = user.send("authorize native edit").await?;
             let pending = run.wait_user_input().await?;
             let parts = user.parts().await?;
@@ -541,11 +541,11 @@ async fn preview_permission_subject_updates_the_existing_tool_before_answer() ->
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_resume_serves_bound_mcp_and_keeps_permission_pending_into_the_turn() -> TestResult {
-    let (_bin, builder) = transport_fixture(ExternalAgent::ClaudeCode)?;
+    let (_bin, builder) = transport_fixture(ExternalAgent::Antigravity)?;
     builder
         .seed_file("workspace/.acp-resume-callbacks", Vec::new())
         .run(|case| async move {
-            let user = attach(&case, ExternalAgent::ClaudeCode).await?;
+            let user = attach(&case, ExternalAgent::Antigravity).await?;
             user.send("start work to recover")
                 .await?
                 .wait_settled()
@@ -566,7 +566,7 @@ async fn v2_resume_serves_bound_mcp_and_keeps_permission_pending_into_the_turn()
 }
 
 async fn withdraw_tool_requests(v1: bool) -> TestResult {
-    let agent = ExternalAgent::ClaudeCode;
+    let agent = ExternalAgent::Antigravity;
     let (_bin, builder) = if v1 {
         v1_callback_fixture()
     } else {
@@ -626,7 +626,7 @@ async fn v2_withdrawing_an_mcp_request_cancels_the_exact_tool() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v1_lost_connection_settles_the_pending_client_write() -> TestResult {
-    let agent = ExternalAgent::ClaudeCode;
+    let agent = ExternalAgent::Antigravity;
     let (_bin, builder) = v1_callback_fixture()?;
     builder
         .run(move |case| async move {
@@ -666,7 +666,7 @@ async fn v1_peer_uses_policy_scoped_file_and_terminal_callbacks() -> TestResult 
     let (_bin, builder) = v1_callback_fixture()?;
     builder
         .run(|case| async move {
-            let user = attach(&case, ExternalAgent::ClaudeCode)
+            let user = attach(&case, ExternalAgent::Antigravity)
                 .await?
                 .with_timeout(Duration::from_secs(40));
             user.client().set_session_permission(

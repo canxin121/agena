@@ -1338,7 +1338,7 @@ pub struct SessionCreateArgs {
     pub title: String,
     #[arg(long)]
     pub parent: Option<i64>,
-    /// Installed ACP agent ID to use for this session (e.g. claude-code, antigravity, or a configured custom ID).
+    /// Installed ACP agent ID to use for this session (e.g. antigravity, or a configured custom ID).
     #[arg(long, value_name = "AGENT_ID")]
     pub external_agent: Option<agena_domain::ExternalAgent>,
     /// Named agent profile. An empty value uses the automatic main role.

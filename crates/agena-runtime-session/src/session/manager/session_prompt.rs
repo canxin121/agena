@@ -417,13 +417,6 @@ fn format_external_agent_mcp_tools_instruction(
             "`mcp_agena_tools_call`",
             "native `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `update_steps`, `schedule`, or `ask_question`",
         ),
-        agena_domain::ExternalAgent::ClaudeCode => (
-            "`mcp__agena__plugins_list`",
-            "`mcp__agena__tools_list`",
-            "`mcp__agena__tools_help`",
-            "`mcp__agena__tools_call`",
-            "native `Read`, `Write`, `Edit`, `MultiEdit`, `Glob`, `Grep`, `Bash`, `WebSearch`, or `WebFetch`",
-        ),
         agena_domain::ExternalAgent::Custom(_) => (
             "`plugins_list`",
             "`tools_list`",
@@ -1843,13 +1836,12 @@ mod tests {
         assert!(agy.contains("prefer blocking `agena.shell.exec` (or `agena.shell.wait`)"));
         assert!(agy.contains("<task_notification>"));
 
-        let claude = format_external_agent_mcp_tools_instruction(
-            &agena_domain::ExternalAgent::ClaudeCode,
+        let custom = format_external_agent_mcp_tools_instruction(
+            &agena_domain::ExternalAgent::Custom("custom-acp".into()),
             &available,
         );
-        assert!(claude.contains("`mcp__agena__tools_help`"));
-        assert!(claude.contains("`mcp__agena__tools_call`"));
-        assert!(claude.contains("`Bash`"));
-        assert!(!claude.contains("<task_notification>"));
+        assert!(custom.contains("`tools_help`"));
+        assert!(custom.contains("`tools_call`"));
+        assert!(!custom.contains("<task_notification>"));
     }
 }

@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use super::{MAX_CURSOR_BYTES, bounded_string};
 
-pub(super) const REWIND_CAPABILITY: &str = "sessionRewind";
 pub(super) const ANTIGRAVITY_FORK_MESSAGE_PREFIX: &str = "antigravity-message:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

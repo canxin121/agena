@@ -192,7 +192,6 @@ export type ExternalAgentCatalogEntry = {
 
 export const externalAgentLabels: Record<string, string> = {
   antigravity: 'Antigravity',
-  'claude-code': 'Claude Code',
 }
 
 export function formatExternalAgentLabel(agent: ExternalAgent, catalog?: readonly ExternalAgentCatalogEntry[]): string {

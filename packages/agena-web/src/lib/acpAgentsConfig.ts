@@ -1,6 +1,6 @@
 import type { JsonObject, JsonValue } from '@/types/json'
 
-export type BuiltinAcpAgentId = 'claude-code' | 'antigravity'
+export type BuiltinAcpAgentId = 'antigravity'
 
 export type BuiltinAcpAgentSpec = {
   id: BuiltinAcpAgentId
@@ -11,13 +11,6 @@ export type BuiltinAcpAgentSpec = {
 }
 
 export const BUILTIN_ACP_AGENTS: readonly BuiltinAcpAgentSpec[] = [
-  {
-    id: 'claude-code',
-    defaultName: 'Claude Code',
-    defaultCommand: 'claude-agent-acp',
-    defaultArgs: [],
-    defaultClientTools: true,
-  },
   {
     id: 'antigravity',
     defaultName: 'Antigravity',

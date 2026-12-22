@@ -529,7 +529,7 @@ mod tool_media_tests {
             providers.clone(),
         );
         let claude_binder = tool_media_input_binder(
-            MediaTarget::ExternalAgent(ExternalAgent::ClaudeCode),
+            MediaTarget::ExternalAgent(ExternalAgent::Custom("custom-acp".into())),
             providers,
         );
         let base_item = |kind: AttachmentKind, mime: &str| AttachmentItem {

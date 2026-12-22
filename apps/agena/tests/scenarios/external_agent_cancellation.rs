@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, ensure};
 
 fn configured_peer(version: &str) -> Result<(tempfile::TempDir, TestAgenaBuilder)> {
     let bin = tempfile::tempdir()?;
-    let peer = bin.path().join("claude-agent-acp");
+    let peer = bin.path().join("agy");
     std::fs::write(&peer, include_str!("plugins/fake_acp_cancellation.py"))?;
     std::fs::set_permissions(&peer, std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -34,7 +34,7 @@ async fn create_agent_session(ordinary: &UserSession) -> Result<i64> {
         .client()
         .create_session_configured(CreateSessionParams {
             workspace_id,
-            external_agent: Some(ExternalAgent::ClaudeCode),
+            external_agent: Some(ExternalAgent::Antigravity),
             title: "ACP cancellation".into(),
             parent_id: None,
             auto_title: false,

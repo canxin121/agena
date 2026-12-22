@@ -59,11 +59,7 @@ describe('acpAgentsConfig helpers', () => {
       },
     })
 
-    expect(listAcpAgentIds(initial)).toEqual(['claude-code', 'antigravity', 'codex'])
-
-    const claudeSummary = resolveAcpAgentSummary('claude-code', initial.agents['claude-code'])
-    expect(claudeSummary.status).toBe('builtin')
-    expect(claudeSummary.command).toBe('claude-agent-acp')
+    expect(listAcpAgentIds(initial)).toEqual(['antigravity', 'codex'])
 
     const agySummary = resolveAcpAgentSummary('antigravity', initial.agents.antigravity)
     expect(agySummary.status).toBe('disabled')
@@ -88,8 +84,8 @@ describe('acpAgentsConfig helpers', () => {
     const draft = blankCustomAcpAgentDraft()
     expect(validateAcpAgentDraft(draft, [], true).map((e) => e.code)).toEqual(['invalid_id', 'missing_command'])
 
-    draft.id = 'claude-code'
-    draft.command = 'custom-claude'
+    draft.id = 'antigravity'
+    draft.command = 'custom-agy'
     expect(validateAcpAgentDraft(draft, [], true).map((e) => e.code)).toEqual(['duplicate_id'])
 
     draft.id = 'my-acp'

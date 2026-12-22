@@ -223,7 +223,11 @@ pub(super) struct ApplicationMcpBackend {
 #[async_trait]
 impl McpServerBackend for ApplicationMcpBackend {
     fn instructions(&self) -> Option<String> {
-        self.state.resolved_mcp_instructions()
+        const MEDIA_HINT: &str = "When a tool returns media attachments (images are transcoded to compact JPEG), Agena appends short-lived HTTP download URLs under /mcp/media/. Download them with curl into your local sandbox and open the saved file with your local file/image viewer tool.";
+        match self.state.resolved_mcp_instructions() {
+            Some(instructions) => Some(format!("{instructions}\n\n{MEDIA_HINT}")),
+            None => Some(MEDIA_HINT.to_owned()),
+        }
     }
 
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
@@ -257,7 +261,7 @@ impl McpServerBackend for ApplicationMcpBackend {
 
         let permissions = self.state.permissions();
         let result = application
-            .invoke_operator_tool_with_mcp_permissions(
+            .invoke_operator_tool_with_mcp_permissions_and_attachments(
                 self.state.workspace_id,
                 &tool.canonical_name,
                 Some(serde_json::Value::from(request.input)),
@@ -266,13 +270,64 @@ impl McpServerBackend for ApplicationMcpBackend {
             )
             .await;
         match result {
-            Ok(summary) => {
-                let text = if summary.output_text.is_empty() {
+            Ok((summary, attachments)) => {
+                let mut text = if summary.output_text.is_empty() {
                     serde_json::to_string_pretty(&summary.payload)
                         .unwrap_or_else(|_| "<empty output>".to_owned())
                 } else {
                     summary.output_text
                 };
+                if !attachments.is_empty() {
+                    let prepared = tokio::task::spawn_blocking(move || {
+                        attachments
+                            .iter()
+                            .filter_map(prepare_attachment_for_mcp_media)
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let base_url = self.state.public_media_base_url(&HeaderMap::new());
+                    let mut published = Vec::with_capacity(prepared.len());
+                    for item in prepared {
+                        match self.state.media.register(
+                            item.bytes,
+                            item.mime,
+                            item.filename,
+                            item.dimensions,
+                        ) {
+                            Ok(registered) => {
+                                let url = build_mcp_media_url(
+                                    &base_url,
+                                    &registered.token,
+                                    &registered.filename,
+                                );
+                                published.push(PublishedMcpMedia {
+                                    url,
+                                    filename: registered.filename,
+                                    mime: registered.mime,
+                                    size_bytes: registered.size_bytes,
+                                    dimensions: registered.dimensions,
+                                    ttl_secs: registered.ttl_secs,
+                                    max_downloads: registered.max_downloads,
+                                });
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "agena::server::mcp",
+                                    %error,
+                                    "failed to register ephemeral MCP media attachment"
+                                );
+                            }
+                        }
+                    }
+                    let appendix = format_mcp_media_appendix(&published);
+                    if !appendix.is_empty() {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(&appendix);
+                    }
+                }
                 Ok(agena_mcp_server::text_result(text))
             }
             Err(error) => Ok(agena_mcp_server::text_error(error.to_string())),

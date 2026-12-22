@@ -166,6 +166,23 @@ pub trait RuntimeToolExecutionService: Send + Sync {
         ))
     }
 
+    /// Execute a session-free tool with an explicit operator execution policy
+    /// and preserve raw media attachments alongside the summary outcome.
+    async fn execute_runtime_tool_with_policy_and_attachments(
+        &self,
+        invocation: &ToolInvocation,
+        call_id: i64,
+        policy: crate::session::OperatorExecutionPolicy,
+    ) -> Result<crate::OperatorToolExecutionOutcome, RuntimeToolExecutionError> {
+        let outcome = self
+            .execute_runtime_tool_with_policy(invocation, call_id, policy)
+            .await?;
+        Ok(crate::OperatorToolExecutionOutcome {
+            outcome,
+            attachments: Vec::new(),
+        })
+    }
+
     /// Return the live plugin and tool catalog visible to `session_id`.
     async fn session_tool_catalog(
         &self,

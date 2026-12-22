@@ -1203,3 +1203,134 @@ async fn revoke_refresh_token_family_reports_whether_state_changed() {
             .await
     );
 }
+
+#[test]
+fn ephemeral_media_store_enforces_filename_download_limit_ttl_and_eviction() {
+    let store = EphemeralMediaStore::with_limits(Duration::from_secs(60), 2, 1024, 16);
+    let first = store
+        .register(
+            b"0123456789".to_vec(),
+            "image/jpeg".to_owned(),
+            "shot.jpg".to_owned(),
+            Some((100, 50)),
+        )
+        .unwrap();
+    assert_eq!(first.filename, "shot.jpg");
+    // Filename mismatch is rejected without consuming a download.
+    assert!(store.take(&first.token, "other.jpg").is_none());
+    // Two valid downloads succeed, then the entry is removed.
+    let d1 = store.take(&first.token, "shot.jpg").unwrap();
+    assert_eq!(d1.bytes, b"0123456789");
+    let d2 = store.take(&first.token, "shot.jpg").unwrap();
+    assert_eq!(d2.bytes, b"0123456789");
+    assert!(store.take(&first.token, "shot.jpg").is_none());
+    assert_eq!(store.len(), 0);
+
+    // Total-bytes cap evicts oldest entry.
+    let a = store
+        .register(
+            b"aaaaaaaaaa".to_vec(),
+            "image/jpeg".to_owned(),
+            "a.jpg".to_owned(),
+            None,
+        )
+        .unwrap();
+    let b = store
+        .register(
+            b"bbbbbbbbbb".to_vec(),
+            "image/jpeg".to_owned(),
+            "b.jpg".to_owned(),
+            None,
+        )
+        .unwrap();
+    assert!(store.take(&a.token, "a.jpg").is_none());
+    assert!(store.take(&b.token, "b.jpg").is_some());
+
+    // Zero TTL expires immediately.
+    let short_store = EphemeralMediaStore::with_limits(Duration::ZERO, 2, 1024, 1024);
+    let expired = short_store
+        .register(
+            b"hello".to_vec(),
+            "application/pdf".to_owned(),
+            "doc.pdf".to_owned(),
+            None,
+        )
+        .unwrap();
+    assert!(short_store.take(&expired.token, "doc.pdf").is_none());
+}
+
+#[test]
+fn prepare_attachment_transcodes_png_to_jpeg_and_preserves_pdf() {
+    // Minimal valid 1x1 PNG (red pixel).
+    let png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let image_attachment = agena_domain::AttachmentItem {
+        kind: agena_domain::AttachmentKind::Image,
+        mime: "image/png".to_owned(),
+        source: agena_domain::AttachmentSource::Base64 {
+            data: png_base64.to_owned(),
+        },
+        filename: Some("capture/screen shot.png".to_owned()),
+        title: None,
+        size_bytes: None,
+        sha256: None,
+        width: Some(1),
+        height: Some(1),
+        duration_ms: None,
+        page_count: None,
+    };
+    let prepared = prepare_attachment_for_mcp_media(&image_attachment).unwrap();
+    assert_eq!(prepared.mime, "image/jpeg");
+    assert_eq!(prepared.filename, "screen_shot.jpg");
+    assert_eq!(prepared.dimensions, Some((1, 1)));
+    assert!(prepared.bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+    let pdf_attachment = agena_domain::AttachmentItem {
+        kind: agena_domain::AttachmentKind::Pdf,
+        mime: "application/pdf".to_owned(),
+        source: agena_domain::AttachmentSource::DataUrl {
+            url: format!(
+                "data:application/pdf;base64,{}",
+                STANDARD.encode(b"%PDF-1.7\n")
+            ),
+        },
+        filename: Some("../report.pdf".to_owned()),
+        title: None,
+        size_bytes: None,
+        sha256: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+        page_count: None,
+    };
+    let prepared_pdf = prepare_attachment_for_mcp_media(&pdf_attachment).unwrap();
+    assert_eq!(prepared_pdf.mime, "application/pdf");
+    assert_eq!(prepared_pdf.filename, "report.pdf");
+    assert_eq!(prepared_pdf.bytes, b"%PDF-1.7\n");
+}
+
+#[test]
+fn mcp_media_url_and_appendix_respect_root_and_subpath_resources() {
+    assert_eq!(
+        media_base_url_for_resource("https://agena.example.com/mcp"),
+        "https://agena.example.com"
+    );
+    assert_eq!(
+        media_base_url_for_resource("https://agena.example.com/team/mcp"),
+        "https://agena.example.com/team"
+    );
+    let url = build_mcp_media_url("https://agena.example.com", "tok123", "shot.jpg");
+    assert_eq!(url, "https://agena.example.com/mcp/media/tok123/shot.jpg");
+
+    let appendix = format_mcp_media_appendix(&[PublishedMcpMedia {
+        url: url.clone(),
+        filename: "shot.jpg".to_owned(),
+        mime: "image/jpeg".to_owned(),
+        size_bytes: 1234,
+        dimensions: Some((800, 600)),
+        ttl_secs: 300,
+        max_downloads: 5,
+    }]);
+    assert!(appendix.contains("shot.jpg (image/jpeg, 1234 bytes, 800x600)"));
+    assert!(appendix.contains(&url));
+    assert!(appendix.contains("curl -sL"));
+}

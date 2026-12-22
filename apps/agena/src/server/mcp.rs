@@ -46,6 +46,7 @@ use super::auth::{self, OAuthPasswordError, ServerAuth};
 use super::persistence::db::{KV_KEY_MCP_OAUTH_RUNTIME, KV_KEY_MCP_SERVER_CONTROL, ServerStateDb};
 
 mod cimd;
+mod media;
 mod oauth_endpoints;
 mod oauth_state;
 mod oauth_ui;
@@ -54,7 +55,9 @@ mod protocol_http;
 #[cfg(test)]
 mod tests;
 
-use self::{cimd::*, oauth_endpoints::*, oauth_state::*, oauth_validation::*, protocol_http::*};
+use self::{
+    cimd::*, media::*, oauth_endpoints::*, oauth_state::*, oauth_validation::*, protocol_http::*,
+};
 
 const MCP_SCOPE: &str = "agena:tools";
 const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
@@ -171,6 +174,7 @@ pub(crate) struct McpServerState {
     next_call_id: Arc<AtomicI64>,
     server_auth: ServerAuth,
     oauth: Arc<OAuthState>,
+    media: Arc<EphemeralMediaStore>,
     control: Arc<McpControlState>,
     fallback_resource: String,
 }
@@ -515,6 +519,7 @@ impl McpServerState {
             next_call_id,
             server_auth,
             oauth,
+            media: Arc::new(EphemeralMediaStore::new()),
             control: Arc::new(McpControlState {
                 enabled: std::sync::atomic::AtomicBool::new(enabled),
                 configured_resource: RwLock::new(configured_resource),
@@ -668,6 +673,10 @@ impl McpServerState {
     fn issuer_for_headers(&self, headers: &HeaderMap) -> String {
         self.configured_oauth_issuer_url()
             .unwrap_or_else(|| issuer_for_resource(self.public_resource(headers).as_str()))
+    }
+
+    fn public_media_base_url(&self, headers: &HeaderMap) -> String {
+        media_base_url_for_resource(self.public_resource(headers).as_str())
     }
 
     fn readiness(&self, headers: &HeaderMap) -> McpReadiness {
@@ -1269,8 +1278,13 @@ pub(crate) fn router(state: Arc<McpServerState>) -> Router {
         .route("/register", axum::routing::post(register_client))
         .with_state(Arc::clone(&state));
 
+    let media_routes = Router::new()
+        .route(MCP_MEDIA_ROUTE, axum::routing::get(serve_mcp_media))
+        .with_state(Arc::clone(&state));
+
     Router::new()
         .merge(oauth_routes)
+        .merge(media_routes)
         .merge(protected_mcp)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),

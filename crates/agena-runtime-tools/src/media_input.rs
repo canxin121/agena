@@ -406,3 +406,94 @@ pub(crate) fn validate_raster(bytes: &[u8], declared_mime: &str) -> Result<(u32,
     }
     Ok((decoded.width(), decoded.height()))
 }
+
+/// Output of transcoding a raster image into a compact JPEG payload.
+#[derive(Debug, Clone)]
+pub struct TranscodedJpeg {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Decode a raster image (PNG, JPEG, WebP, GIF, BMP), optionally downscale it
+/// so neither dimension exceeds `max_dimension`, flatten any alpha channel onto
+/// a white background, and encode as baseline JPEG at the requested `quality`
+/// (clamped to `1..=100`).
+pub fn transcode_image_to_jpeg(
+    bytes: &[u8],
+    max_dimension: u32,
+    quality: u8,
+) -> Result<TranscodedJpeg, String> {
+    let format = image::guess_format(bytes).map_err(|_| "unrecognized raster image".to_owned())?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::Gif
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Bmp
+    ) {
+        return Err("unsupported raster format".to_owned());
+    }
+    let size = imagesize::blob_size(bytes)
+        .map_err(|_| "image has invalid or incomplete dimensions".to_owned())?;
+    if size.width == 0
+        || size.height == 0
+        || size.width > 16384
+        || size.height > 16384
+        || size.width as u64 * size.height as u64 > MAX_IMAGE_PIXELS
+    {
+        return Err("image dimensions exceed the 40 megapixel/16384 pixel limit".to_owned());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
+    reader.limits(limits);
+    let mut decoded = reader
+        .decode()
+        .map_err(|_| "image content is corrupt or exceeds decoded-memory limits".to_owned())?;
+    if max_dimension > 0 && (decoded.width() > max_dimension || decoded.height() > max_dimension) {
+        decoded = decoded.resize(
+            max_dimension,
+            max_dimension,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let width = decoded.width();
+    let height = decoded.height();
+    let rgba = decoded.to_rgba8();
+    let mut rgb_raw = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for pixel in rgba.pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a == 255 {
+            rgb_raw.push(r);
+            rgb_raw.push(g);
+            rgb_raw.push(b);
+        } else if a == 0 {
+            rgb_raw.push(255);
+            rgb_raw.push(255);
+            rgb_raw.push(255);
+        } else {
+            let alpha = u16::from(a);
+            let inv_alpha = 255 - alpha;
+            rgb_raw.push(((u16::from(r) * alpha + 255 * inv_alpha + 127) / 255) as u8);
+            rgb_raw.push(((u16::from(g) * alpha + 255 * inv_alpha + 127) / 255) as u8);
+            rgb_raw.push(((u16::from(b) * alpha + 255 * inv_alpha + 127) / 255) as u8);
+        }
+    }
+    let rgb = image::RgbImage::from_raw(width, height, rgb_raw)
+        .ok_or_else(|| "failed to construct RGB buffer for JPEG encoding".to_owned())?;
+    let mut output = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality.clamp(1, 100));
+    encoder
+        .encode_image(&rgb)
+        .map_err(|error| format!("JPEG encoding failed: {error}"))?;
+    Ok(TranscodedJpeg {
+        bytes: output,
+        width,
+        height,
+    })
+}

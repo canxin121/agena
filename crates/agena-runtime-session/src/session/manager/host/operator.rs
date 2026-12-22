@@ -51,11 +51,11 @@ impl SessionManager {
         sandbox_enabled: bool,
     ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
     {
-        Box::pin(self.execute_unscoped_tool_with_policy_boxed(
+        self.execute_unscoped_tool_with_policy(
             invocation,
             call_id,
             crate::OperatorExecutionPolicy::host_default(sandbox_enabled),
-        ))
+        )
     }
 
     /// Execute an unscoped operator tool without sandbox isolation, resource
@@ -66,11 +66,11 @@ impl SessionManager {
         call_id: i64,
     ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
     {
-        Box::pin(self.execute_unscoped_tool_with_policy_boxed(
+        self.execute_unscoped_tool_with_policy(
             invocation,
             call_id,
             crate::OperatorExecutionPolicy::unrestricted(),
-        ))
+        )
     }
 
     /// Execute an unscoped operator tool with an explicit execution policy
@@ -83,15 +83,31 @@ impl SessionManager {
         policy: crate::OperatorExecutionPolicy,
     ) -> futures_util::future::BoxFuture<'_, Result<crate::SessionToolExecutionOutcome, AppError>>
     {
-        Box::pin(self.execute_unscoped_tool_with_policy_boxed(invocation, call_id, policy))
+        Box::pin(async move {
+            self.execute_unscoped_tool_with_policy_detailed_boxed(invocation, call_id, policy)
+                .await
+                .map(|result| result.outcome)
+        })
     }
 
-    async fn execute_unscoped_tool_with_policy_boxed(
+    /// Execute an unscoped operator tool with an explicit execution policy and
+    /// preserve any raw media attachments produced by the tool.
+    pub fn execute_unscoped_tool_with_policy_with_attachments(
         &self,
         invocation: ToolInvocation,
         call_id: i64,
         policy: crate::OperatorExecutionPolicy,
-    ) -> Result<crate::SessionToolExecutionOutcome, AppError> {
+    ) -> futures_util::future::BoxFuture<'_, Result<crate::OperatorToolExecutionOutcome, AppError>>
+    {
+        Box::pin(self.execute_unscoped_tool_with_policy_detailed_boxed(invocation, call_id, policy))
+    }
+
+    async fn execute_unscoped_tool_with_policy_detailed_boxed(
+        &self,
+        invocation: ToolInvocation,
+        call_id: i64,
+        policy: crate::OperatorExecutionPolicy,
+    ) -> Result<crate::OperatorToolExecutionOutcome, AppError> {
         let _admission = self.reserve_execution()?;
         let state = self.state.load_full();
         // Resolve the identity from the same frozen executor as the policy.
@@ -152,9 +168,12 @@ impl SessionManager {
             .execute_operator_invocation(call_id, &invocation)
             .await
             .map_err(tool_error)?;
-        Ok(crate::SessionToolExecutionOutcome::Completed(
-            execution.summary(),
-        ))
+        let summary = execution.summary();
+        let attachments = execution.view.attachments;
+        Ok(crate::OperatorToolExecutionOutcome {
+            outcome: crate::SessionToolExecutionOutcome::Completed(summary),
+            attachments,
+        })
     }
 
     #[cfg(test)]

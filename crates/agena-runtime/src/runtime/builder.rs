@@ -1134,6 +1134,24 @@ impl agena_runtime::RuntimeToolExecutionService for AgenaRuntime {
             .map_err(|error| agena_runtime::RuntimeToolExecutionError::from_error(&error))
     }
 
+    async fn execute_runtime_tool_with_policy_and_attachments(
+        &self,
+        invocation: &agena_domain::ToolInvocation,
+        call_id: i64,
+        policy: agena_runtime::session::OperatorExecutionPolicy,
+    ) -> Result<agena_runtime::OperatorToolExecutionOutcome, agena_runtime::RuntimeToolExecutionError>
+    {
+        let manager = self.current_snapshot().session_manager().ok_or_else(|| {
+            agena_runtime::RuntimeToolExecutionError::new(
+                "session manager is unavailable for authorization",
+            )
+        })?;
+        manager
+            .execute_unscoped_tool_with_policy_with_attachments(invocation.clone(), call_id, policy)
+            .await
+            .map_err(|error| agena_runtime::RuntimeToolExecutionError::from_error(&error))
+    }
+
     async fn session_tool_catalog(
         &self,
         session_id: i64,

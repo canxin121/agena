@@ -72,6 +72,22 @@ pub enum SessionToolExecutionOutcome {
     ToolUnavailable(Box<agena_domain::ToolUnavailableResult>),
 }
 
+/// Operator tool execution outcome paired with the raw media attachments
+/// produced by the tool (used by HTTP MCP to expose ephemeral media downloads).
+#[derive(Debug)]
+pub struct OperatorToolExecutionOutcome {
+    pub outcome: SessionToolExecutionOutcome,
+    pub attachments: Vec<agena_domain::AttachmentItem>,
+}
+
+impl OperatorToolExecutionOutcome {
+    pub fn into_summary_with_attachments(
+        self,
+    ) -> (ToolExecutionSummary, Vec<agena_domain::AttachmentItem>) {
+        (self.outcome.into_summary(), self.attachments)
+    }
+}
+
 impl SessionToolExecutionOutcome {
     /// Preserve availability outcomes as a normal tool summary for protocol
     /// surfaces whose contract has only one success envelope (for example

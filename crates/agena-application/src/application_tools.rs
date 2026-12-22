@@ -2770,6 +2770,29 @@ impl Application {
         call_id: i64,
         permissions: &agena_api::server_control::McpServerPermissionConfig,
     ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        let (summary, _) = self
+            .invoke_operator_tool_with_mcp_permissions_and_attachments(
+                workspace_id,
+                tool,
+                input,
+                call_id,
+                permissions,
+            )
+            .await?;
+        Ok(summary)
+    }
+
+    /// Invokes an operator tool with MCP permission overrides and returns any
+    /// raw media attachments produced by the tool alongside its summary.
+    pub async fn invoke_operator_tool_with_mcp_permissions_and_attachments(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+        call_id: i64,
+        permissions: &agena_api::server_control::McpServerPermissionConfig,
+    ) -> Result<(agena_tool::ToolExecutionSummary, Vec<agena_domain::AttachmentItem>), ApplicationError>
+    {
         let policy = if permissions.unrestricted {
             agena_runtime::session::OperatorExecutionPolicy::unrestricted()
         } else {
@@ -2778,8 +2801,14 @@ impl Application {
                 permissions.permission.clone(),
             )
         };
-        self.invoke_operator_tool_with_policy(workspace_id, tool, input, call_id, policy)
-            .await
+        self.invoke_operator_tool_with_policy_and_attachments(
+            workspace_id,
+            tool,
+            input,
+            call_id,
+            policy,
+        )
+        .await
     }
 
     async fn invoke_operator_tool_with_policy(
@@ -2790,6 +2819,27 @@ impl Application {
         call_id: i64,
         policy: agena_runtime::session::OperatorExecutionPolicy,
     ) -> Result<agena_tool::ToolExecutionSummary, ApplicationError> {
+        let (summary, _) = self
+            .invoke_operator_tool_with_policy_and_attachments(
+                workspace_id,
+                tool,
+                input,
+                call_id,
+                policy,
+            )
+            .await?;
+        Ok(summary)
+    }
+
+    async fn invoke_operator_tool_with_policy_and_attachments(
+        &self,
+        workspace_id: i64,
+        tool: &str,
+        input: Option<serde_json::Value>,
+        call_id: i64,
+        policy: agena_runtime::session::OperatorExecutionPolicy,
+    ) -> Result<(agena_tool::ToolExecutionSummary, Vec<agena_domain::AttachmentItem>), ApplicationError>
+    {
         self.ensure_operator_workspace(workspace_id).await?;
         let tool = tool.trim();
         if tool.is_empty() {
@@ -2801,9 +2851,9 @@ impl Application {
         })?;
         let invocation = agena_domain::ToolInvocation::new(tool.to_owned(), input);
         self.runtime_tools()
-            .execute_runtime_tool_with_policy(&invocation, call_id, policy)
+            .execute_runtime_tool_with_policy_and_attachments(&invocation, call_id, policy)
             .await
-            .map(agena_runtime::SessionToolExecutionOutcome::into_summary)
+            .map(agena_runtime::OperatorToolExecutionOutcome::into_summary_with_attachments)
             .map_err(|error| ApplicationError::internal_error(&error))
     }
 

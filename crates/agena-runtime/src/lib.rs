@@ -246,7 +246,8 @@ pub(crate) use agena_runtime_session::{
 pub(crate) use agena_runtime_session::{AbortOnDrop, spawn_abortable, spawn_detached};
 pub use agena_runtime_session::{
     McpAppServerTask, McpAppServerTaskProtocol, McpAppViewError, McpAppViews,
-    SessionToolExecutionError, SessionToolExecutionOutcome, SessionToolExecutionService,
+    OperatorToolExecutionOutcome, SessionToolExecutionError, SessionToolExecutionOutcome,
+    SessionToolExecutionService,
 };
 pub use agena_runtime_session::{
     RewindMode, SessionCreateRequest, SessionExecutionReplyRequest, SessionExecutionRequest,

@@ -927,6 +927,7 @@ impl NativeTool {
                 item["exit_code"] = json!(exit_code);
             }
         }
+        link_referenced_subagent_sessions(&self.native, details, &mut content);
         RawOutput {
             payload: Some(json!({
                 "text":self.native.text,
@@ -1005,7 +1006,18 @@ impl NativeTool {
         phase: ToolPhase,
         notify_hooks: bool,
     ) -> Result<(), AppError> {
-        let media = std::mem::take(&mut self.native.media);
+        let mut media = std::mem::take(&mut self.native.media);
+        if media.is_empty() {
+            let tool_name = self.native.input["name"].as_str();
+            for path in extract_generated_image_paths(
+                tool_name,
+                &self.native.input,
+                &self.native.output,
+                &self.native.text,
+            ) {
+                media.push(NativeMedia::from_local_image_path(path));
+            }
+        }
         let (attachments, blobs) =
             materialize_media_for_session(turn, target_session, media).await?;
         let raw = self.raw_output(turn, details, attachments).await;
@@ -1586,8 +1598,15 @@ fn content_id<'a>(part: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
 }
 
+const MAX_LOCAL_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+enum NativeMediaSource {
+    Base64(String),
+    LocalFile(std::path::PathBuf),
+}
+
 struct NativeMedia {
-    data: String,
+    source: NativeMediaSource,
     expected_kind: Option<AttachmentKind>,
     mime: Option<String>,
 }
@@ -1622,18 +1641,44 @@ impl NativeMedia {
     fn from_content(content: &Value) -> Option<Self> {
         let (data, expected_kind, mime) = Self::fields(content)?;
         (!data.is_empty() && data.len() <= MEDIA_BASE64_BYTES).then(|| Self {
-            data: data.to_owned(),
+            source: NativeMediaSource::Base64(data.to_owned()),
             expected_kind,
             mime: mime.filter(|mime| mime.len() <= 128).map(str::to_owned),
         })
     }
 
+    fn from_local_image_path(path: std::path::PathBuf) -> Self {
+        Self {
+            source: NativeMediaSource::LocalFile(path),
+            expected_kind: Some(AttachmentKind::Image),
+            mime: None,
+        }
+    }
+
     async fn prepare(self) -> Result<Option<PreparedMedia>, AppError> {
         crate::session::manager::media::MEDIA_WORKERS
             .run(move || {
-                let bytes = STANDARD.decode(self.data).ok()?;
+                let (label, bytes) = match self.source {
+                    NativeMediaSource::Base64(data) => {
+                        ("Agent attachment".to_owned(), STANDARD.decode(data).ok()?)
+                    }
+                    NativeMediaSource::LocalFile(path) => {
+                        let meta = std::fs::metadata(&path).ok()?;
+                        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOCAL_IMAGE_BYTES
+                        {
+                            return None;
+                        }
+                        let name = path
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or("generated_image")
+                            .to_owned();
+                        (name, std::fs::read(&path).ok()?)
+                    }
+                };
                 let prepared = agena_runtime_tools::media_input::from_bytes(
-                    "Agent attachment",
+                    &label,
                     bytes,
                     self.mime.as_deref(),
                 )
@@ -1644,6 +1689,241 @@ impl NativeMedia {
             })
             .await
             .map_err(|error| AppError::Internal(error.to_string()))
+    }
+}
+
+fn normalize_local_image_candidate(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '"' | '\'' | '`'))
+        .trim_end_matches(['.', ',', ';', ')', ']', '}']);
+    let path_str = trimmed.strip_prefix("file://").unwrap_or(trimmed).trim();
+    if path_str.is_empty() || path_str.len() > 2048 || path_str.chars().any(char::is_control) {
+        return None;
+    }
+    let path = std::path::PathBuf::from(path_str);
+    if !path.is_absolute() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)?;
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+    )
+    .then_some(path)
+}
+
+fn extract_generated_image_paths(
+    tool_name: Option<&str>,
+    input: &Value,
+    output: &Value,
+    text: &str,
+) -> Vec<std::path::PathBuf> {
+    let is_image_gen = tool_name.is_some_and(|name| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "generate_image" | "image_gen" | "create_image"
+        )
+    });
+    if !is_image_gen {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    let mut push_candidate = |raw: &str| {
+        if paths.len() >= 4 {
+            return;
+        }
+        if let Some(path) = normalize_local_image_candidate(raw)
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    };
+
+    if let Some(map) = output.as_object() {
+        for key in [
+            "image_path",
+            "image_uri",
+            "imagePath",
+            "imageUri",
+            "path",
+            "file_path",
+            "output_path",
+            "saved_path",
+            "uri",
+        ] {
+            if let Some(value) = map.get(key).and_then(Value::as_str) {
+                push_candidate(value);
+            }
+        }
+        if let Some(images) = map.get("images").and_then(Value::as_array) {
+            for item in images {
+                if let Some(value) = item.as_str() {
+                    push_candidate(value);
+                } else if let Some(obj) = item.as_object() {
+                    for key in ["path", "image_path", "image_uri", "uri"] {
+                        if let Some(value) = obj.get(key).and_then(Value::as_str) {
+                            push_candidate(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(locations) = input["locations"].as_array() {
+        for loc in locations {
+            if let Some(path) = loc["path"].as_str() {
+                push_candidate(path);
+            }
+        }
+    }
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for marker in ["saved at ", "saved to ", "image_uri: ", "image_path: "] {
+            if let Some(pos) = lower.find(marker) {
+                let rest = &trimmed[pos + marker.len()..];
+                let candidate = rest
+                    .split_whitespace()
+                    .next()
+                    .filter(|token| !token.is_empty())
+                    .unwrap_or(rest);
+                push_candidate(candidate);
+            }
+        }
+    }
+
+    paths
+}
+
+fn link_referenced_subagent_sessions(
+    native: &NativeToolBody,
+    details: &agena_domain::ExternalAgentDetails,
+    content: &mut Vec<Value>,
+) {
+    if details.subagents.is_empty() {
+        return;
+    }
+    let tool_name = native.input["name"]
+        .as_str()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(
+        tool_name.as_str(),
+        "invoke_subagent" | "manage_subagents" | "send_message"
+    ) {
+        return;
+    }
+
+    let mut existing_ids: BTreeSet<String> = content
+        .iter()
+        .filter(|item| item["type"] == "session")
+        .filter_map(|item| item["session_id"].as_str().map(str::to_owned))
+        .collect();
+
+    let mut candidate_tokens: Vec<String> = Vec::new();
+    let collect_str = |tokens: &mut Vec<String>, value: Option<&Value>| {
+        if let Some(s) = value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            tokens.push(s.to_owned());
+        }
+    };
+    let collect_str_array = |tokens: &mut Vec<String>, value: Option<&Value>| {
+        if let Some(arr) = value.and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    tokens.push(s.to_owned());
+                } else if let Some(obj) = item.as_object() {
+                    for key in ["id", "session_id", "interaction_id", "conversation_id"] {
+                        if let Some(s) = obj
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            tokens.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if let Some(raw_input) = native.input["raw_input"].as_object() {
+        for key in [
+            "recipient",
+            "session_id",
+            "interaction_id",
+            "conversation_id",
+            "subagent_id",
+        ] {
+            collect_str(&mut candidate_tokens, raw_input.get(key));
+        }
+        for key in ["interaction_ids", "conversation_ids", "session_ids"] {
+            collect_str_array(&mut candidate_tokens, raw_input.get(key));
+        }
+    }
+    if let Some(output_obj) = native.output.as_object() {
+        for key in ["session_id", "interaction_id", "conversation_id", "id"] {
+            collect_str(&mut candidate_tokens, output_obj.get(key));
+        }
+        for key in [
+            "subagents",
+            "sessions",
+            "interaction_ids",
+            "conversation_ids",
+        ] {
+            collect_str_array(&mut candidate_tokens, output_obj.get(key));
+        }
+    }
+
+    for token in candidate_tokens {
+        if content.len() >= MAX_CONTENT_ITEMS {
+            break;
+        }
+        let matched = details
+            .subagents
+            .get(&token)
+            .map(|sub| (token.as_str(), sub))
+            .or_else(|| {
+                let stripped = token.trim_start_matches('@');
+                details
+                    .subagents
+                    .iter()
+                    .find(|(_, sub)| {
+                        sub.title.as_deref().is_some_and(|title| {
+                            title.eq_ignore_ascii_case(&token)
+                                || title.trim_start_matches('@').eq_ignore_ascii_case(stripped)
+                        })
+                    })
+                    .map(|(id, sub)| (id.as_str(), sub))
+            });
+        let Some((native_id, subagent)) = matched else {
+            continue;
+        };
+        let Some(agena_id) = subagent.agena_session_id else {
+            continue;
+        };
+        if !existing_ids.insert(native_id.to_owned()) {
+            continue;
+        }
+        let mut item = json!({
+            "type": "session",
+            "session_id": native_id,
+            "agena_session_id": agena_id,
+        });
+        if let Some(title) = subagent.title.as_deref() {
+            item["title"] = json!(title);
+        }
+        content.push(item);
     }
 }
 
@@ -1678,11 +1958,18 @@ fn agent_attachment(
     blob: agena_domain::BlobId,
 ) -> Result<AttachmentItem, AppError> {
     let mut attachment = prepared.attachment(None);
-    match attachment.mime.as_str() {
-        "image/png" => attachment.filename = Some("Agent attachment.png".into()),
-        "image/jpeg" => attachment.filename = Some("Agent attachment.jpg".into()),
-        "audio/wav" => attachment.filename = Some("Agent attachment.wav".into()),
-        _ => {}
+    if attachment
+        .filename
+        .as_deref()
+        .is_none_or(|name| name.is_empty() || name == "Agent attachment")
+    {
+        match attachment.mime.as_str() {
+            "image/png" => attachment.filename = Some("Agent attachment.png".into()),
+            "image/jpeg" => attachment.filename = Some("Agent attachment.jpg".into()),
+            "image/webp" => attachment.filename = Some("Agent attachment.webp".into()),
+            "audio/wav" => attachment.filename = Some("Agent attachment.wav".into()),
+            _ => {}
+        }
     }
     bind_agent_attachment(agent, &mut attachment, blob)?;
     Ok(attachment)
@@ -2066,6 +2353,69 @@ mod tests {
         assert!(is_terminal_compaction_status("skipped"));
         assert!(!is_terminal_compaction_status("in_progress"));
         assert!(!is_terminal_compaction_status("started"));
+    }
+
+    #[test]
+    fn extract_generated_image_paths_reads_output_locations_and_saved_at_text() {
+        let input = json!({
+            "name": "generate_image",
+            "locations": [{"path": "/tmp/from_loc.webp", "line": null}]
+        });
+        let output = json!({
+            "image_uri": "file:///tmp/from_output.png"
+        });
+        let text = "Generated image is saved at /tmp/from_text.jpg.";
+        let paths = extract_generated_image_paths(Some("generate_image"), &input, &output, text);
+        assert_eq!(
+            paths,
+            vec![
+                std::path::PathBuf::from("/tmp/from_output.png"),
+                std::path::PathBuf::from("/tmp/from_loc.webp"),
+                std::path::PathBuf::from("/tmp/from_text.jpg"),
+            ]
+        );
+        // Non-image-gen tools should not extract local paths as media.
+        assert!(extract_generated_image_paths(Some("read_file"), &input, &output, text).is_empty());
+    }
+
+    #[test]
+    fn link_referenced_subagent_sessions_resolves_recipient_and_id_lists() {
+        let mut details = agena_domain::ExternalAgentDetails::default();
+        details.subagents.insert(
+            "native-sub-1".into(),
+            agena_domain::ExternalAgentSubagent {
+                agena_session_id: Some(108),
+                title: Some("@researcher".into()),
+                state: Some("running".into()),
+                ..Default::default()
+            },
+        );
+        let native = NativeToolBody {
+            label: "Antigravity".into(),
+            title: "Antigravity · send_message".into(),
+            input: json!({
+                "name": "send_message",
+                "raw_input": {
+                    "recipient": "researcher",
+                    "message": "Check tests"
+                }
+            }),
+            output: Value::Null,
+            text: String::new(),
+            text_truncated: false,
+            last_was_text: false,
+            items: Vec::new(),
+            media: Vec::new(),
+            diff_remaining: TOOL_DIFF_BYTES,
+            media_remaining: MEDIA_BASE64_BYTES,
+        };
+        let mut content = Vec::new();
+        link_referenced_subagent_sessions(&native, &details, &mut content);
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "session");
+        assert_eq!(content[0]["session_id"], "native-sub-1");
+        assert_eq!(content[0]["agena_session_id"], 108);
+        assert_eq!(content[0]["title"], "@researcher");
     }
 }
 

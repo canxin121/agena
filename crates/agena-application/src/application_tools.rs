@@ -409,6 +409,851 @@ fn append_status_suffix(title: String, state: agena_domain::ToolResultState) -> 
     }
 }
 
+fn finalize_external_title(
+    mut base: String,
+    child_prefix: Option<&str>,
+    state: agena_domain::ToolResultState,
+) -> String {
+    if let Some(child) = child_prefix {
+        base = agena_tool::compose_tool_title(child, base);
+    }
+    append_status_suffix(base, state)
+}
+
+fn kv_table_block(id: &str, pairs: Vec<(&str, String)>) -> Option<agena_domain::ViewBlock> {
+    let rows = pairs
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| {
+                vec![
+                    serde_json::Value::String(key.to_owned()),
+                    serde_json::Value::String(trimmed.to_owned()),
+                ]
+            })
+        })
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then(|| agena_domain::ViewBlock::Table {
+        id: Some(id.to_owned()),
+        columns: vec!["Field".into(), "Value".into()],
+        rows,
+    })
+}
+
+fn raw_external_output(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+) -> Option<&serde_json::Value> {
+    content
+        .output
+        .as_ref()?
+        .payload
+        .as_ref()?
+        .pointer("/external_agent/output")
+        .filter(|value| !value.is_null())
+}
+
+fn raw_input_string_list(
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    keys: &[&str],
+) -> Vec<String> {
+    let Some(map) = raw_input else {
+        return Vec::new();
+    };
+    for key in keys {
+        if let Some(arr) = map.get(*key).and_then(serde_json::Value::as_array) {
+            let items = arr
+                .iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>();
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn value_str<'a>(map: &'a serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn truncate_display(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn extract_markdown_link(line: &str) -> Option<(String, String, Option<String>)> {
+    let open_bracket = line.find('[')?;
+    let rest_after_open = &line[open_bracket + 1..];
+    let close_bracket = rest_after_open.find("](")?;
+    let title = rest_after_open[..close_bracket].trim();
+    let after_url_open = &rest_after_open[close_bracket + 2..];
+    let close_paren = after_url_open.find(')')?;
+    let url = after_url_open[..close_paren].trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    let tail = after_url_open[close_paren + 1..]
+        .trim()
+        .trim_start_matches(['-', '–', '—', ':', '|', '·'])
+        .trim();
+    let snippet = (!tail.is_empty()).then(|| tail.to_owned());
+    let title = if title.is_empty() { url } else { title };
+    Some((title.to_owned(), url.to_owned(), snippet))
+}
+
+fn extract_bare_http_url(line: &str) -> Option<String> {
+    let start = line.find("https://").or_else(|| line.find("http://"))?;
+    let rest = &line[start..];
+    let end = rest
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\''))
+        .unwrap_or(rest.len());
+    let url = rest[..end].trim_end_matches(['.', ',', ';']);
+    (url.len() > "https://".len()).then(|| url.to_owned())
+}
+
+fn parse_external_search_results(
+    raw_output: Option<&serde_json::Value>,
+    output_text: Option<&str>,
+) -> (Vec<agena_domain::WebSearchResult>, Option<String>) {
+    use agena_domain::WebSearchResult;
+    use std::collections::BTreeSet;
+
+    let mut items: Vec<WebSearchResult> = Vec::new();
+    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+    let mut push_item = |title: String, url: String, snippet: Option<String>| {
+        if items.len() >= 30 || !seen_urls.insert(url.clone()) {
+            return;
+        }
+        let title = if title.trim().is_empty() {
+            url.clone()
+        } else {
+            truncate_display(&title, 180)
+        };
+        let snippet = snippet
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_display(&s, 360));
+        items.push(WebSearchResult {
+            title,
+            url,
+            snippet,
+        });
+    };
+
+    if let Some(raw) = raw_output {
+        let array_candidates = [
+            raw.as_array(),
+            raw.get("results").and_then(serde_json::Value::as_array),
+            raw.get("items").and_then(serde_json::Value::as_array),
+            raw.get("sources").and_then(serde_json::Value::as_array),
+            raw.get("web_results").and_then(serde_json::Value::as_array),
+            raw.get("citations").and_then(serde_json::Value::as_array),
+        ];
+        for arr in array_candidates.into_iter().flatten() {
+            for entry in arr {
+                let Some(obj) = entry.as_object() else {
+                    continue;
+                };
+                let Some(url) = value_str(obj, &["url", "uri", "link", "href"])
+                    .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+                else {
+                    continue;
+                };
+                let title = value_str(obj, &["title", "name"]).unwrap_or(url);
+                let snippet = value_str(obj, &["snippet", "description", "summary", "content"])
+                    .map(str::to_owned);
+                push_item(title.to_owned(), url.to_owned(), snippet);
+            }
+        }
+    }
+
+    let mut prose_lines: Vec<&str> = Vec::new();
+    if let Some(text) = output_text {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut in_sources_section = false;
+        let mut pending_title: Option<String> = None;
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            let line = lines[idx];
+            let trimmed = line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "sources:" | "references:" | "search results:" | "results:" | "## sources" | "### sources"
+            ) {
+                in_sources_section = true;
+                pending_title = None;
+                idx += 1;
+                continue;
+            }
+            if let Some((title, url, inline_snippet)) = extract_markdown_link(trimmed) {
+                let mut snippet = inline_snippet;
+                if snippet.is_none()
+                    && let Some(next_line) = lines.get(idx + 1)
+                {
+                    let next_trimmed = next_line.trim();
+                    if !next_trimmed.is_empty()
+                        && !next_trimmed.starts_with('#')
+                        && !next_trimmed.starts_with("- ")
+                        && !next_trimmed.starts_with("* ")
+                        && extract_markdown_link(next_trimmed).is_none()
+                        && extract_bare_http_url(next_trimmed).is_none()
+                    {
+                        snippet = Some(next_trimmed.to_owned());
+                        idx += 1;
+                    }
+                }
+                push_item(title, url, snippet);
+                pending_title = None;
+                idx += 1;
+                continue;
+            }
+            if let Some(title_val) = trimmed
+                .strip_prefix("Title:")
+                .or_else(|| trimmed.strip_prefix("title:"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pending_title = Some(title_val.to_owned());
+                idx += 1;
+                continue;
+            }
+            if let Some(url) = extract_bare_http_url(trimmed) {
+                let title = pending_title.take().unwrap_or_else(|| {
+                    let before_url = trimmed
+                        .split(&url)
+                        .next()
+                        .unwrap_or_default()
+                        .trim_start_matches(|ch: char| {
+                            ch.is_ascii_digit() || matches!(ch, '.' | '-' | '*' | ' ')
+                        })
+                        .trim_end_matches([':', '-', '–', '—', '|', ' ']);
+                    if before_url.is_empty()
+                        || before_url.eq_ignore_ascii_case("url")
+                        || before_url.eq_ignore_ascii_case("link")
+                    {
+                        url.clone()
+                    } else {
+                        before_url.to_owned()
+                    }
+                });
+                push_item(title, url, None);
+                idx += 1;
+                continue;
+            }
+            if !in_sources_section {
+                prose_lines.push(line);
+            }
+            idx += 1;
+        }
+    }
+
+    let prose = prose_lines.join("\n").trim().to_owned();
+    let prose = (!prose.is_empty()).then_some(prose);
+    (items, prose)
+}
+
+fn render_external_invoke_subagent(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let subagents_arr = raw_input
+        .and_then(|map| map.get("subagents").or_else(|| map.get("agents")))
+        .and_then(serde_json::Value::as_array);
+
+    let mut roles: Vec<String> = Vec::new();
+    let mut table_rows: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut single_prompt: Option<String> = None;
+
+    if let Some(arr) = subagents_arr
+        && !arr.is_empty()
+    {
+        for entry in arr {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let role = value_str(obj, &["role", "name", "type_name", "typeName", "subagent_type"])
+                .unwrap_or("subagent");
+            let type_name = value_str(obj, &["type_name", "typeName", "subagent_type"])
+                .unwrap_or_default();
+            let prompt = value_str(obj, &["prompt", "description", "task"]).unwrap_or_default();
+            roles.push(role.to_owned());
+            table_rows.push(vec![
+                serde_json::Value::String(role.to_owned()),
+                serde_json::Value::String(type_name.to_owned()),
+                serde_json::Value::String(truncate_display(prompt, 140)),
+            ]);
+        }
+    } else {
+        let role = raw_input_str(raw_input, &["role", "name"]);
+        let type_name = raw_input_str(raw_input, &["type_name", "typeName", "subagent_type"]);
+        let model = raw_input_str(raw_input, &["model"]);
+        let prompt = raw_input_str(raw_input, &["prompt", "description", "task"]);
+        if let Some(label) = role.or(type_name) {
+            roles.push(label.to_owned());
+        }
+        if let Some(meta) = kv_table_block(
+            "acp-subagent-meta",
+            vec![
+                ("Role", role.unwrap_or_default().to_owned()),
+                ("Type", type_name.unwrap_or_default().to_owned()),
+                ("Model", model.unwrap_or_default().to_owned()),
+            ],
+        ) {
+            blocks.push(meta);
+        }
+        if let Some(prompt) = prompt {
+            single_prompt = Some(prompt.to_owned());
+            blocks.push(ViewBlock::Markdown {
+                id: Some("acp-subagent-prompt".into()),
+                text: prompt.to_owned(),
+            });
+        }
+    }
+
+    if !table_rows.is_empty() {
+        let has_type = table_rows
+            .iter()
+            .any(|row| row[1].as_str().is_some_and(|s| !s.is_empty()));
+        let (columns, rows) = if has_type {
+            (vec!["Role".into(), "Type".into(), "Task".into()], table_rows)
+        } else {
+            let trimmed = table_rows
+                .into_iter()
+                .map(|mut row| {
+                    row.remove(1);
+                    row
+                })
+                .collect();
+            (vec!["Role".into(), "Task".into()], trimmed)
+        };
+        blocks.push(ViewBlock::Table {
+            id: Some("acp-subagents".into()),
+            columns,
+            rows,
+        });
+    }
+
+    let session_blocks: Vec<ViewBlock> = output_blocks
+        .iter()
+        .filter(|block| matches!(block, ViewBlock::AgentSession { .. }))
+        .cloned()
+        .collect();
+    output_blocks.retain(|block| {
+        !matches!(block, ViewBlock::AgentSession { .. })
+            && !matches!(block.block_id(), Some("acp-result" | "acp-raw-result"))
+    });
+    blocks.extend(session_blocks);
+
+    if let Some(text) = output_text.map(str::trim).filter(|text| !text.is_empty())
+        && single_prompt.as_deref() != Some(text)
+    {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-subagent-result".into()),
+            text: text.to_owned(),
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let base_title = if roles.len() > 1 {
+        let preview = roles.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        agena_tool::compose_tool_title(format!("Start {} agents", roles.len()), preview)
+    } else if let Some(role) = roles.first() {
+        agena_tool::compose_tool_title("Start agent", role)
+    } else if let Some(prompt_line) = single_prompt.as_deref().and_then(first_meaningful_line) {
+        agena_tool::compose_tool_title("Start agent", prompt_line)
+    } else {
+        "Start agent".to_owned()
+    };
+
+    let summary = output_text
+        .and_then(first_meaningful_line)
+        .or_else(|| {
+            (roles.len() > 1).then(|| format!("Spawned {} subagents", roles.len()))
+        })
+        .or_else(|| single_prompt.as_deref().and_then(first_meaningful_line))
+        .unwrap_or_default();
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_define_subagent(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let name = raw_input_str(raw_input, &["name", "type_name", "typeName", "role"]);
+    let description = raw_input_str(raw_input, &["description", "summary"]);
+    let model = raw_input_str(raw_input, &["model"]);
+    let tools = raw_input_string_list(raw_input, &["tools", "allowed_tools"]);
+    let instructions = raw_input_str(
+        raw_input,
+        &["system_prompt", "systemPrompt", "instructions", "prompt"],
+    );
+
+    if let Some(meta) = kv_table_block(
+        "acp-define-subagent-meta",
+        vec![
+            ("Name", name.unwrap_or_default().to_owned()),
+            ("Description", description.unwrap_or_default().to_owned()),
+            ("Model", model.unwrap_or_default().to_owned()),
+            ("Tools", tools.join(", ")),
+        ],
+    ) {
+        blocks.push(meta);
+    }
+    if let Some(instructions) = instructions {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-define-subagent-prompt".into()),
+            text: instructions.to_owned(),
+        });
+    }
+
+    output_blocks.retain(|block| !matches!(block.block_id(), Some("acp-result" | "acp-raw-result")));
+    if let Some(text) = output_text.map(str::trim).filter(|text| !text.is_empty()) {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-define-subagent-result".into()),
+            text: text.to_owned(),
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let base_title = match name {
+        Some(name) => agena_tool::compose_tool_title("Define agent", name),
+        None => "Define agent".to_owned(),
+    };
+    let summary = description
+        .map(agena_tool::normalize_tool_summary)
+        .or_else(|| output_text.and_then(first_meaningful_line))
+        .unwrap_or_default();
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_manage_subagents(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let action = raw_input_str(raw_input, &["action", "command", "op"])
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let target_ids = raw_input_string_list(
+        raw_input,
+        &["interaction_ids", "conversation_ids", "session_ids", "ids"],
+    );
+
+    let base_title = match action.as_str() {
+        "list" | "ls" => "List agents".to_owned(),
+        "kill_all" | "cancel_all" | "stop_all" => "Cancel all agents".to_owned(),
+        "kill" | "cancel" | "stop" => match target_ids.as_slice() {
+            [single] => agena_tool::compose_tool_title("Cancel agent", single),
+            many if many.len() > 1 => format!("Cancel {} agents", many.len()),
+            _ => "Cancel agent".to_owned(),
+        },
+        "status" => "Agent status".to_owned(),
+        "" => "Manage agents".to_owned(),
+        other => agena_tool::compose_tool_title("Manage agents", other),
+    };
+
+    let session_blocks: Vec<ViewBlock> = output_blocks
+        .iter()
+        .filter(|block| matches!(block, ViewBlock::AgentSession { .. }))
+        .cloned()
+        .collect();
+    output_blocks.retain(|block| {
+        !matches!(block, ViewBlock::AgentSession { .. })
+            && !matches!(block.block_id(), Some("acp-result" | "acp-raw-result"))
+    });
+    blocks.extend(session_blocks);
+
+    let mut parsed_count = None;
+    if let Some(raw_out) = raw_external_output(content)
+        && let Some(arr) = raw_out
+            .get("subagents")
+            .or_else(|| raw_out.get("agents"))
+            .or_else(|| raw_out.get("sessions"))
+            .and_then(serde_json::Value::as_array)
+        && !arr.is_empty()
+    {
+        let rows = arr
+            .iter()
+            .filter_map(|entry| {
+                let obj = entry.as_object()?;
+                let id = value_str(obj, &["id", "interaction_id", "conversation_id", "session_id"])
+                    .unwrap_or_default();
+                let role = value_str(obj, &["role", "name", "title", "type_name", "typeName"])
+                    .unwrap_or_default();
+                let status = value_str(obj, &["status", "state"]).unwrap_or_default();
+                (!id.is_empty() || !role.is_empty()).then(|| {
+                    vec![
+                        serde_json::Value::String(id.to_owned()),
+                        serde_json::Value::String(role.to_owned()),
+                        serde_json::Value::String(status.to_owned()),
+                    ]
+                })
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            parsed_count = Some(rows.len());
+            blocks.push(ViewBlock::Table {
+                id: Some("acp-managed-subagents".into()),
+                columns: vec!["ID".into(), "Agent".into(), "Status".into()],
+                rows,
+            });
+        }
+    }
+
+    if let Some(text) = output_text.map(str::trim).filter(|text| !text.is_empty()) {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-manage-subagents-result".into()),
+            text: text.to_owned(),
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let summary = output_text
+        .and_then(first_meaningful_line)
+        .or_else(|| parsed_count.map(|count| format!("{count} subagent(s)")))
+        .unwrap_or_default();
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_send_message(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let recipient = raw_input_str(raw_input, &["recipient", "to", "target", "agent", "session_id"]);
+    let priority = raw_input_str(raw_input, &["priority", "urgency"]);
+    let message = raw_input_str(raw_input, &["message", "content", "body", "text"]);
+
+    let session_blocks: Vec<ViewBlock> = output_blocks
+        .iter()
+        .filter(|block| matches!(block, ViewBlock::AgentSession { .. }))
+        .cloned()
+        .collect();
+    output_blocks.retain(|block| {
+        !matches!(block, ViewBlock::AgentSession { .. })
+            && !matches!(block.block_id(), Some("acp-result" | "acp-raw-result"))
+    });
+    blocks.extend(session_blocks);
+
+    if let Some(meta) = kv_table_block(
+        "acp-message-meta",
+        vec![
+            ("Recipient", recipient.unwrap_or_default().to_owned()),
+            ("Priority", priority.unwrap_or_default().to_owned()),
+        ],
+    ) {
+        blocks.push(meta);
+    }
+    if let Some(message) = message {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-message-body".into()),
+            text: message.to_owned(),
+        });
+    }
+    if let Some(text) = output_text.map(str::trim).filter(|text| !text.is_empty())
+        && message != Some(text)
+    {
+        blocks.push(ViewBlock::Text {
+            id: Some("acp-message-result".into()),
+            text: text.to_owned(),
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let base_title = match recipient {
+        Some(recipient) => agena_tool::compose_tool_title("Message agent", recipient),
+        None => "Message agent".to_owned(),
+    };
+    let summary = message
+        .and_then(first_meaningful_line)
+        .or_else(|| output_text.and_then(first_meaningful_line))
+        .unwrap_or_default();
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_finish(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let status = raw_input_str(raw_input, &["status", "outcome"]);
+    let body = raw_input_str(
+        raw_input,
+        &["summary", "result", "response", "message", "final_answer", "output"],
+    )
+    .or_else(|| output_text.map(str::trim).filter(|text| !text.is_empty()));
+
+    output_blocks.retain(|block| !matches!(block.block_id(), Some("acp-result" | "acp-raw-result")));
+    if let Some(body) = body {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-finish-result".into()),
+            text: body.to_owned(),
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let base_title = match status {
+        Some(status) => agena_tool::compose_tool_title("Finish task", status),
+        None => "Finish task".to_owned(),
+    };
+    let summary = body.and_then(first_meaningful_line).unwrap_or_default();
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_search_web(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let query = raw_input_str(raw_input, &["query", "Query", "q"]);
+    let domain = raw_input_str(raw_input, &["domain", "Domain", "site"]);
+    let (items, prose) = parse_external_search_results(raw_external_output(content), output_text);
+
+    if let Some(domain) = domain
+        && let Some(meta) = kv_table_block(
+            "acp-web-search-meta",
+            vec![
+                ("Query", query.unwrap_or_default().to_owned()),
+                ("Domain", domain.to_owned()),
+            ],
+        )
+    {
+        blocks.push(meta);
+    }
+
+    let result_count = items.len();
+    if !items.is_empty() || prose.is_some() {
+        output_blocks.retain(|block| !matches!(block.block_id(), Some("acp-result" | "acp-raw-result")));
+    }
+    if let Some(prose) = prose.as_deref() {
+        blocks.push(ViewBlock::Markdown {
+            id: Some("acp-search-summary".into()),
+            text: prose.to_owned(),
+        });
+    }
+    if !items.is_empty() {
+        blocks.push(ViewBlock::SearchResults {
+            id: Some("acp-search-results".into()),
+            total: Some(items.len() as u64),
+            items,
+        });
+    }
+    blocks.extend(output_blocks);
+
+    let mut base_title = match query {
+        Some(query) => agena_tool::compose_tool_title("Search web", query),
+        None => "Search web".to_owned(),
+    };
+    if result_count > 0 {
+        let count_label = if result_count == 1 {
+            "1 result".to_owned()
+        } else {
+            format!("{result_count} results")
+        };
+        base_title = agena_tool::compose_tool_title(base_title, count_label);
+    }
+
+    let summary = if result_count > 0 {
+        if result_count == 1 {
+            "1 result".to_owned()
+        } else {
+            format!("{result_count} results")
+        }
+    } else {
+        prose
+            .as_deref()
+            .and_then(first_meaningful_line)
+            .or_else(|| output_text.and_then(first_meaningful_line))
+            .unwrap_or_default()
+    };
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
+fn render_external_generate_image(
+    content: &agena_runtime_contracts::part_content::ToolCallContent,
+    raw_input: Option<&serde_json::Map<String, serde_json::Value>>,
+    output_text: Option<&str>,
+    child_prefix: Option<&str>,
+    mut blocks: Vec<agena_domain::ViewBlock>,
+    mut output_blocks: Vec<agena_domain::ViewBlock>,
+) -> agena_domain::PartDocument {
+    use agena_domain::{PartDocument, ViewBlock};
+
+    let image_name = raw_input_str(raw_input, &["image_name", "ImageName", "name"]);
+    let prompt = raw_input_str(raw_input, &["prompt", "Prompt"]);
+    let aspect_ratio = raw_input_str(raw_input, &["aspect_ratio", "AspectRatio"]).or_else(|| {
+        raw_external_output(content)
+            .and_then(serde_json::Value::as_object)
+            .and_then(|obj| value_str(obj, &["aspect_ratio", "aspectRatio"]))
+    });
+    let model = raw_external_output(content)
+        .and_then(serde_json::Value::as_object)
+        .and_then(|obj| value_str(obj, &["model_name", "modelName", "model"]));
+    let reference_images = raw_input_string_list(raw_input, &["image_paths", "ImagePaths"]);
+    let saved_path = raw_external_output(content)
+        .and_then(serde_json::Value::as_object)
+        .and_then(|obj| {
+            value_str(
+                obj,
+                &["image_path", "image_uri", "imagePath", "imageUri", "path", "saved_path"],
+            )
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            content
+                .input
+                .get("locations")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|loc| loc.get("path"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+
+    let media_blocks: Vec<ViewBlock> = output_blocks
+        .iter()
+        .filter(|block| matches!(block, ViewBlock::Media { .. }))
+        .cloned()
+        .collect();
+    let media_count = media_blocks.len();
+    output_blocks.retain(|block| {
+        if matches!(block, ViewBlock::Media { .. }) {
+            return false;
+        }
+        if media_count > 0
+            && matches!(
+                block.block_id(),
+                Some("acp-result" | "acp-raw-result" | "acp-locations")
+            )
+        {
+            return false;
+        }
+        true
+    });
+
+    // Place generated image previews first so they are immediately visible.
+    blocks.extend(media_blocks);
+    if let Some(meta) = kv_table_block(
+        "acp-generate-image-meta",
+        vec![
+            ("Prompt", prompt.unwrap_or_default().to_owned()),
+            ("Name", image_name.unwrap_or_default().to_owned()),
+            ("Aspect ratio", aspect_ratio.unwrap_or_default().to_owned()),
+            ("Model", model.unwrap_or_default().to_owned()),
+            ("References", reference_images.join(", ")),
+            ("Saved to", saved_path.unwrap_or_default()),
+        ],
+    ) {
+        blocks.push(meta);
+    }
+    blocks.extend(output_blocks);
+
+    let title_subject = image_name
+        .map(str::to_owned)
+        .or_else(|| prompt.map(|p| truncate_display(p, 72)));
+    let base_title = match title_subject {
+        Some(subject) => agena_tool::compose_tool_title("Generate image", subject),
+        None => "Generate image".to_owned(),
+    };
+
+    let summary = if media_count > 0 {
+        match aspect_ratio {
+            Some(ratio) if media_count == 1 => format!("Image generated · {ratio}"),
+            _ if media_count == 1 => "Image generated".to_owned(),
+            _ => format!("{media_count} images generated"),
+        }
+    } else {
+        output_text
+            .and_then(first_meaningful_line)
+            .or_else(|| prompt.and_then(first_meaningful_line))
+            .unwrap_or_default()
+    };
+
+    PartDocument {
+        title: finalize_external_title(base_title, child_prefix, content.state),
+        summary,
+        blocks,
+    }
+}
+
 fn render_external_agent_tool_presentation(
     content: &agena_runtime_contracts::part_content::ToolCallContent,
     stored_summary: Option<&str>,
@@ -488,6 +1333,81 @@ fn render_external_agent_tool_presentation(
             summary,
             blocks,
         };
+    }
+
+    let normalized_tool_name = tool_name_hint.map(str::to_ascii_lowercase);
+    match normalized_tool_name.as_deref() {
+        Some("invoke_subagent" | "spawn_subagent") => {
+            return render_external_invoke_subagent(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("define_subagent") => {
+            return render_external_define_subagent(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("manage_subagents") => {
+            return render_external_manage_subagents(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("send_message") => {
+            return render_external_send_message(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("finish") => {
+            return render_external_finish(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("search_web" | "web_search" | "websearch") => {
+            return render_external_search_web(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        Some("generate_image" | "image_gen" | "create_image") => {
+            return render_external_generate_image(
+                content,
+                raw_input,
+                output_text.as_deref(),
+                child_prefix,
+                blocks,
+                output_blocks,
+            );
+        }
+        _ => {}
     }
 
     let command = raw_input_str(raw_input, &["CommandLine", "command", "cmd", "script"]);
@@ -628,13 +1548,6 @@ fn render_external_agent_tool_presentation(
                 })
                 .unwrap_or_else(|| stripped_title.to_owned());
             agena_tool::normalize_tool_title(format!("Edit {target}"))
-        }
-        Some("search_web" | "web_search" | "WebSearch") => {
-            if let Some(query) = raw_input_str(raw_input, &["query", "Query", "q"]) {
-                agena_tool::compose_tool_title("Search web", query)
-            } else {
-                "Search web".to_owned()
-            }
         }
         _ if tool_kind == Some("read") && stripped_title.starts_with("File ") => {
             let target = stripped_title
@@ -1141,6 +2054,324 @@ mod external_agent_presentation_tests {
             doc.blocks.as_slice(),
             [ViewBlock::Text { text, .. }] if text == "agena.fs\nagena.shell\n"
         ));
+    }
+
+    #[test]
+    fn antigravity_invoke_subagent_renders_native_title_table_and_session_links() {
+        let output = RawOutput {
+            payload: Some(json!({
+                "text": "Spawned 2 background researchers.",
+                "external_agent": {
+                    "content": [
+                        {"type": "session", "session_id": "native-1", "agena_session_id": 42, "title": "Researcher"},
+                        {"type": "session", "session_id": "native-2", "agena_session_id": 43, "title": "Reviewer"}
+                    ],
+                    "locations": null,
+                    "output": null
+                }
+            })),
+            ..Default::default()
+        };
+        let content = ToolCallContent {
+            name: "Antigravity · invoke_subagent".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "invoke_subagent",
+                "raw_input": {
+                    "subagents": [
+                        {"role": "Researcher", "type_name": "explore", "prompt": "Audit ACP handlers"},
+                        {"role": "Reviewer", "type_name": "review", "prompt": "Check edge cases"}
+                    ]
+                }
+            }),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+
+        assert_eq!(doc.title, "Start 2 agents · Researcher, Reviewer");
+        assert_eq!(doc.summary, "Spawned 2 background researchers.");
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Table { id: Some(id), rows, .. } if id == "acp-subagents" && rows.len() == 2
+        )));
+        let session_ids: Vec<i64> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                ViewBlock::AgentSession { session_id, .. } => Some(*session_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(session_ids, vec![42, 43]);
+    }
+
+    #[test]
+    fn antigravity_define_subagent_renders_metadata_and_markdown_instructions() {
+        let output = RawOutput {
+            payload: Some(json!({
+                "text": "Defined subagent security-auditor.",
+                "external_agent": {"content": [], "locations": null, "output": null}
+            })),
+            ..Default::default()
+        };
+        let content = ToolCallContent {
+            name: "Antigravity · define_subagent".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "define_subagent",
+                "raw_input": {
+                    "name": "security-auditor",
+                    "description": "Audits auth and permission boundaries",
+                    "model": "gemini-2.5-pro",
+                    "tools": ["fs.read", "search_web"],
+                    "system_prompt": "## Checklist\n- Verify token scopes"
+                }
+            }),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+
+        assert_eq!(doc.title, "Define agent · security-auditor");
+        assert_eq!(doc.summary, "Audits auth and permission boundaries");
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Table { id: Some(id), rows, .. } if id == "acp-define-subagent-meta" && rows.len() == 4
+        )));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Markdown { id: Some(id), text } if id == "acp-define-subagent-prompt" && text.contains("Verify token scopes")
+        )));
+    }
+
+    #[test]
+    fn antigravity_manage_subagents_renders_action_title_table_and_session_links() {
+        let output = RawOutput {
+            payload: Some(json!({
+                "text": "You have 1 active subagent(s):",
+                "external_agent": {
+                    "content": [
+                        {"type": "session", "session_id": "sub-1", "agena_session_id": 77}
+                    ],
+                    "locations": null,
+                    "output": {
+                        "subagents": [
+                            {"id": "sub-1", "role": "Researcher", "status": "running"}
+                        ]
+                    }
+                }
+            })),
+            ..Default::default()
+        };
+        let content = ToolCallContent {
+            name: "Antigravity · manage_subagents".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "manage_subagents",
+                "raw_input": {"action": "list"}
+            }),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+
+        assert_eq!(doc.title, "List agents");
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::AgentSession { session_id: 77, .. }
+        )));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Table { id: Some(id), rows, .. } if id == "acp-managed-subagents" && rows.len() == 1
+        )));
+    }
+
+    #[test]
+    fn antigravity_send_message_and_finish_render_markdown_and_native_titles() {
+        let msg_output = RawOutput {
+            payload: Some(json!({
+                "text": "Message delivered.",
+                "external_agent": {
+                    "content": [
+                        {"type": "session", "session_id": "sub-9", "agena_session_id": 99}
+                    ],
+                    "locations": null,
+                    "output": null
+                }
+            })),
+            ..Default::default()
+        };
+        let msg_content = ToolCallContent {
+            name: "Antigravity · send_message".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "send_message",
+                "raw_input": {
+                    "recipient": "@researcher",
+                    "message": "Please also check `transcript.rs`."
+                }
+            }),
+            output: Some(msg_output.clone()),
+            ..Default::default()
+        };
+        let msg_blocks = BuiltinHumanRenderer::external_agent_blocks(&msg_output).unwrap();
+        let msg_doc =
+            render_external_agent_tool_presentation(&msg_content, None, Vec::new(), msg_blocks);
+        assert_eq!(msg_doc.title, "Message agent · @researcher");
+        assert!(msg_doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::AgentSession { session_id: 99, .. }
+        )));
+        assert!(msg_doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Markdown { id: Some(id), text } if id == "acp-message-body" && text.contains("transcript.rs")
+        )));
+
+        let finish_output = RawOutput {
+            payload: Some(json!({
+                "text": "",
+                "external_agent": {"content": [], "locations": null, "output": null}
+            })),
+            ..Default::default()
+        };
+        let finish_content = ToolCallContent {
+            name: "Antigravity · finish".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "finish",
+                "raw_input": {
+                    "status": "completed",
+                    "summary": "All 7 native tools now render cleanly."
+                }
+            }),
+            output: Some(finish_output.clone()),
+            ..Default::default()
+        };
+        let finish_blocks = BuiltinHumanRenderer::external_agent_blocks(&finish_output).unwrap();
+        let finish_doc = render_external_agent_tool_presentation(
+            &finish_content,
+            None,
+            Vec::new(),
+            finish_blocks,
+        );
+        assert_eq!(finish_doc.title, "Finish task · completed");
+        assert_eq!(
+            finish_doc.summary,
+            "All 7 native tools now render cleanly."
+        );
+        assert!(finish_doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Markdown { id: Some(id), text } if id == "acp-finish-result" && text.contains("All 7 native tools")
+        )));
+    }
+
+    #[test]
+    fn antigravity_search_web_parses_results_into_native_search_results_cards() {
+        let output = RawOutput {
+            payload: Some(json!({
+                "text": "Rust 1.97 improves incremental builds.\n\nSources:\n- [Rust Release Notes](https://releases.rs/docs/1.97.0/) - Official release changelog\n- [Inside Rust Blog](https://blog.rust-lang.org/inside-rust/)\n  Compiler team updates",
+                "external_agent": {
+                    "content": [],
+                    "locations": null,
+                    "output": null
+                }
+            })),
+            ..Default::default()
+        };
+        let content = ToolCallContent {
+            name: "Antigravity · search_web".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "search_web",
+                "raw_input": {"query": "Rust 1.97 release notes"}
+            }),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+
+        assert_eq!(doc.title, "Search web · Rust 1.97 release notes · 2 results");
+        assert_eq!(doc.summary, "2 results");
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Markdown { id: Some(id), text } if id == "acp-search-summary" && text.contains("Rust 1.97")
+        )));
+        let search_block = doc.blocks.iter().find_map(|b| match b {
+            ViewBlock::SearchResults { items, total, .. } => Some((items, total)),
+            _ => None,
+        });
+        let (items, total) = search_block.expect("expected SearchResults block");
+        assert_eq!(*total, Some(2));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Rust Release Notes");
+        assert_eq!(items[0].url, "https://releases.rs/docs/1.97.0/");
+        assert_eq!(items[0].snippet.as_deref(), Some("Official release changelog"));
+        assert_eq!(items[1].snippet.as_deref(), Some("Compiler team updates"));
+    }
+
+    #[test]
+    fn antigravity_generate_image_puts_media_preview_first_with_metadata_table() {
+        let output = RawOutput {
+            payload: Some(json!({
+                "text": "Generated image is saved at /tmp/hero_banner.png.",
+                "external_agent": {
+                    "content": [],
+                    "locations": [{"path": "/tmp/hero_banner.png", "line": null}],
+                    "output": {"image_uri": "/tmp/hero_banner.png", "aspect_ratio": "16:9"}
+                }
+            })),
+            attachments: vec![serde_json::from_value(json!({
+                "kind": "image",
+                "mime": "image/png",
+                "filename": "hero_banner.png",
+                "size_bytes": 12345,
+                "source": {"source": "url", "url": "agena:media:v1:test-generated"}
+            }))
+            .unwrap()],
+            ..Default::default()
+        };
+        let content = ToolCallContent {
+            name: "Antigravity · generate_image".into(),
+            state: ToolResultState::Completed,
+            input: json!({
+                "agent": "antigravity",
+                "name": "generate_image",
+                "raw_input": {
+                    "image_name": "hero_banner",
+                    "prompt": "Minimalist sunrise over Tokyo skyline",
+                    "aspect_ratio": "16:9"
+                }
+            }),
+            output: Some(output.clone()),
+            ..Default::default()
+        };
+        let output_blocks = BuiltinHumanRenderer::external_agent_blocks(&output).unwrap();
+        let doc =
+            render_external_agent_tool_presentation(&content, None, Vec::new(), output_blocks);
+
+        assert_eq!(doc.title, "Generate image · hero_banner");
+        assert_eq!(doc.summary, "Image generated · 16:9");
+        assert!(matches!(doc.blocks.first(), Some(ViewBlock::Media { .. })));
+        assert!(doc.blocks.iter().any(|b| matches!(
+            b,
+            ViewBlock::Table { id: Some(id), .. } if id == "acp-generate-image-meta"
+        )));
+        assert!(!doc.blocks.iter().any(|b| b.block_id() == Some("acp-result")));
     }
 }
 

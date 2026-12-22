@@ -2,11 +2,15 @@ use std::net::Ipv4Addr;
 
 use agena_domain::{AttachmentSource, ToolInvocation, text::truncate_utf8_prefix};
 use agena_mcp_server::{
-    CallToolParams, CallToolResult, ContentBlock, McpServerBackend, McpServerError, ToolApiAction,
-    ToolDescriptor, dispatch_tool_api, text_error, text_result, tool_api_descriptors,
+    CallToolParams, CallToolResult, ContentBlock, McpServerBackend, McpServerError,
+    ResourceContents, ToolApiAction, ToolDescriptor, dispatch_tool_api, text_error, text_result,
+    tool_api_descriptors,
 };
-use agena_provider::{CompletionInputAttachmentKind, CompletionInputAttachmentSource};
+use agena_provider::{
+    CompletionInputAttachment, CompletionInputAttachmentKind, CompletionInputAttachmentSource,
+};
 use agena_tool_api::ToolApiCatalog;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use axum::{
     Router,
     extract::{Request, State},
@@ -738,37 +742,8 @@ impl ExternalTurn {
             .result(stored.entry_id, &stored_tool, &heads)
             .await
             .map_err(kernel_error)?;
-        let mut images = Vec::new();
-        let mut notices = Vec::new();
-        for attachment in projected.attachments {
-            let label = attachment
-                .filename
-                .or(attachment.title)
-                .unwrap_or_else(|| "Tool attachment".into());
-            match attachment.source {
-                CompletionInputAttachmentSource::ProviderData { data, .. }
-                    if attachment.kind == CompletionInputAttachmentKind::Image
-                        && attachment.mime.starts_with("image/") =>
-                {
-                    images.push(ContentBlock::Image {
-                        data,
-                        mime_type: attachment.mime,
-                        annotations: None,
-                        meta: None,
-                    });
-                }
-                CompletionInputAttachmentSource::Unavailable { reason } => {
-                    notices.push(AttachmentSource::unavailable_notice(&label, &reason));
-                }
-                _ if attachment.kind == CompletionInputAttachmentKind::Image => {
-                    notices.push(AttachmentSource::unavailable_notice(
-                        &label,
-                        "the external agent needs inline image bytes",
-                    ));
-                }
-                _ => {}
-            }
-        }
+        let (media_blocks, notices) =
+            mcp_media_blocks_for_attachments(&self.agent, projected.attachments);
         let summary = stored_tool
             .result
             .as_ref()
@@ -780,9 +755,115 @@ impl ExternalTurn {
         } else {
             text_error(&message)
         };
-        response.content.extend(images);
+        response.content.extend(media_blocks);
         Ok(response)
     }
+}
+
+fn mcp_media_resource_uri(attachment: &CompletionInputAttachment, index: usize) -> String {
+    let mut uri = String::from("agena://media/");
+    if let Some(sha) = attachment.sha256.as_deref().filter(|s| !s.is_empty()) {
+        let short: String = sha.chars().take(16).collect();
+        uri.push_str(&short);
+        uri.push('/');
+    } else {
+        uri.push_str(&format!("{index}/"));
+    }
+    let name = attachment
+        .filename
+        .as_deref()
+        .or(attachment.title.as_deref())
+        .unwrap_or("attachment");
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+fn mcp_media_blocks_for_attachments(
+    agent: &ExternalAgent,
+    attachments: Vec<CompletionInputAttachment>,
+) -> (Vec<ContentBlock>, Vec<String>) {
+    let supports_rich_mcp_media = matches!(agent, ExternalAgent::Antigravity);
+    let mut blocks = Vec::new();
+    let mut notices = Vec::new();
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        let label = attachment
+            .filename
+            .clone()
+            .or_else(|| attachment.title.clone())
+            .unwrap_or_else(|| "Tool attachment".into());
+        let uri = mcp_media_resource_uri(&attachment, index);
+        match attachment.source {
+            CompletionInputAttachmentSource::ProviderData { data, .. }
+                if attachment.kind == CompletionInputAttachmentKind::Image
+                    && attachment.mime.starts_with("image/") =>
+            {
+                blocks.push(ContentBlock::Image {
+                    data,
+                    mime_type: attachment.mime,
+                    annotations: None,
+                    meta: None,
+                });
+            }
+            CompletionInputAttachmentSource::ProviderData { data, .. }
+                if supports_rich_mcp_media
+                    && attachment.kind == CompletionInputAttachmentKind::Audio
+                    && attachment.mime.starts_with("audio/") =>
+            {
+                blocks.push(ContentBlock::Audio {
+                    data,
+                    mime_type: attachment.mime,
+                    annotations: None,
+                    meta: None,
+                });
+            }
+            CompletionInputAttachmentSource::ProviderData { data, .. }
+                if supports_rich_mcp_media =>
+            {
+                let (text, blob) = if attachment.mime.starts_with("text/")
+                    && let Ok(bytes) = STANDARD.decode(&data)
+                    && let Ok(decoded) = String::from_utf8(bytes)
+                {
+                    (Some(decoded), None)
+                } else {
+                    (None, Some(data))
+                };
+                blocks.push(ContentBlock::Resource {
+                    resource: ResourceContents {
+                        uri,
+                        mime_type: Some(attachment.mime),
+                        text,
+                        blob,
+                        meta: None,
+                    },
+                    annotations: None,
+                    meta: None,
+                });
+            }
+            CompletionInputAttachmentSource::Unavailable { reason } => {
+                notices.push(AttachmentSource::unavailable_notice(&label, &reason));
+            }
+            _ if attachment.kind == CompletionInputAttachmentKind::Image => {
+                notices.push(AttachmentSource::unavailable_notice(
+                    &label,
+                    "the external agent needs inline image bytes",
+                ));
+            }
+            _ if supports_rich_mcp_media => {
+                notices.push(AttachmentSource::unavailable_notice(
+                    &label,
+                    "the external agent needs inline media bytes",
+                ));
+            }
+            _ => {}
+        }
+    }
+    (blocks, notices)
 }
 
 #[cfg(test)]
@@ -839,5 +920,117 @@ mod tests {
         assert!(result.is_error);
 
         server.close().await;
+    }
+
+    #[test]
+    fn antigravity_mcp_media_maps_image_audio_pdf_video_and_text_resources() {
+        let provider_attachment = |kind: CompletionInputAttachmentKind,
+                                   mime: &str,
+                                   filename: &str,
+                                   bytes: &[u8]| CompletionInputAttachment {
+            kind,
+            mime: mime.into(),
+            source: CompletionInputAttachmentSource::ProviderData {
+                route: "acp:antigravity".into(),
+                data: STANDARD.encode(bytes),
+            },
+            filename: Some(filename.into()),
+            title: None,
+            size_bytes: Some(bytes.len() as u64),
+            sha256: Some("0123456789abcdef0000".into()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            page_count: None,
+        };
+
+        let (blocks, notices) = mcp_media_blocks_for_attachments(
+            &ExternalAgent::Antigravity,
+            vec![
+                provider_attachment(
+                    CompletionInputAttachmentKind::Image,
+                    "image/png",
+                    "shot.png",
+                    b"png",
+                ),
+                provider_attachment(
+                    CompletionInputAttachmentKind::Audio,
+                    "audio/wav",
+                    "clip.wav",
+                    b"wav",
+                ),
+                provider_attachment(
+                    CompletionInputAttachmentKind::Pdf,
+                    "application/pdf",
+                    "spec v1.pdf",
+                    b"%PDF-1.7",
+                ),
+                provider_attachment(
+                    CompletionInputAttachmentKind::Video,
+                    "video/mp4",
+                    "demo.mp4",
+                    b"mp4",
+                ),
+                provider_attachment(
+                    CompletionInputAttachmentKind::File,
+                    "text/plain",
+                    "note.txt",
+                    b"hello world",
+                ),
+            ],
+        );
+
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(blocks.len(), 5);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Image { mime_type, .. } if mime_type == "image/png"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Audio { mime_type, .. } if mime_type == "audio/wav"
+        ));
+        assert!(matches!(
+            &blocks[2],
+            ContentBlock::Resource { resource, .. }
+                if resource.uri == "agena://media/0123456789abcdef/spec%20v1.pdf"
+                    && resource.mime_type.as_deref() == Some("application/pdf")
+                    && resource.blob.is_some()
+                    && resource.text.is_none()
+        ));
+        assert!(matches!(
+            &blocks[3],
+            ContentBlock::Resource { resource, .. }
+                if resource.mime_type.as_deref() == Some("video/mp4")
+                    && resource.blob.is_some()
+        ));
+        assert!(matches!(
+            &blocks[4],
+            ContentBlock::Resource { resource, .. }
+                if resource.mime_type.as_deref() == Some("text/plain")
+                    && resource.text.as_deref() == Some("hello world")
+                    && resource.blob.is_none()
+        ));
+
+        let (claude_blocks, claude_notices) = mcp_media_blocks_for_attachments(
+            &ExternalAgent::ClaudeCode,
+            vec![
+                provider_attachment(
+                    CompletionInputAttachmentKind::Image,
+                    "image/png",
+                    "shot.png",
+                    b"png",
+                ),
+                provider_attachment(
+                    CompletionInputAttachmentKind::Audio,
+                    "audio/wav",
+                    "clip.wav",
+                    b"wav",
+                ),
+            ],
+        );
+        assert!(claude_notices.is_empty());
+        assert_eq!(claude_blocks.len(), 1);
+        assert!(matches!(&claude_blocks[0], ContentBlock::Image { .. }));
     }
 }

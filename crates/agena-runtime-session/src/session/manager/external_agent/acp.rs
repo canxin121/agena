@@ -43,6 +43,7 @@ use super::{
 };
 
 pub(super) mod antigravity;
+pub(crate) mod antigravity_usage;
 mod cursors;
 mod inactivity;
 mod index;
@@ -56,6 +57,7 @@ mod startup_options;
 use inactivity::PromptIdle;
 pub(super) use index::MAX_BATCH_IDS;
 pub(super) use lifecycle::{SessionContext, bounded_string, bounded_title};
+pub(super) use policy::antigravity_app_data_dir;
 pub(super) use protocol::Version;
 use protocol::{ActivitySnapshot, PromptLifecycle};
 
@@ -274,6 +276,7 @@ pub(super) struct AcpClient {
     spec: ResolvedExternalAgent,
     cwd: PathBuf,
     additional_directories: Vec<PathBuf>,
+    _antigravity_host_agent: Option<policy::AntigravityHostAgent>,
     isolation: Option<isolation::Isolation>,
     child: ManagedChild,
     input: ChildStdin,
@@ -844,12 +847,28 @@ impl AcpClient {
     ) -> Result<Self, AppError> {
         let effective_path = effective_agent_path(&spec);
         let program = resolve_agent_program(&spec.command, effective_path.as_deref());
+        let antigravity_host_agent = policy::prepare_antigravity_host_agent(&spec)?;
         let mut command = Command::new(&program);
         command.args(&spec.args);
+        if let Some(host_agent) = &antigravity_host_agent {
+            command
+                .arg("--add-dir")
+                .arg(host_agent.dir())
+                .arg("--agent")
+                .arg(policy::ANTIGRAVITY_HOST_AGENT_NAME);
+        }
         agent_environment(&mut command, effective_path.as_deref());
         command.envs(&spec.env);
         command.current_dir(cwd);
-        let isolation = isolation::wrap(&mut command, &spec, cwd, directories)?;
+        let isolation_directories = match &antigravity_host_agent {
+            Some(host_agent) => {
+                let mut combined = directories.to_vec();
+                combined.push(host_agent.dir().to_path_buf());
+                combined
+            }
+            None => directories.to_vec(),
+        };
+        let isolation = isolation::wrap(&mut command, &spec, cwd, &isolation_directories)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -894,6 +913,7 @@ impl AcpClient {
             spec,
             cwd: cwd.to_owned(),
             additional_directories: directories.to_vec(),
+            _antigravity_host_agent: antigravity_host_agent,
             isolation,
             child,
             input,
@@ -1920,8 +1940,10 @@ impl AcpClient {
         lifecycle.replayed_users = replayed_users;
         const MAX_TRANSIENT_PROMPT_ATTEMPTS: usize = 2;
         let mut attempt = 0usize;
+        let mut prompt_started_at;
         let result = loop {
             attempt += 1;
+            prompt_started_at = Instant::now();
             let mut lease = None;
             let steering = steering_method.map(|method| {
                 let (registration, receiver) = turn.offer_steering();
@@ -2031,23 +2053,40 @@ impl AcpClient {
                         .await
                         .map_err(super::kernel_error)?;
                 }
+                let duration_ms =
+                    u64::try_from(prompt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let mut usage = (v2
+                    || matches!(
+                        self.agent,
+                        ExternalAgent::ClaudeCode | ExternalAgent::Antigravity
+                    ))
+                .then(|| {
+                    protocol::foreground_usage_for_agent(
+                        &result["usage"],
+                        self.agent == ExternalAgent::Antigravity,
+                    )
+                })
+                .flatten();
+                if let Some(ref mut recorded) = usage
+                    && recorded.request_performance.is_none()
+                    && duration_ms > 0
+                {
+                    let generated_tokens = recorded
+                        .output_tokens
+                        .saturating_add(recorded.reasoning_tokens);
+                    recorded.request_performance = Some(agena_domain::RequestPerformance {
+                        duration_ms,
+                        ttft_ms: None,
+                        generation_ms: None,
+                        generated_tokens: (generated_tokens > 0).then_some(generated_tokens),
+                    });
+                }
                 Ok(PromptResult {
                     stop_reason: stop_reason.map(str::to_owned),
                     // Claude v1 and Antigravity v1 report per-turn usage in
                     // the prompt response; Antigravity's outputTokens already
                     // includes thoughtTokens.
-                    usage: (v2
-                        || matches!(
-                            self.agent,
-                            ExternalAgent::ClaudeCode | ExternalAgent::Antigravity
-                        ))
-                    .then(|| {
-                        protocol::foreground_usage_for_agent(
-                            &result["usage"],
-                            self.agent == ExternalAgent::Antigravity,
-                        )
-                    })
-                    .flatten(),
+                    usage,
                     fork_cursor: lifecycle.into_fork_cursor_for_agent(&self.agent),
                 })
             }

@@ -1069,31 +1069,163 @@ impl SessionManager {
     }
 
     async fn session_usage_async_boxed(&self, session: &Session) -> Result<SessionUsage, AppError> {
-        if session.external_agent.is_some() {
+        if let Some(external_agent) = &session.external_agent {
             let id = session_id(session.id)?;
-            let context = read_with_busy_retry(id, "external_agent_context", || {
+            let config = read_with_busy_retry(id, "external_agent_context", || {
                 self.kernel().reader.configuration(id)
             })
-            .await?
-            .external_agent_state
-            .context;
+            .await?;
+            let context = config.external_agent_state.context;
+
+            let antigravity_snapshot =
+                if *external_agent == agena_domain::ExternalAgent::Antigravity {
+                    if let (Some(native_id), Ok(spec)) = (
+                        config
+                            .external_agent_link
+                            .as_ref()
+                            .map(|link| link.native_id.as_str()),
+                        self.resolve_external_agent(external_agent),
+                    ) {
+                        super::external_agent::acp::antigravity_usage::read_session_usage(
+                            &spec, native_id,
+                        )
+                        .await
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+            let (latest_usage, previous_usage, last_performance) =
+                if let Some(ref snapshot) = antigravity_snapshot {
+                    (
+                        snapshot.latest().map(|entry| entry.usage.clone()),
+                        snapshot.previous().map(|entry| entry.usage.clone()),
+                        snapshot.latest_performance(),
+                    )
+                } else {
+                    let recent_usage = self
+                        .kernel()
+                        .reader
+                        .recent_usage_rounds(id, 2)
+                        .await
+                        .map_err(kernel_error)?;
+                    let latest = recent_usage
+                        .first()
+                        .and_then(|r| r.provider_state.as_ref())
+                        .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
+                        .and_then(|s| s.usage);
+                    let previous = recent_usage
+                        .get(1)
+                        .and_then(|r| r.provider_state.as_ref())
+                        .and_then(|v| serde_json::from_value::<KernelProviderState>(v.clone()).ok())
+                        .and_then(|s| s.usage);
+                    let latest_round = self
+                        .kernel()
+                        .reader
+                        .latest_round(id)
+                        .await
+                        .map_err(kernel_error)?;
+                    let perf = latest_round
+                        .as_ref()
+                        .and_then(|round| round.provider_state.as_ref())
+                        .and_then(KernelProviderState::decode_lossy)
+                        .and_then(|state| state.usage)
+                        .and_then(|usage| usage.request_performance);
+                    (latest, previous, perf)
+                };
+
+            let measured_prompt = latest_usage.as_ref().map(context_usage::prompt_tokens);
+            let current_tokens = context
+                .map(|usage| usage.used_tokens)
+                .or_else(|| latest_usage.as_ref().map(context_usage::context_tokens))
+                .unwrap_or(0);
+            let cache_usage = latest_usage
+                .as_ref()
+                .map(|usage| usage.request_usage_snapshot());
+            let cache_input = cache_usage.as_ref().map(|usage| usage.prompt_tokens());
+            let cache_read = cache_usage.as_ref().map(|usage| usage.cache_read_tokens);
+            let cache_hit_rate = cache_input
+                .filter(|input| *input > 0)
+                .map(|input| cache_read.unwrap_or_default() as f64 / input as f64);
+            let previous_cache_usage = previous_usage
+                .as_ref()
+                .map(|usage| usage.request_usage_snapshot());
+            let previous_cache_read = previous_cache_usage
+                .as_ref()
+                .map(|usage| usage.cache_read_tokens);
+            let previous_cache_input = previous_cache_usage
+                .as_ref()
+                .map(|usage| usage.prompt_tokens());
+            let cache_reuse_drop_tokens = detect_cache_reuse_drop(
+                previous_cache_read,
+                previous_cache_input,
+                cache_read,
+                cache_input,
+            );
+
+            let window_tokens = context
+                .map(|usage| usage.window_tokens)
+                .filter(|w| *w > 0)
+                .or_else(|| {
+                    antigravity_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.context_window_tokens)
+                        .filter(|w| *w > 0)
+                });
+            let reserved_tokens = antigravity_snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.reserved_tokens)
+                .filter(|reserved| window_tokens.is_none_or(|w| *reserved < w));
+            let auto_compaction_threshold_percent = antigravity_snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.auto_compaction_threshold_percent)
+                .filter(|pct| (1..=100).contains(pct));
+            let auto_compaction_enabled = auto_compaction_threshold_percent.map(|_| true);
+            let auto_compaction_threshold_tokens =
+                match (window_tokens, auto_compaction_threshold_percent) {
+                    (Some(window), Some(pct)) => {
+                        Some(u64::from(window).saturating_mul(u64::from(pct)) / 100)
+                    }
+                    _ => None,
+                };
+            let completed_compactions = config
+                .external_agent_state
+                .details
+                .compactions
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.status.trim().to_ascii_lowercase().as_str(),
+                        "completed" | "complete" | "done" | "finished" | "succeeded" | "success"
+                    )
+                })
+                .count();
+            let compaction_count = u32::try_from(completed_compactions).ok().filter(|n| *n > 0);
+
             return Ok(SessionUsage {
-                measured_prompt_tokens: None,
-                current_tokens: context.map_or(0, |usage| usage.used_tokens),
+                measured_prompt_tokens: measured_prompt,
+                current_tokens,
                 projected_tokens: None,
                 input_limit_tokens: None,
-                limit_tokens: context.map(|usage| u64::from(usage.window_tokens)),
-                limit_basis: context.map(|_| agena_domain::SessionUsageLimitBasis::ContextWindow),
-                reserved_tokens: None,
-                model_context_window_tokens: context.map(|usage| usage.window_tokens),
+                limit_tokens: window_tokens.map(u64::from),
+                limit_basis: window_tokens
+                    .map(|_| agena_domain::SessionUsageLimitBasis::ContextWindow),
+                reserved_tokens,
+                model_context_window_tokens: window_tokens,
                 model_max_input_tokens: None,
                 model_max_output_tokens: None,
-                last_cache_read_tokens: None,
-                last_cache_input_tokens: None,
-                last_cache_hit_rate: None,
-                previous_cache_read_tokens: None,
-                cache_reuse_drop_tokens: None,
-                last_performance: None,
+                last_cache_read_tokens: cache_read,
+                last_cache_input_tokens: cache_input,
+                last_cache_hit_rate: cache_hit_rate,
+                previous_cache_read_tokens: previous_cache_read,
+                cache_reuse_drop_tokens,
+                last_performance,
+                auto_compaction_enabled,
+                auto_compaction_threshold_tokens,
+                auto_compaction_threshold_percent,
+                compaction_count,
             });
         }
         let state = if session.execution.global {
@@ -1174,6 +1306,44 @@ impl SessionManager {
             cache_read,
             cache_input,
         );
+        let effective_compaction = model
+            .as_ref()
+            .map(|m| {
+                state
+                    .providers
+                    .compaction_config(m)
+                    .unwrap_or_default()
+                    .resolve_with(state.config.auto_compaction)
+            })
+            .unwrap_or_else(|| state.config.auto_compaction.into());
+        let prompt_window_status = self
+            .kernel()
+            .reader
+            .prompt_window_status(session_id(session.id)?)
+            .await
+            .ok();
+        let auto_compaction_disabled = prompt_window_status
+            .as_ref()
+            .is_some_and(|status| status.auto_compaction_disabled);
+        let compaction_count = prompt_window_status
+            .as_ref()
+            .and_then(|status| u32::try_from(status.generation.saturating_sub(1)).ok())
+            .filter(|count| *count > 0);
+        let auto_compaction_threshold_tokens =
+            crate::estimate_auto_compaction_limit_tokens_for_policy(
+                metadata.limits.context_window_tokens,
+                metadata.limits.max_input_tokens,
+                Some(output),
+                effective_compaction,
+            );
+        let auto_compaction_threshold_percent = match (auto_compaction_threshold_tokens, limit) {
+            (Some(threshold), Some(hard_limit)) if hard_limit > 0 => {
+                let hard_limit = u64::from(hard_limit);
+                let pct = threshold.saturating_mul(100).saturating_add(hard_limit / 2) / hard_limit;
+                Some(pct.clamp(1, 100) as u8)
+            }
+            _ => None,
+        };
         Ok(SessionUsage {
             measured_prompt_tokens: measured,
             current_tokens: current,
@@ -1191,6 +1361,12 @@ impl SessionManager {
             previous_cache_read_tokens: previous_cache_read,
             cache_reuse_drop_tokens,
             last_performance,
+            auto_compaction_enabled: Some(
+                effective_compaction.enabled && !auto_compaction_disabled,
+            ),
+            auto_compaction_threshold_tokens,
+            auto_compaction_threshold_percent,
+            compaction_count,
         })
     }
     /// Returns the resolved model, provider, and context-limit status for a session.
@@ -1218,25 +1394,54 @@ impl SessionManager {
     }
     async fn cost_summary(&self, id: i64) -> Result<agena_domain::SessionCostSummary, AppError> {
         let id = session_id(id)?;
-        let mut accumulator = super::super::cost::CostAccumulator::default();
-        self.kernel()
-            .reader
-            .visit_session_usage(id, &mut |stored| {
-                if let Some(record) = crate::UsageStatRecord::from_stored(stored) {
-                    accumulator.observe(&record.provider_id, &record.model_id, &record.usage);
-                }
-            })
-            .await
-            .map_err(kernel_error)?;
-        let mut summary = accumulator.finish();
-        summary.external_agent_cost = read_with_busy_retry(id, "external_agent_cost", || {
+        let config = read_with_busy_retry(id, "external_agent_cost", || {
             self.kernel().reader.configuration(id)
         })
-        .await?
-        .external_agent_state
-        .details
-        .cost
-        .clone();
+        .await?;
+
+        let antigravity_snapshot = if config
+            .external_agent
+            .as_ref()
+            .is_some_and(|ea| *ea == agena_domain::ExternalAgent::Antigravity)
+        {
+            if let (Some(native_id), Ok(spec)) = (
+                config
+                    .external_agent_link
+                    .as_ref()
+                    .map(|link| link.native_id.as_str()),
+                self.resolve_external_agent(&agena_domain::ExternalAgent::Antigravity),
+            ) {
+                super::external_agent::acp::antigravity_usage::read_session_usage(&spec, native_id)
+                    .await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut accumulator = super::super::cost::CostAccumulator::default();
+        if let Some(snapshot) = antigravity_snapshot {
+            for entry in &snapshot.entries {
+                let provider_id =
+                    super::external_agent::acp::antigravity_usage::pricing_provider_for_model(
+                        &entry.model_id,
+                    );
+                accumulator.observe(provider_id, &entry.model_id, &entry.usage);
+            }
+        } else {
+            self.kernel()
+                .reader
+                .visit_session_usage(id, &mut |stored| {
+                    if let Some(record) = crate::UsageStatRecord::from_stored(stored) {
+                        accumulator.observe(&record.provider_id, &record.model_id, &record.usage);
+                    }
+                })
+                .await
+                .map_err(kernel_error)?;
+        }
+        let mut summary = accumulator.finish();
+        summary.external_agent_cost = config.external_agent_state.details.cost.clone();
         Ok(summary)
     }
     /// Aggregates historical usage statistics across sessions matching `query`.

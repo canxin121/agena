@@ -228,7 +228,10 @@ impl SessionManager {
                 }
                 continue;
             }
-            if summary.external_agent.is_some() {
+            let external_agent = summary.external_agent.as_ref();
+            let is_antigravity =
+                matches!(external_agent, Some(agena_domain::ExternalAgent::Antigravity));
+            if external_agent.is_some() && !is_antigravity {
                 continue;
             }
             let pending = self
@@ -239,7 +242,15 @@ impl SessionManager {
                 .map_err(kernel_error)?;
             let Some(delivery) = pending.iter().find(|delivery| {
                 delivery.target_execution.is_none()
-                    && delivery.payload.get("kind").and_then(Value::as_str) != Some("agent_message")
+                    && if is_antigravity {
+                        matches!(
+                            delivery.payload.get("kind").and_then(Value::as_str),
+                            Some("shell" | "monitor")
+                        )
+                    } else {
+                        delivery.payload.get("kind").and_then(Value::as_str)
+                            != Some("agent_message")
+                    }
             }) else {
                 continue;
             };

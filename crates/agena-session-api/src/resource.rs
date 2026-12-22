@@ -702,6 +702,18 @@ pub struct SessionUsageResource {
     /// Local timing for the latest completed provider request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_performance: Option<agena_domain::RequestPerformance>,
+    /// Whether automatic context compaction is currently enabled for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compaction_enabled: Option<bool>,
+    /// Effective token threshold at which automatic compaction triggers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compaction_threshold_tokens: Option<u64>,
+    /// Effective auto-compaction trigger percentage (1–100) relative to the usable context limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compaction_threshold_percent: Option<u8>,
+    /// Number of completed context compactions observed in this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_count: Option<u32>,
 }
 
 /// Aggregate session counters for a workspace.

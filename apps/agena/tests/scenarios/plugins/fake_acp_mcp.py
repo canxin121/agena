@@ -28,8 +28,20 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 session = "native-mcp"
 antigravity = Path(sys.argv[0]).name == "agy"
 
+def strip_host_agent_args(argv):
+    if (
+        len(argv) >= 4
+        and argv[-4] == "--add-dir"
+        and argv[-2:] == ["--agent", "agena-host"]
+    ):
+        agent_md = Path(argv[-3]) / ".agents" / "agents" / "agena-host" / "agent.md"
+        assert agent_md.is_file(), f"missing host agent definition: {agent_md}"
+        return argv[:-4]
+    return argv
+
+
 if antigravity:
-    assert sys.argv[1:] == ["acp", "--process-per-session"], sys.argv
+    assert strip_host_agent_args(sys.argv[1:]) == ["acp", "--process-per-session"], sys.argv
 
 
 def send(**message):

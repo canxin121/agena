@@ -1,15 +1,18 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::AppError;
 use agena_domain::{
     ExternalAgent, ExternalAgentQuota, ExternalAgentQuotaBucket, ExternalAgentQuotaGroup,
     ResolvedExternalAgent,
 };
-use crate::AppError;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -18,6 +21,8 @@ use super::acp;
 const QUOTA_CACHE_TTL: Duration = Duration::from_secs(90);
 const QUOTA_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_QUOTA_STDOUT_BYTES: usize = 256 * 1024;
+const MAX_QUOTA_LOG_BYTES: u64 = 256 * 1024;
+const MAX_TOKEN_FILE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct QuotaCacheKey {
@@ -46,6 +51,7 @@ pub(super) async fn inspect_quota(
             supported: false,
             cached: false,
             fetched_at: None,
+            account_email: None,
             description: None,
             groups: Vec::new(),
         });
@@ -67,7 +73,16 @@ pub(super) async fn inspect_quota(
         return Ok(cached);
     }
 
+    let log_dir = tempfile::Builder::new()
+        .prefix("agena-agy-quota-")
+        .tempdir()
+        .ok();
+    let log_path = log_dir.as_ref().map(|dir| dir.path().join("usage.log"));
+
     let mut command = Command::new(&program);
+    if let Some(ref path) = log_path {
+        command.arg("--log-file").arg(path);
+    }
     command
         .args(["usage", "--json"])
         .stdin(Stdio::null())
@@ -109,10 +124,7 @@ pub(super) async fn inspect_quota(
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.trim();
         let message = if detail.is_empty() {
-            format!(
-                "`agy usage --json` exited with status {}.",
-                output.status
-            )
+            format!("`agy usage --json` exited with status {}.", output.status)
         } else {
             format!(
                 "`agy usage --json` failed: {}",
@@ -128,8 +140,19 @@ pub(super) async fn inspect_quota(
         ));
     }
 
+    let account_email = match log_path.as_deref() {
+        Some(path) => read_account_email_from_log(path).await,
+        None => None,
+    };
+    drop(log_dir);
+    let account_email = match account_email {
+        Some(email) => Some(email),
+        None => read_account_email_from_token_files(spec).await,
+    };
+
     let fetched_at = Utc::now().to_rfc3339();
-    let quota = parse_antigravity_usage_json(&output.stdout, fetched_at)?;
+    let mut quota = parse_antigravity_usage_json(&output.stdout, fetched_at)?;
+    quota.account_email = account_email;
 
     if let Ok(mut guard) = quota_cache().lock() {
         guard.insert(
@@ -197,7 +220,7 @@ fn parse_antigravity_usage_json(
                 description: non_empty_string(&bucket["description"]),
                 window,
                 remaining_fraction: clamped,
-                reset_time: non_empty_string(&bucket["reset_time"]),
+                reset_time: normalize_reset_time(non_empty_string(&bucket["reset_time"])),
             });
         }
         if !buckets.is_empty() {
@@ -213,6 +236,7 @@ fn parse_antigravity_usage_json(
         supported: true,
         cached: false,
         fetched_at: Some(fetched_at),
+        account_email: None,
         description,
         groups,
     })
@@ -221,6 +245,75 @@ fn parse_antigravity_usage_json(
 fn non_empty_string(value: &Value) -> Option<String> {
     let text = value.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// An untouched Antigravity quota window reports the Unix epoch (`<= 0`).
+/// Drop it so callers treat the window as not yet started rather than expired.
+fn normalize_reset_time(reset_time: Option<String>) -> Option<String> {
+    let value = reset_time?;
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(&value)
+        && parsed.timestamp_millis() <= 0
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn parse_account_email_from_log(log_text: &str) -> Option<String> {
+    static EMAIL_RE: OnceLock<Regex> = OnceLock::new();
+    let regex = EMAIL_RE.get_or_init(|| {
+        Regex::new(r"server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+),")
+            .expect("valid oauth log regex")
+    });
+    regex
+        .captures(log_text)
+        .and_then(|caps| caps.get(1))
+        .map(|m| m.as_str().trim().to_owned())
+        .filter(|email| !email.is_empty())
+}
+
+async fn read_account_email_from_log(path: &Path) -> Option<String> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut raw = Vec::new();
+    file.take(MAX_QUOTA_LOG_BYTES)
+        .read_to_end(&mut raw)
+        .await
+        .ok()?;
+    parse_account_email_from_log(&String::from_utf8_lossy(&raw))
+}
+
+async fn read_account_email_from_token_files(spec: &ResolvedExternalAgent) -> Option<String> {
+    let app_data_dir = acp::antigravity_app_data_dir(spec)?;
+    let unified_marker = app_data_dir.join("antigravity-oauth-token-unified-session");
+    let candidates = if tokio::fs::try_exists(&unified_marker)
+        .await
+        .unwrap_or(false)
+    {
+        ["antigravity-oauth-token-unified", "antigravity-oauth-token"]
+    } else {
+        ["antigravity-oauth-token", "antigravity-oauth-token-unified"]
+    };
+    for name in candidates {
+        let path = app_data_dir.join(name);
+        let Ok(file) = tokio::fs::File::open(&path).await else {
+            continue;
+        };
+        let mut raw = Vec::new();
+        if file
+            .take(MAX_TOKEN_FILE_BYTES)
+            .read_to_end(&mut raw)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        if let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
+            && let Some(email) = non_empty_string(&parsed["id_token_email"])
+        {
+            return Some(email);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -296,8 +389,44 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("ERROR"));
 
-        let err2 = parse_antigravity_usage_json(b"not json", "2026-12-20T18:00:00Z".into())
-            .unwrap_err();
+        let err2 =
+            parse_antigravity_usage_json(b"not json", "2026-12-20T18:00:00Z".into()).unwrap_err();
         assert!(err2.to_string().contains("Invalid JSON"));
+    }
+
+    #[test]
+    fn normalizes_epoch_reset_time_and_extracts_oauth_email() {
+        let payload = br#"{
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 1.0,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let quota =
+            parse_antigravity_usage_json(payload, "2026-12-20T18:00:00Z".into()).expect("parse");
+        assert_eq!(quota.groups[0].buckets[0].reset_time, None);
+
+        let log = "I1220 18:00:00.123456 12345 server_oauth.go:412] applyAuthResult: email=dev@example.com, authMethod=oauth-personal";
+        assert_eq!(
+            parse_account_email_from_log(log).as_deref(),
+            Some("dev@example.com")
+        );
+        assert_eq!(parse_account_email_from_log("no auth line"), None);
     }
 }

@@ -39,4 +39,12 @@ pub struct SessionUsage {
     pub cache_reuse_drop_tokens: Option<u64>,
     /// Local timing for the latest completed provider request.
     pub last_performance: Option<crate::RequestPerformance>,
+    /// Whether automatic context compaction is currently enabled for this session.
+    pub auto_compaction_enabled: Option<bool>,
+    /// Effective token threshold at which automatic compaction triggers.
+    pub auto_compaction_threshold_tokens: Option<u64>,
+    /// Effective auto-compaction trigger percentage (1–100) relative to the usable context limit.
+    pub auto_compaction_threshold_percent: Option<u8>,
+    /// Number of completed context compactions observed in this session.
+    pub compaction_count: Option<u32>,
 }

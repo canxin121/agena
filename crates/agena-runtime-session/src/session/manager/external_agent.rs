@@ -10,7 +10,7 @@ use agena_storage::kernel::{ExternalAgentPendingTurn, ExternalAgentPromptDeliver
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-mod acp;
+pub(super) mod acp;
 pub(super) mod auth;
 pub(super) mod cancellation;
 mod client_tools;
@@ -530,12 +530,12 @@ impl SessionManager {
         } else {
             acp::OpenPurpose::Prompt
         };
-        let initial_open_purpose =
-            if reclaimed && native_resume.is_some() && keyed_retry.is_none() {
-                acp::OpenPurpose::ResumeOnly
-            } else {
-                fresh_open_purpose
-            };
+        let initial_open_purpose = if reclaimed && native_resume.is_some() && keyed_retry.is_none()
+        {
+            acp::OpenPurpose::ResumeOnly
+        } else {
+            fresh_open_purpose
+        };
         let mut native = None;
         let mut created_new_native = false;
         let mut client = Some(client);

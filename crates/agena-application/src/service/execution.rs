@@ -552,6 +552,10 @@ async fn session_usage_resource(
         previous_cache_read_tokens: usage.previous_cache_read_tokens,
         cache_reuse_drop_tokens: usage.cache_reuse_drop_tokens,
         last_performance: usage.last_performance,
+        auto_compaction_enabled: usage.auto_compaction_enabled,
+        auto_compaction_threshold_tokens: usage.auto_compaction_threshold_tokens,
+        auto_compaction_threshold_percent: usage.auto_compaction_threshold_percent,
+        compaction_count: usage.compaction_count,
     })
 }
 

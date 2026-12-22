@@ -280,6 +280,18 @@ impl SessionManager {
                 tracing::warn!(session_id = run.session.get(), %error,
                     "queued input recovery after paused supervision was deferred");
             }
+            drop(_submission);
+            if matches!(
+                self.external_agent(run.session).await,
+                Ok(Some(agena_domain::ExternalAgent::Antigravity))
+            ) {
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = manager.recover_background_deliveries(64).await {
+                        tracing::debug!(%error, "deferred Antigravity background delivery wakeup");
+                    }
+                });
+            }
         }
         .boxed()
     }

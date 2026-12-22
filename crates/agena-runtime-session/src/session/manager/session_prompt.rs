@@ -387,6 +387,8 @@ fn format_external_agent_mcp_tools_instruction(
     const CORE_TOOL_CANDIDATES: &[&str] = &[
         "agena.fs.read",
         "agena.fs.read_many",
+        "agena.fs.read_media",
+        "agena.fs.document",
         "agena.fs.grep",
         "agena.fs.glob",
         "agena.fs.write",
@@ -413,7 +415,7 @@ fn format_external_agent_mcp_tools_instruction(
             "`mcp_agena_tools_list`",
             "`mcp_agena_tools_help`",
             "`mcp_agena_tools_call`",
-            "native `read_file`, `write_file`, `edit_file`, `run_command`, or `search_web`",
+            "native `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `update_steps`, `schedule`, or `ask_question`",
         ),
         agena_domain::ExternalAgent::ClaudeCode => (
             "`mcp__agena__plugins_list`",
@@ -461,6 +463,14 @@ fn format_external_agent_mcp_tools_instruction(
             "- Inside `agena.shell.exec`, `agena tool` (`plugins`, `list`, `help`, `<tool> --<field> <value>...` or `call <tool> '<json>'|-`) is automatically bridged to this session with live permissions and approvals (no prior `tools_help` turn needed); combine multi-step, looped, parallel, filtered, or mixed native-CLI + Agena-tool workflows into one `agena.shell.exec` command, keeping intermediate data in the script and printing only the concise result needed for the next step."
                 .to_owned(),
         );
+        if matches!(agent, agena_domain::ExternalAgent::Antigravity)
+            && available_canonical.contains("agena.shell.spawn")
+        {
+            lines.push(
+                "- For short or medium commands whose result is needed immediately, prefer blocking `agena.shell.exec` (or `agena.shell.wait`) so they complete within the current turn. Use `agena.shell.spawn` / `agena.shell.watch` for truly long-running background builds, servers, or watchers; Agena will automatically wake this session with a `<task_notification>` when the background process finishes or matches a watch pattern."
+                    .to_owned(),
+            );
+        }
     }
     lines.push(
         "- Use native tools when the server is unavailable or has no suitable tool. \
@@ -1800,10 +1810,15 @@ mod tests {
 
     #[test]
     fn external_agent_mcp_routing_prompt_names_agent_entrypoints_and_available_tools() {
-        let available = ["agena.fs.read", "agena.shell.exec", "agena.web.search"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let available = [
+            "agena.fs.read",
+            "agena.shell.exec",
+            "agena.shell.spawn",
+            "agena.web.search",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
 
         let agy = format_external_agent_mcp_tools_instruction(
             &agena_domain::ExternalAgent::Antigravity,
@@ -1819,8 +1834,14 @@ mod tests {
         assert!(agy.contains("`mcp_agena_tools_call`"));
         assert!(agy.contains("`read_file`"));
         assert!(agy.contains("`run_command`"));
-        assert!(agy.contains("`agena.fs.read`, `agena.shell.exec`, `agena.web.search`"));
+        assert!(agy.contains("`manage_task`"));
+        assert!(agy.contains("`update_steps`"));
+        assert!(agy.contains("`schedule`"));
+        assert!(agy.contains("`ask_question`"));
+        assert!(agy.contains("`agena.fs.read`, `agena.shell.exec`, `agena.shell.spawn`, `agena.web.search`"));
         assert!(agy.contains("continuing an existing native conversation"));
+        assert!(agy.contains("prefer blocking `agena.shell.exec` (or `agena.shell.wait`)"));
+        assert!(agy.contains("<task_notification>"));
 
         let claude = format_external_agent_mcp_tools_instruction(
             &agena_domain::ExternalAgent::ClaudeCode,
@@ -1829,5 +1850,6 @@ mod tests {
         assert!(claude.contains("`mcp__agena__tools_help`"));
         assert!(claude.contains("`mcp__agena__tools_call`"));
         assert!(claude.contains("`Bash`"));
+        assert!(!claude.contains("<task_notification>"));
     }
 }

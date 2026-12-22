@@ -62,6 +62,7 @@ pub(super) fn tool_media_input_binder(
             MediaTarget::Provider(model) => providers
                 .validate_media_inputs(model, std::slice::from_ref(&attachment))
                 .map_err(|error| ToolError::invalid_input_error(&error))?,
+            MediaTarget::ExternalAgent(ExternalAgent::Antigravity) => {}
             MediaTarget::ExternalAgent(_) if attachment.kind != AttachmentKind::Image => {
                 return Err(ToolError::invalid_input(
                     "External agents can receive image results through MCP.",
@@ -518,5 +519,54 @@ mod tool_media_tests {
             assert!(binder(item).is_err());
         }
         assert!(observed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn antigravity_tool_media_allows_full_multimodal_mcp_results() {
+        let providers = Arc::new(ProviderRegistry::new());
+        let agy_binder = tool_media_input_binder(
+            MediaTarget::ExternalAgent(ExternalAgent::Antigravity),
+            providers.clone(),
+        );
+        let claude_binder = tool_media_input_binder(
+            MediaTarget::ExternalAgent(ExternalAgent::ClaudeCode),
+            providers,
+        );
+        let base_item = |kind: AttachmentKind, mime: &str| AttachmentItem {
+            kind,
+            mime: mime.into(),
+            source: AttachmentSource::Base64 {
+                data: STANDARD.encode(b"sample-bytes"),
+            },
+            filename: Some("sample".into()),
+            title: None,
+            size_bytes: Some(12),
+            sha256: Some("abc123".into()),
+            width: None,
+            height: None,
+            duration_ms: None,
+            page_count: None,
+        };
+
+        for (kind, mime) in [
+            (AttachmentKind::Image, "image/png"),
+            (AttachmentKind::Audio, "audio/wav"),
+            (AttachmentKind::Pdf, "application/pdf"),
+            (AttachmentKind::Video, "video/mp4"),
+            (AttachmentKind::File, "text/plain"),
+        ] {
+            let bound = agy_binder(base_item(kind, mime)).expect("antigravity accepts media");
+            assert_eq!(
+                bound.source,
+                AttachmentSource::ProviderData {
+                    route: "acp:antigravity".into(),
+                    data: STANDARD.encode(b"sample-bytes"),
+                }
+            );
+        }
+
+        assert!(claude_binder(base_item(AttachmentKind::Image, "image/png")).is_ok());
+        assert!(claude_binder(base_item(AttachmentKind::Pdf, "application/pdf")).is_err());
+        assert!(claude_binder(base_item(AttachmentKind::Audio, "audio/wav")).is_err());
     }
 }

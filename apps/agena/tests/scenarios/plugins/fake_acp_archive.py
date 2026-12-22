@@ -32,8 +32,20 @@ def check_native_store(store):
     assert not (store / "agena-acp").exists()
 
 
+def strip_host_agent_args(argv):
+    if (
+        len(argv) >= 4
+        and argv[-4] == "--add-dir"
+        and argv[-2:] == ["--agent", "agena-host"]
+    ):
+        agent_md = Path(argv[-3]) / ".agents" / "agents" / "agena-host" / "agent.md"
+        assert agent_md.is_file(), f"missing host agent definition: {agent_md}"
+        return argv[:-4]
+    return argv
+
+
 if antigravity_native:
-    assert sys.argv[1:] in (["acp", "--process-per-session"], ["acp"]), sys.argv
+    assert strip_host_agent_args(sys.argv[1:]) in (["acp", "--process-per-session"], ["acp"]), sys.argv
 
 
 for line in sys.stdin:
@@ -100,7 +112,7 @@ for line in sys.stdin:
         state_file.write_text(json.dumps(sessions))
         result = {}
     elif method == "session/new" and antigravity_native:
-        assert sys.argv[1:] == ["acp", "--process-per-session"], sys.argv
+        assert strip_host_agent_args(sys.argv[1:]) == ["acp", "--process-per-session"], sys.argv
         meta = params["_meta"]["antigravity"]
         assert meta["eagerMcpServers"] == ["agena"]
         instruction = meta["systemPrompt"]["append"]
@@ -110,7 +122,7 @@ for line in sys.stdin:
         state_file.write_text(json.dumps(sessions))
         result = {"sessionId": "managed-run"}
     elif method in {"session/load", "session/resume"} and antigravity_native and params["mcpServers"]:
-        assert sys.argv[1:] == ["acp", "--process-per-session"], sys.argv
+        assert strip_host_agent_args(sys.argv[1:]) == ["acp", "--process-per-session"], sys.argv
         if native_id not in sessions:
             send(id=request["id"], error={"code": -32002, "message": "Session not found"})
             continue

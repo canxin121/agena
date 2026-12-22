@@ -1016,6 +1016,7 @@ pub(super) async fn scan_round_continuity(
                     self.prev_sig_ok = sig == prior.input;
                 } else if self.prev_seen && id != self.message {
                     let follows = round_id == Some(prior.round)
+                        || (msg_id == prior.message && round_id.is_some())
                         || (kind == "user"
                             && matches!(
                                 execution_phase,

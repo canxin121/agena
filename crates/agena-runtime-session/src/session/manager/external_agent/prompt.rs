@@ -16,6 +16,7 @@ pub(super) struct TurnInput<'a> {
     continuity: Option<agena_storage::kernel::ExternalAgentRoundContinuity>,
     message: EntryId,
     document: &'a ComposerDocument,
+    background_wakeup: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -95,6 +96,8 @@ impl<'a> TurnInput<'a> {
                     })
             })
         };
+        let background_wakeup = message_index
+            .and_then(|index| extract_background_wakeup(&ordered, index, execution));
         Ok(Self {
             entries: ordered
                 .into_iter()
@@ -110,6 +113,7 @@ impl<'a> TurnInput<'a> {
             document,
             resume_anchor,
             continuity,
+            background_wakeup,
         })
     }
 
@@ -118,6 +122,20 @@ impl<'a> TurnInput<'a> {
     }
 
     pub(super) fn can_resume(&self, prior: &ExternalAgentResume) -> bool {
+        if self.background_wakeup.is_some() && prior.message == self.message {
+            let Some(position) = self
+                .entries
+                .iter()
+                .position(|entry| entry.entry.id == self.message)
+            else {
+                return false;
+            };
+            let output = &self.entries[position + 1..];
+            return !output.is_empty()
+                && output
+                    .iter()
+                    .all(|entry| entry.entry.message_id == self.message && entry.round_id.is_some());
+        }
         if let Some(continuity) = &self.continuity {
             return continuity.can_resume_previous;
         }
@@ -139,7 +157,7 @@ impl<'a> TurnInput<'a> {
         input[position].entry.execution_phase == ExecutionPhase::Succeeded
             && output
                 .iter()
-                .all(|entry| follows_native_round(entry, prior.round))
+                .all(|entry| follows_native_round(entry, prior.message, prior.round))
             && signature(input, prior.incarnation.map(|_| &self.structured), None)
                 .is_ok_and(|signature| signature == prior.input)
     }
@@ -166,7 +184,7 @@ impl<'a> TurnInput<'a> {
             let (input, output) = history.split_at(position + 1);
             if !output
                 .iter()
-                .all(|entry| follows_native_round(entry, prior.round))
+                .all(|entry| follows_native_round(entry, prior.message, prior.round))
             {
                 return false;
             }
@@ -200,7 +218,18 @@ impl<'a> TurnInput<'a> {
         round: RoundId,
         link: ExternalAgentLink,
     ) -> Result<ExternalAgentResume, AppError> {
-        let input = if let Some(continuity) = &self.continuity {
+        let input = if self.background_wakeup.is_some() {
+            let end = self
+                .entries
+                .iter()
+                .position(|entry| entry.entry.id == self.message)
+                .map_or(self.entries.len(), |index| index + 1);
+            signature(
+                &self.entries[..end],
+                link.incarnation.map(|_| &self.structured),
+                None,
+            )?
+        } else if let Some(continuity) = &self.continuity {
             if link.incarnation.is_some() {
                 continuity.resume_signature_structured
             } else {
@@ -233,6 +262,9 @@ impl<'a> TurnInput<'a> {
         cwd: &std::path::Path,
         capabilities: PromptCapabilities,
     ) -> Result<(Vec<Value>, Vec<ReadLease>), AppError> {
+        if let Some(wakeup) = &self.background_wakeup {
+            return Ok((vec![text_block(wakeup.clone())], Vec::new()));
+        }
         blocks_for_document(
             MediaSource::Entry {
                 reader,
@@ -694,8 +726,83 @@ fn text_block(text: String) -> Value {
     json!({"type": "text", "text": text})
 }
 
-fn follows_native_round(entry: &PromptEntry, round: RoundId) -> bool {
+fn extract_background_wakeup(
+    ordered: &[&PromptEntry],
+    message_index: usize,
+    execution: &ExecutionView,
+) -> Option<String> {
+    if execution.generation.get() <= 1 {
+        return None;
+    }
+    let tail = ordered.get(message_index + 1..)?;
+    if tail
+        .iter()
+        .any(|entry| matches!(entry.entry.payload, EntryPayload::User { .. }))
+    {
+        return None;
+    }
+    let last_non_notice = tail
+        .iter()
+        .rposition(|entry| !matches!(entry.entry.payload, EntryPayload::Notice { .. }))?;
+    let trailing_notices = &tail[last_non_notice + 1..];
+    if trailing_notices.is_empty() {
+        return None;
+    }
+    let mut sections = Vec::new();
+    for entry in trailing_notices {
+        if entry.entry.message_id != execution.message_id {
+            continue;
+        }
+        let EntryPayload::Notice { text } = &entry.entry.payload else {
+            continue;
+        };
+        let Some(Ok(notification)) =
+            agena_runtime_contracts::part_content::decode_system_notification_notice(text)
+        else {
+            continue;
+        };
+        if !matches!(notification.operation_kind.as_str(), "shell" | "monitor") {
+            continue;
+        }
+        let op_id = if notification.operation_id.is_empty() {
+            "background"
+        } else {
+            notification.operation_id.as_str()
+        };
+        let mut header = format!(
+            "[{} {} | status: {}]",
+            notification.operation_kind, op_id, notification.status
+        );
+        if let Some(detail) = notification
+            .detail
+            .as_deref()
+            .filter(|detail| !detail.trim().is_empty())
+        {
+            header.push_str(&format!(" ({})", detail.trim()));
+        }
+        let body = notification.body.trim();
+        if !body.is_empty() {
+            sections.push(format!("{header}\n{body}"));
+        } else if !notification.summary.trim().is_empty() {
+            sections.push(format!("{header}\n{}", notification.summary.trim()));
+        } else {
+            sections.push(header);
+        }
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<task_notification>\n{}\n</task_notification>\n\
+         Continue the task if follow-up action is needed based on this background terminal event, \
+         or concisely report the outcome. Do not treat this as a new user chat message.",
+        sections.join("\n\n")
+    ))
+}
+
+fn follows_native_round(entry: &PromptEntry, prior_message: EntryId, round: RoundId) -> bool {
     entry.round_id == Some(round)
+        || (entry.entry.message_id == prior_message && entry.round_id.is_some())
         || (matches!(
             entry.entry.execution_phase,
             ExecutionPhase::Failed | ExecutionPhase::Cancelled | ExecutionPhase::Interrupted
@@ -801,5 +908,322 @@ mod tests {
             .expect("bounded handoff expected");
         assert!(bounded.contains("1 earlier turn(s) omitted"));
         assert!(bounded.contains("Latest surviving answer."));
+    }
+
+    fn eid(v: i64) -> EntryId {
+        EntryId::try_from(v).unwrap()
+    }
+
+    fn sid(v: i64) -> SessionId {
+        SessionId::try_from(v).unwrap()
+    }
+
+    fn rid(v: i64) -> RoundId {
+        RoundId::try_from(v).unwrap()
+    }
+
+    fn attempt_gen(v: i64) -> AttemptGeneration {
+        AttemptGeneration::try_from(v).unwrap()
+    }
+
+    fn make_entry(
+        id: i64,
+        message_id: i64,
+        execution_id: ExecutionId,
+        generation: i64,
+        execution_phase: ExecutionPhase,
+        round_id: Option<i64>,
+        payload: EntryPayload,
+    ) -> PromptEntry {
+        PromptEntry {
+            entry: EntryView {
+                id: eid(id),
+                origin_session_id: sid(1),
+                message_id: eid(message_id),
+                execution_id,
+                generation: attempt_gen(generation),
+                revision: EntryRevision::try_from(1).unwrap(),
+                created_at_ms: 1_000,
+                response_entry_id: None,
+                execution_phase,
+                execution_started: true,
+                execution_generation: attempt_gen(generation),
+                content_state: None,
+                content_kind: None,
+                compaction_phase: None,
+                compaction_committed: false,
+                payload,
+            },
+            round_id: round_id.map(rid),
+            tool: None,
+            interaction: None,
+        }
+    }
+
+    fn make_prompt_view(
+        round_id: i64,
+        execution_id: ExecutionId,
+        generation: i64,
+        entries: Vec<PromptEntry>,
+    ) -> PromptView {
+        PromptView {
+            round_id: rid(round_id),
+            execution_id,
+            generation: attempt_gen(generation),
+            metadata: SessionMetadata {
+                id: sid(1),
+                workspace_id: None,
+                title: "test".into(),
+                favorite: false,
+                pinned: false,
+                selection: None,
+                metadata_version: MetadataVersion::try_from(1).unwrap(),
+                membership_generation: MembershipGeneration::try_from(1).unwrap(),
+            },
+            entries,
+            replays: Vec::new(),
+            sources: Vec::new(),
+        }
+    }
+
+    fn make_user_payload(text: &str) -> EntryPayload {
+        EntryPayload::User {
+            document: ComposerDocument(vec![ComposerNode::Text {
+                text: text.to_owned(),
+            }]),
+            author: Some(MessageAuthor::instance_operator()),
+            origin: Some(MessageOrigin::local(
+                agena_domain::LocalSurface::Web,
+                "session-1",
+            )),
+            model_context: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn background_wakeup_extracts_shell_notice_and_preserves_native_resume_continuity() {
+        let exec1_id = ExecutionId::new();
+        let exec2_id = ExecutionId::new();
+        let content1 = ContentId::new();
+        let content2 = ContentId::new();
+        let shell_notice = agena_runtime_contracts::part_content::system_notification_notice_text(
+            &agena_runtime_contracts::part_content::SystemNotificationContent {
+                operation_kind: "shell".into(),
+                operation_id: "sh-42".into(),
+                status: "completed".into(),
+                detail: Some("exit 0".into()),
+                summary: "Build finished".into(),
+                body: "cargo build succeeded in 18s".into(),
+                ..Default::default()
+            },
+        )
+        .expect("encode shell notification");
+
+        let wakeup_facts = make_prompt_view(
+            2,
+            exec1_id,
+            2,
+            vec![
+                make_entry(
+                    10,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    make_user_payload("build it"),
+                ),
+                make_entry(
+                    11,
+                    10,
+                    exec1_id,
+                    1,
+                    ExecutionPhase::Succeeded,
+                    Some(1),
+                    EntryPayload::Text {
+                        content_id: content1,
+                    },
+                ),
+                make_entry(
+                    12,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    EntryPayload::Notice { text: shell_notice },
+                ),
+            ],
+        );
+        let wakeup_exec = ExecutionView {
+            id: exec1_id,
+            session_id: sid(1),
+            message_id: eid(10),
+            generation: attempt_gen(2),
+            phase: ExecutionPhase::Running,
+            purpose: ExecutionPurpose::default(),
+        };
+        let wakeup_turn = TurnInput::new(&wakeup_facts, &wakeup_exec, None).unwrap();
+        let wakeup = wakeup_turn
+            .background_wakeup
+            .as_deref()
+            .expect("expected background wakeup prompt");
+        assert!(wakeup.contains("<task_notification>"));
+        assert!(wakeup.contains("[shell sh-42 | status: completed] (exit 0)"));
+        assert!(wakeup.contains("cargo build succeeded in 18s"));
+
+        let prior_round_1 = ExternalAgentResume {
+            session: sid(1),
+            cwd: std::path::PathBuf::from("/tmp/ws"),
+            round: rid(1),
+            native_id: "agy-sess-1".into(),
+            incarnation: None,
+            input: [0u8; 32],
+            message: eid(10),
+        };
+        assert!(wakeup_turn.can_resume(&prior_round_1));
+
+        let prior_round_2 = wakeup_turn
+            .resume_state(
+                sid(1),
+                rid(2),
+                ExternalAgentLink {
+                    cwd: std::path::PathBuf::from("/tmp/ws"),
+                    native_id: "agy-sess-1".into(),
+                    incarnation: None,
+                    resume_at: None,
+                },
+            )
+            .unwrap();
+
+        let next_user_facts = make_prompt_view(
+            3,
+            exec2_id,
+            1,
+            vec![
+                make_entry(
+                    10,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Succeeded,
+                    None,
+                    make_user_payload("build it"),
+                ),
+                make_entry(
+                    11,
+                    10,
+                    exec1_id,
+                    1,
+                    ExecutionPhase::Succeeded,
+                    Some(1),
+                    EntryPayload::Text {
+                        content_id: content1,
+                    },
+                ),
+                make_entry(
+                    13,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Succeeded,
+                    Some(2),
+                    EntryPayload::Text {
+                        content_id: content2,
+                    },
+                ),
+                make_entry(
+                    20,
+                    20,
+                    exec2_id,
+                    1,
+                    ExecutionPhase::Running,
+                    None,
+                    make_user_payload("now test it"),
+                ),
+            ],
+        );
+        let next_user_exec = ExecutionView {
+            id: exec2_id,
+            session_id: sid(1),
+            message_id: eid(20),
+            generation: attempt_gen(1),
+            phase: ExecutionPhase::Running,
+            purpose: ExecutionPurpose::default(),
+        };
+        let next_turn = TurnInput::new(&next_user_facts, &next_user_exec, None).unwrap();
+        assert!(next_turn.background_wakeup.is_none());
+        assert!(next_turn.can_resume(&prior_round_2));
+    }
+
+    #[test]
+    fn background_wakeup_ignores_initial_generation_and_non_shell_notices() {
+        let exec1_id = ExecutionId::new();
+        let non_shell_notice = agena_runtime_contracts::part_content::system_notification_notice_text(
+            &agena_runtime_contracts::part_content::SystemNotificationContent {
+                operation_kind: "subagent".into(),
+                operation_id: "sub-1".into(),
+                status: "completed".into(),
+                summary: "Child finished".into(),
+                ..Default::default()
+            },
+        )
+        .expect("encode non-shell notification");
+
+        let facts = make_prompt_view(
+            2,
+            exec1_id,
+            2,
+            vec![
+                make_entry(
+                    10,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    make_user_payload("hi"),
+                ),
+                make_entry(
+                    11,
+                    10,
+                    exec1_id,
+                    1,
+                    ExecutionPhase::Succeeded,
+                    Some(1),
+                    EntryPayload::Text {
+                        content_id: ContentId::new(),
+                    },
+                ),
+                make_entry(
+                    12,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    EntryPayload::Notice {
+                        text: non_shell_notice,
+                    },
+                ),
+            ],
+        );
+        let exec_gen2 = ExecutionView {
+            id: exec1_id,
+            session_id: sid(1),
+            message_id: eid(10),
+            generation: attempt_gen(2),
+            phase: ExecutionPhase::Running,
+            purpose: ExecutionPurpose::default(),
+        };
+        let turn = TurnInput::new(&facts, &exec_gen2, None).unwrap();
+        assert!(turn.background_wakeup.is_none());
+
+        let exec_gen1 = ExecutionView {
+            generation: attempt_gen(1),
+            ..exec_gen2
+        };
+        let turn_gen1 = TurnInput::new(&facts, &exec_gen1, None).unwrap();
+        assert!(turn_gen1.background_wakeup.is_none());
     }
 }

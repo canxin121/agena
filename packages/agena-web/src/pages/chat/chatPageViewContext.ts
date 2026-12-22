@@ -171,10 +171,12 @@ export type ChatPageViewContext = {
   navigableMessageIds: MaybeRef<string[]>
   navBottomOffset: MaybeRef<string>
   navIndex: MaybeRef<number>
+  navTotal: MaybeRef<number>
   navTotalLabel: MaybeRef<string>
   navCurrentOrdinal: MaybeRef<number>
   navPrev: () => void
   navNext: () => void
+  navToMessage: (target: { id?: string; ordinal?: number | null }) => void | Promise<void>
   scrollToBottom: (behavior?: ScrollBehavior) => void
 
   composerFullscreenActive: MaybeRef<boolean>

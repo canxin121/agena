@@ -219,9 +219,7 @@ class FakeScrollerElement {
 }
 
 const savedGlobals = ['window', 'document', 'ResizeObserver', 'localStorage', 'sessionStorage'] as const
-const originalDescriptors = new Map(
-  savedGlobals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
-)
+const originalDescriptors = new Map(savedGlobals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
 
 let rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = []
 let nextRafId = 1
@@ -643,7 +641,10 @@ describe('useChatScrollNav deterministic navigation state machine', () => {
     ]
 
     const messages = ref<
-      Array<{ info: { id: string; role: string; userMessageOrdinal?: number }; parts: Array<{ type: string; text: string }> }>
+      Array<{
+        info: { id: string; role: string; userMessageOrdinal?: number }
+        parts: Array<{ type: string; text: string }>
+      }>
     >([
       { info: { id: 'u5', role: 'user', userMessageOrdinal: 5 }, parts: [{ type: 'text', text: 'fifth' }] },
       { info: { id: 'a5', role: 'assistant' }, parts: [{ type: 'text', text: 'reply 5' }] },
@@ -701,6 +702,86 @@ describe('useChatScrollNav deterministic navigation state machine', () => {
     expect(nav.navigableMessageIds.value).toEqual(['u4', 'u5'])
     expect(nav.viewportMode.value).toBe('navigating_to_target')
     expect(scroller.scrollTop).toBe(0)
+  })
+
+  test('navToMessage jumps directly to a loaded user message and loads older pages for an unloaded ordinal', async () => {
+    const scroller = new FakeScrollerElement()
+    activeScroller = scroller
+    scroller.rows = [
+      { id: 'page-msg-u4', messageId: 'u4', docTop: 0, height: 300 },
+      { id: 'page-msg-a4', messageId: 'a4', docTop: 300, height: 400 },
+      { id: 'page-msg-u5', messageId: 'u5', docTop: 700, height: 300 },
+      { id: 'page-msg-a5', messageId: 'a5', docTop: 1000, height: 500 },
+    ]
+
+    const messages = ref<
+      Array<{
+        info: { id: string; role: string; userMessageOrdinal?: number }
+        parts: Array<{ type: string; text: string }>
+      }>
+    >([
+      { info: { id: 'u4', role: 'user', userMessageOrdinal: 4 }, parts: [{ type: 'text', text: 'fourth' }] },
+      { info: { id: 'a4', role: 'assistant' }, parts: [{ type: 'text', text: 'reply 4' }] },
+      { info: { id: 'u5', role: 'user', userMessageOrdinal: 5 }, parts: [{ type: 'text', text: 'fifth' }] },
+    ])
+    const history = ref({ loading: false, exhausted: false, userMessageCount: 5 })
+    const receivedOptions: Array<chatApi.ListMessagesOptions | undefined> = []
+
+    const scope = effectScope()
+    scopes.push(scope)
+    const nav = scope.run(() =>
+      useChatScrollNav({
+        chat: {
+          selectedSessionId: 's1',
+          get messages() {
+            return messages.value
+          },
+          messagesLoading: false,
+          get selectedHistory() {
+            return history.value
+          },
+          loadOlderMessages: async (_sid, options) => {
+            receivedOptions.push(options)
+            scroller.prependRows([
+              { id: 'page-msg-u1', messageId: 'u1', height: 200 },
+              { id: 'page-msg-u2', messageId: 'u2', height: 200 },
+              { id: 'page-msg-u3', messageId: 'u3', height: 200 },
+            ])
+            messages.value = [
+              { info: { id: 'u1', role: 'user', userMessageOrdinal: 1 }, parts: [{ type: 'text', text: 'first' }] },
+              { info: { id: 'u2', role: 'user', userMessageOrdinal: 2 }, parts: [{ type: 'text', text: 'second' }] },
+              { info: { id: 'u3', role: 'user', userMessageOrdinal: 3 }, parts: [{ type: 'text', text: 'third' }] },
+              ...messages.value,
+            ]
+            history.value = { loading: false, exhausted: true, userMessageCount: 5 }
+            return true
+          },
+        },
+        ui: { isCompactLayout: false, isCompactTouch: false },
+        composerFullscreenActive: ref(false),
+        composerShellHeight: ref(120),
+        composerDividerHitPx: 8,
+      }),
+    )!
+
+    nav.scrollEl.value = scroller as unknown as HTMLDivElement
+    nav.contentEl.value = {} as HTMLDivElement
+    nav.navIndex.value = 0
+    await nextTick()
+
+    // Direct jump to an already-loaded message requires zero network fetches.
+    await nav.navToMessage({ id: 'u5', ordinal: 5 })
+    expect(receivedOptions).toEqual([])
+    expect(nav.navIndex.value).toBe(1)
+    expect(scroller.scrollTop).toBe(700 - NAV_TARGET_TOP_OFFSET_PX)
+
+    // Jump to an unloaded historical message fetches with untilUserMessageOrdinal=2 and lands on u2.
+    await nav.navToMessage({ id: 'u2', ordinal: 2 })
+    expect(receivedOptions).toEqual([{ untilUserMessageOrdinal: 2 }])
+    expect(nav.navIndex.value).toBe(1)
+    expect(nav.navCurrentOrdinal.value).toBe(2)
+    expect(nav.navigableMessageIds.value).toEqual(['u1', 'u2', 'u3', 'u4', 'u5'])
+    expect(scroller.scrollTop).toBe(200 - NAV_TARGET_TOP_OFFSET_PX)
   })
 })
 

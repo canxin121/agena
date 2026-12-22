@@ -25,6 +25,7 @@ type ChatLike = {
 
 export const NAV_TARGET_TOP_OFFSET_PX = 72
 const MAX_NAV_PREV_PAGES = 3
+const MAX_NAV_JUMP_PAGES = 32
 
 export function useChatScrollNav(opts: {
   chat: ChatLike
@@ -292,6 +293,86 @@ export function useChatScrollNav(opts: {
     scrollToMessageId(id)
   }
 
+  function findNavigableIndex(target: { id?: string; ordinal?: number | null }): number {
+    const entries = navigableMessages.value
+    const targetId = typeof target.id === 'string' ? target.id.trim() : ''
+    if (targetId) {
+      const byId = entries.findIndex((entry) => entry.id === targetId)
+      if (byId >= 0) return byId
+    }
+    const targetOrdinal =
+      typeof target.ordinal === 'number' && Number.isFinite(target.ordinal) && target.ordinal > 0
+        ? Math.floor(target.ordinal)
+        : null
+    if (targetOrdinal !== null) {
+      const byOrdinal = entries.findIndex((entry) => entry.ordinal === targetOrdinal)
+      if (byOrdinal >= 0) return byOrdinal
+      const total = navTotal.value
+      for (let i = 0; i < entries.length; i += 1) {
+        if (timelineCurrentOrdinal(entries, i, total) === targetOrdinal) return i
+      }
+    }
+    return -1
+  }
+
+  function navToMessage(target: { id?: string; ordinal?: number | null }): Promise<void> {
+    return (async () => {
+      const sid = String(chat.selectedSessionId || '').trim()
+      if (!sid) return
+
+      const generation = ++navRequestGeneration
+      const existingIdx = findNavigableIndex(target)
+      if (existingIdx >= 0) {
+        const id = navigableMessageIds.value[existingIdx]
+        if (!id) return
+        navIndex.value = existingIdx
+        scrollToMessageId(id)
+        return
+      }
+
+      const targetOrdinal =
+        typeof target.ordinal === 'number' && Number.isFinite(target.ordinal) && target.ordinal > 0
+          ? Math.floor(target.ordinal)
+          : null
+      if (chat.selectedHistory.exhausted || chat.selectedHistory.loading || navPrevInFlight) return
+
+      const targetOptions: ListMessagesOptions | undefined =
+        targetOrdinal !== null ? { untilUserMessageOrdinal: targetOrdinal } : undefined
+
+      navPrevInFlight = true
+      try {
+        for (let page = 0; page < MAX_NAV_JUMP_PAGES; page += 1) {
+          if (generation !== navRequestGeneration || String(chat.selectedSessionId || '').trim() !== sid) return
+
+          pendingOlderOptions = targetOptions
+          let ok = false
+          try {
+            ok = await loadOlderAndPreserveViewport({ bypassThrottle: true })
+          } finally {
+            pendingOlderOptions = undefined
+          }
+          await nextTick()
+
+          if (generation !== navRequestGeneration || String(chat.selectedSessionId || '').trim() !== sid) return
+
+          const foundIdx = findNavigableIndex(target)
+          if (foundIdx >= 0) {
+            const foundId = navigableMessageIds.value[foundIdx]
+            if (foundId) {
+              navIndex.value = foundIdx
+              scrollToMessageId(foundId)
+            }
+            return
+          }
+
+          if (!ok || chat.selectedHistory.exhausted) return
+        }
+      } finally {
+        navPrevInFlight = false
+      }
+    })()
+  }
+
   watch(
     () => chat.selectedSessionId,
     () => {
@@ -329,9 +410,11 @@ export function useChatScrollNav(opts: {
     navigableMessageIds,
     navIndex,
     navBottomOffset,
+    navTotal,
     navTotalLabel,
     navCurrentOrdinal,
     navPrev,
     navNext,
+    navToMessage,
   }
 }

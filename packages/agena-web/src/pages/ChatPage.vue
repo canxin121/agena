@@ -213,11 +213,7 @@ async function hydrateAcpViewSession(sid: string, isCurrent: () => boolean): Pro
       if (recovered || !stillCurrent() || !isAcp.value) return
     }
     acpViewError.value =
-      status === 404
-        ? t('chat.nativeAgent.viewExpired')
-        : failure instanceof Error
-          ? failure.message
-          : String(failure)
+      status === 404 ? t('chat.nativeAgent.viewExpired') : failure instanceof Error ? failure.message : String(failure)
   } finally {
     if (token === acpHydrationToken) {
       acpViewHydrating.value = false
@@ -1285,10 +1281,12 @@ const {
   navigableMessageIds,
   navIndex,
   navBottomOffset,
+  navTotal,
   navTotalLabel,
   navCurrentOrdinal,
   navPrev,
   navNext,
+  navToMessage,
 } = scrollNav
 
 const composerLayout = useChatComposerLayout({
@@ -3004,15 +3002,15 @@ async function sendReady(sid: string | null, mode: 'send' | 'steer' = 'send') {
     mode === 'steer' || externalAgentLabel.value
       ? {}
       : deriveSendRunConfig({
-        selectedProviderId: modelSelection.selectedProviderId.value,
-        selectedAdapterId: modelSelection.selectedAdapterId.value,
-        selectedModelId: modelSelection.selectedModelId.value,
-        selectedThinkingMode: modelSelection.selectedThinkingMode.value,
-        selectedSpeedMode: modelSelection.selectedSpeedMode.value,
-        modelSource: modelSelection.modelSource.value,
-        thinkingModeSource: modelSelection.thinkingModeSource.value,
-        speedModeSource: modelSelection.speedModeSource.value,
-      })
+          selectedProviderId: modelSelection.selectedProviderId.value,
+          selectedAdapterId: modelSelection.selectedAdapterId.value,
+          selectedModelId: modelSelection.selectedModelId.value,
+          selectedThinkingMode: modelSelection.selectedThinkingMode.value,
+          selectedSpeedMode: modelSelection.selectedSpeedMode.value,
+          modelSource: modelSelection.modelSource.value,
+          thinkingModeSource: modelSelection.thinkingModeSource.value,
+          speedModeSource: modelSelection.speedModeSource.value,
+        })
 
   // UX: if the editor is expanded, collapse it on send.
   if (editorFullscreen.value && !editorClosing.value) {
@@ -3492,10 +3490,12 @@ const viewCtx = {
   navigableMessageIds,
   navBottomOffset,
   navIndex,
+  navTotal,
   navTotalLabel,
   navCurrentOrdinal,
   navPrev,
   navNext,
+  navToMessage,
   scrollToBottom,
 
   // Model, thinking mode, and speed mode selection.

@@ -42,6 +42,7 @@ import AttachProjectDialog from '@/components/chat/AttachProjectDialog.vue'
 import AttachmentsPanel from '@/components/chat/AttachmentsPanel.vue'
 import CommandPalette from '@/components/chat/CommandPalette.vue'
 import PromptHistoryPalette from '@/components/chat/PromptHistoryPalette.vue'
+import UserMessageHistoryPopover from '@/components/chat/UserMessageHistoryPopover.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import Button from '@/components/ui/Button.vue'
 import OptionMenu from '@/components/ui/OptionMenu.vue'
@@ -191,10 +192,12 @@ const {
   isAtBottom,
   navigableMessageIds,
   navIndex,
+  navTotal,
   navTotalLabel,
   navCurrentOrdinal,
   navPrev,
   navNext,
+  navToMessage,
   scrollToBottom,
 
   // Composer layout.
@@ -799,9 +802,7 @@ const mobileHeaderSubtitle = computed(() => {
               v-if="
                 !composerFullscreenActive &&
                 !(ui.isCompactLayout && ui.isSessionSwitcherOpen) &&
-                (navigableMessageIds.length > 1 ||
-                  (!isAtBottom && chat.messages.length) ||
-                  (navigableMessageIds.length > 0 && !chat.selectedHistory.exhausted))
+                (navigableMessageIds.length > 0 || (!isAtBottom && chat.messages.length))
               "
               class="pointer-events-none absolute right-3 z-20 flex flex-col items-center gap-2"
               :style="{ bottom: '12px' }"
@@ -833,12 +834,22 @@ const mobileHeaderSubtitle = computed(() => {
                 <RiArrowDownLine class="h-4 w-4" />
               </IconButton>
 
-              <div
+              <UserMessageHistoryPopover
                 v-if="navigableMessageIds.length > 0"
-                class="pointer-events-none text-[10px] text-muted-foreground/80 bg-background/80 backdrop-blur rounded-full px-2 py-0.5 border border-border/60 select-none"
-              >
-                {{ navCurrentOrdinal }} / {{ navTotalLabel }}
-              </div>
+                :session-id="chat.selectedSessionId"
+                :messages="chat.messages"
+                :history-exhausted="chat.selectedHistory.exhausted"
+                :server-user-message-count="chat.selectedHistory.userMessageCount"
+                :current-ordinal="unref(navCurrentOrdinal)"
+                :total-count="unref(navTotal)"
+                :total-label="unref(navTotalLabel)"
+                :show-timestamps="unref(showTimestamps)"
+                :format-time="formatTime"
+                :is-touch-pointer="ui.isTouchPointer"
+                :is-compact-layout="ui.isCompactLayout"
+                :loading-jump="unref(loadingOlder)"
+                @select="navToMessage"
+              />
 
               <!-- Keep this slot fixed so other controls don't move -->
               <IconButton

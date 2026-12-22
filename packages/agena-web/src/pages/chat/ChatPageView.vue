@@ -1098,7 +1098,6 @@ const mobileHeaderSubtitle = computed(() => {
                         :usage="sessionUsage"
                         :open="contextUsageOpen"
                         :busy="currentPhase === 'busy'"
-                        :context-only="Boolean(externalAgentLabel)"
                         :can-compact="ctx.canCompactSession.value"
                         :compacting="ctx.compactingSession.value"
                         @update:open="contextUsageOpen = $event"

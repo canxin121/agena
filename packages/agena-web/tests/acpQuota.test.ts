@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
+  computeQuotaPace,
   formatQuotaResetRelative,
   formatQuotaWindowLabel,
+  isQuotaWindowUntouched,
   pickQuotaSummaryBucket,
   quotaRemainingPercent,
   quotaSeverityTone,
@@ -100,5 +102,32 @@ describe('acpQuota helpers', () => {
     expect(formatQuotaResetRelative('2026-12-20T21:15:00Z', now)).toBe('3h 15m')
     expect(formatQuotaResetRelative('2026-12-20T18:00:20Z', now)).toBe('<1m')
     expect(formatQuotaResetRelative('2026-12-20T17:00:00Z', now)).toBe('')
+    expect(formatQuotaResetRelative('1970-01-01T00:00:00Z', now)).toBe('')
+  })
+
+  test('detects untouched windows and computes quota pace', () => {
+    expect(isQuotaWindowUntouched({ remaining_fraction: 1, reset_time: undefined })).toBe(true)
+    expect(isQuotaWindowUntouched({ remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' })).toBe(true)
+    expect(isQuotaWindowUntouched({ remaining_fraction: 0.9, reset_time: undefined })).toBe(false)
+
+    const now = Date.parse('2026-12-20T20:00:00Z')
+    // 5h window resetting at 22:30 -> 50% elapsed (2.5h), 80% used -> ahead
+    const ahead = computeQuotaPace(
+      { window: '5h', remaining_fraction: 0.2, reset_time: '2026-12-20T22:30:00Z' },
+      now,
+    )
+    expect(ahead?.status).toBe('ahead')
+    // 50% elapsed, 10% used -> under
+    const under = computeQuotaPace(
+      { window: '5h', remaining_fraction: 0.9, reset_time: '2026-12-20T22:30:00Z' },
+      now,
+    )
+    expect(under?.status).toBe('under')
+    // 50% elapsed, 50% used -> on pace
+    const onPace = computeQuotaPace(
+      { window: '5h', remaining_fraction: 0.5, reset_time: '2026-12-20T22:30:00Z' },
+      now,
+    )
+    expect(onPace?.status).toBe('on')
   })
 })

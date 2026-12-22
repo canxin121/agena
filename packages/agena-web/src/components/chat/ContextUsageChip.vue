@@ -17,14 +17,38 @@ import type { RequestPerformance } from '@/types/usage'
 type ContextUsageView = {
   tokensValue?: number | null
   tokensLabel: string
+  limitValue?: number | null
+  remainingTokens?: number | null
   percentUsed: number | null
+  percentLabel?: string
   capacityLabel?: string
+  contextWindowTokens?: number | null
+  reservedTokens?: number | null
+  autoCompactionEnabled?: boolean | null
+  autoCompactionThresholdTokens?: number | null
+  autoCompactionThresholdPercent?: number | null
+  compactionCount?: number | null
   lastCacheReadTokens?: number | null
   lastCacheInputTokens?: number | null
   lastCacheHitRate?: number | null
   previousCacheReadTokens?: number | null
   cacheReuseDropTokens?: number | null
   lastPerformance?: RequestPerformance | null
+}
+
+type ModelCostBreakdown = {
+  provider_id?: string
+  model_id: string
+  requests?: number
+  input_tokens?: number
+  output_tokens?: number
+  reasoning_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  cache_input_tokens?: number
+  cache_hit_rate?: number
+  total_tokens?: number
+  total_cost_usd?: number
 }
 
 type CostSummary = {
@@ -39,6 +63,11 @@ type CostSummary = {
   other_tokens?: number
   total_tokens?: number
   total_cost_usd?: number
+  by_model?: ModelCostBreakdown[]
+  external_agent_cost?: {
+    amount: number
+    currency: string
+  } | null
 }
 
 const props = defineProps<{
@@ -68,9 +97,97 @@ const chipHint = computed(() => {
   return base
 })
 
-const chipLabel = computed(() =>
-  props.usage.percentUsed !== null ? `${props.usage.percentUsed}%` : props.usage.tokensLabel,
+const percentDisplay = computed(() =>
+  props.usage.percentLabel || (props.usage.percentUsed !== null ? `${props.usage.percentUsed}%` : ''),
 )
+
+const chipLabel = computed(() =>
+  percentDisplay.value || props.usage.tokensLabel,
+)
+
+const autoCompactionMarkerPercent = computed(() => {
+  const pct = props.usage.autoCompactionThresholdPercent
+  if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0 || pct >= 100) return null
+  if (props.usage.autoCompactionEnabled === false) return null
+  return pct
+})
+
+const contextDetailRows = computed(() => {
+  const usage = props.usage
+  const items: { key: string; label: string; value: string; hint?: string }[] = []
+
+  const windowTokens = usage.contextWindowTokens ?? usage.limitValue ?? null
+  if (typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0) {
+    items.push({
+      key: 'window',
+      label: st('Context window'),
+      value: formatUsageCount(windowTokens),
+      hint:
+        usage.remainingTokens != null && usage.remainingTokens >= 0
+          ? `${formatUsageCount(usage.remainingTokens)} / ${formatUsageCount(windowTokens)}`
+          : undefined,
+    })
+  }
+
+  if (
+    usage.autoCompactionEnabled !== null &&
+    usage.autoCompactionEnabled !== undefined
+  ) {
+    if (usage.autoCompactionEnabled) {
+      const parts: string[] = [st('Enabled')]
+      if (usage.autoCompactionThresholdTokens && usage.autoCompactionThresholdPercent) {
+        parts.push(
+          `${formatUsageCount(usage.autoCompactionThresholdTokens)} (${usage.autoCompactionThresholdPercent}%)`,
+        )
+      } else if (usage.autoCompactionThresholdPercent) {
+        parts.push(`${usage.autoCompactionThresholdPercent}%`)
+      } else if (usage.autoCompactionThresholdTokens) {
+        parts.push(formatUsageCount(usage.autoCompactionThresholdTokens))
+      }
+      items.push({
+        key: 'auto-compaction',
+        label: st('Auto-compaction'),
+        value: parts.join(' · '),
+      })
+    } else {
+      items.push({
+        key: 'auto-compaction',
+        label: st('Auto-compaction'),
+        value: st('Disabled'),
+      })
+    }
+  } else if (usage.autoCompactionThresholdPercent || usage.autoCompactionThresholdTokens) {
+    const val =
+      usage.autoCompactionThresholdTokens && usage.autoCompactionThresholdPercent
+        ? `${formatUsageCount(usage.autoCompactionThresholdTokens)} (${usage.autoCompactionThresholdPercent}%)`
+        : usage.autoCompactionThresholdPercent
+          ? `${usage.autoCompactionThresholdPercent}%`
+          : formatUsageCount(usage.autoCompactionThresholdTokens)
+    items.push({
+      key: 'auto-compaction',
+      label: st('Auto-compaction'),
+      value: val,
+    })
+  }
+
+  if (typeof usage.reservedTokens === 'number' && Number.isFinite(usage.reservedTokens) && usage.reservedTokens > 0) {
+    items.push({
+      key: 'reserved',
+      label: st('Reserved headroom (tokens)'),
+      value: formatUsageCount(usage.reservedTokens),
+    })
+  }
+
+  if (typeof usage.compactionCount === 'number' && Number.isFinite(usage.compactionCount) && usage.compactionCount > 0) {
+    items.push({
+      key: 'compactions',
+      label: st('Context compaction'),
+      value: `×${formatUsageCount(usage.compactionCount)}`,
+    })
+  }
+
+  return items
+})
 
 const summary = ref<CostSummary | null>(null)
 const loading = ref(false)
@@ -161,15 +278,46 @@ const rows = computed(() => {
   ]
 })
 
+const modelBreakdownRows = computed(() => {
+  const models = summary.value?.by_model
+  if (!Array.isArray(models) || models.length === 0) return []
+  return models
+    .map((item) => {
+      const total = finite(item.total_tokens)
+      return {
+        key: `${item.provider_id || ''}:${item.model_id}`,
+        modelId: item.model_id,
+        requests: finite(item.requests),
+        totalLabel: formatUsageCount(total),
+        cacheHitLabel: item.cache_input_tokens ? formatUsagePercent(item.cache_hit_rate) : '',
+      }
+    })
+    .filter((item) => item.modelId)
+})
+
 const costLabel = computed(() => {
   const total = summary.value?.total_cost_usd
-  if (typeof total !== 'number' || !Number.isFinite(total)) return ''
-  return new Intl.NumberFormat(undefined, {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 6,
-  }).format(total)
+  if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 6,
+    }).format(total)
+  }
+  const external = summary.value?.external_agent_cost
+  if (external && typeof external.amount === 'number' && Number.isFinite(external.amount)) {
+    return `${external.amount} ${external.currency}`
+  }
+  if (typeof total === 'number' && Number.isFinite(total)) {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 6,
+    }).format(total)
+  }
+  return ''
 })
 
 async function load() {
@@ -274,16 +422,16 @@ watch(
               {{ usage.capacityLabel || (usage.tokensValue != null ? formatUsageCount(usage.tokensValue) : '—') }}
             </span>
             <span
-              v-if="usage.percentUsed !== null"
+              v-if="percentDisplay"
               class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums"
             >
-              {{ usage.percentUsed }}%
+              {{ percentDisplay }}
             </span>
           </div>
         </div>
         <div
           v-if="usage.percentUsed !== null"
-          class="h-1.5 overflow-hidden rounded-full bg-muted"
+          class="relative h-1.5 overflow-hidden rounded-full bg-muted"
           role="meter"
           :aria-valuenow="usage.percentUsed"
           aria-valuemin="0"
@@ -297,7 +445,24 @@ watch(
             "
             :style="{ width: `${usage.percentUsed}%` }"
           />
+          <div
+            v-if="autoCompactionMarkerPercent !== null"
+            class="pointer-events-none absolute inset-y-0 w-0.5 bg-foreground/55"
+            :style="{ left: `${autoCompactionMarkerPercent}%` }"
+            :title="`${$st('Auto-compaction')}: ${autoCompactionMarkerPercent}%`"
+            aria-hidden="true"
+          />
         </div>
+        <dl v-if="contextDetailRows.length" class="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-lg bg-muted/25 px-2.5 py-1.5">
+          <div v-for="row in contextDetailRows" :key="row.key" class="flex min-w-0 items-baseline justify-between gap-2">
+            <dt class="min-w-0 leading-4 text-muted-foreground [overflow-wrap:anywhere]" :title="row.hint">
+              {{ row.label }}
+            </dt>
+            <dd class="max-w-[65%] shrink-0 text-right font-mono font-medium tabular-nums [overflow-wrap:anywhere]">
+              {{ row.value }}
+            </dd>
+          </div>
+        </dl>
         <dl v-if="liveCacheRows.length" class="grid grid-cols-2 gap-x-4 rounded-lg bg-muted/30 px-2.5 py-1.5">
           <div v-for="row in liveCacheRows" :key="row.key" class="flex min-w-0 items-baseline justify-between gap-2">
             <dt class="min-w-0 leading-4 text-muted-foreground [overflow-wrap:anywhere]">{{ row.label }}</dt>
@@ -355,6 +520,28 @@ watch(
           </div>
         </dl>
         <p v-else class="text-muted-foreground">{{ $st('No recorded usage for this conversation yet.') }}</p>
+        <div
+          v-if="modelBreakdownRows.length"
+          class="space-y-1.5 border-t border-border/50 pt-2"
+        >
+          <div class="text-[11px] font-medium text-muted-foreground">{{ $st('By model') }}</div>
+          <ul class="space-y-1">
+            <li
+              v-for="item in modelBreakdownRows"
+              :key="item.key"
+              class="flex items-baseline justify-between gap-2 rounded bg-muted/25 px-2 py-1 text-[11px]"
+            >
+              <span class="min-w-0 truncate font-mono text-foreground" :title="item.modelId">
+                {{ item.modelId }}
+              </span>
+              <span class="flex shrink-0 items-center gap-2 font-mono tabular-nums text-muted-foreground">
+                <span :title="$st('Requests')">×{{ formatUsageCount(item.requests) }}</span>
+                <span v-if="item.cacheHitLabel" :title="$st('Conversation cache hit')">{{ item.cacheHitLabel }}</span>
+                <span class="font-medium text-foreground">{{ item.totalLabel }}</span>
+              </span>
+            </li>
+          </ul>
+        </div>
         <div
           v-if="costLabel"
           class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border/50 pt-2"

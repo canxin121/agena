@@ -445,6 +445,14 @@ export type SessionUsage = {
   previous_cache_read_tokens?: number | null
   /** Significant drop in cached prompt tokens between consecutive requests. */
   cache_reuse_drop_tokens?: number | null
+  /** Whether automatic context compaction is currently enabled for this session. */
+  auto_compaction_enabled?: boolean | null
+  /** Effective token threshold at which automatic compaction triggers. */
+  auto_compaction_threshold_tokens?: number | null
+  /** Effective auto-compaction trigger percentage (1–100) relative to the usable context limit. */
+  auto_compaction_threshold_percent?: number | null
+  /** Number of completed context compactions observed in this session. */
+  compaction_count?: number | null
 }
 
 // ---------------------------------------------------------------------------

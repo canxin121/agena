@@ -38,8 +38,17 @@ type Phase = 'idle' | 'busy' | 'cooldown'
 type SessionUsage = {
   tokensValue?: number | null
   tokensLabel: string
+  limitValue?: number | null
+  remainingTokens?: number | null
   percentUsed: number | null
+  percentLabel?: string
   capacityLabel?: string
+  contextWindowTokens?: number | null
+  reservedTokens?: number | null
+  autoCompactionEnabled?: boolean | null
+  autoCompactionThresholdTokens?: number | null
+  autoCompactionThresholdPercent?: number | null
+  compactionCount?: number | null
   costLabel: string
   modelLabel?: string
   /** Cache efficiency of the last provider request, from the same snapshot. */
@@ -57,6 +66,7 @@ type CanonicalSessionUsage = {
   input_limit_tokens?: number | null
   limit_tokens?: number | null
   limit_basis?: string | null
+  reserved_tokens?: number | null
   model_context_window_tokens?: number | null
   last_cache_read_tokens?: number | null
   last_cache_input_tokens?: number | null
@@ -64,6 +74,10 @@ type CanonicalSessionUsage = {
   previous_cache_read_tokens?: number | null
   cache_reuse_drop_tokens?: number | null
   last_performance?: RequestPerformance | null
+  auto_compaction_enabled?: boolean | null
+  auto_compaction_threshold_tokens?: number | null
+  auto_compaction_threshold_percent?: number | null
+  compaction_count?: number | null
 }
 
 type TokenUsageLike = {
@@ -218,7 +232,17 @@ export function useChatRunUi(opts: {
     // from the currently paged transcript makes the chip shrink when older
     // parts are not loaded, which is precisely what the TUI does not do.
     const canonical = chat.selectedSessionUsage
-    if (isExternalAgent?.value && canonical?.limit_basis !== 'context_window') return null
+    if (isExternalAgent?.value) {
+      const hasExternalTelemetry = Boolean(
+        canonical &&
+          (canonical.limit_basis === 'context_window' ||
+            (typeof canonical.current_tokens === 'number' && canonical.current_tokens > 0) ||
+            (typeof canonical.model_context_window_tokens === 'number' &&
+              canonical.model_context_window_tokens > 0) ||
+            canonical.last_performance != null),
+      )
+      if (!hasExternalTelemetry) return null
+    }
     if (canonical) {
       return {
         ...sessionContextUsage(canonical),

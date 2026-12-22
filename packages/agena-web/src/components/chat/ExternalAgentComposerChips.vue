@@ -13,20 +13,27 @@ import {
   RiStackLine,
 } from '@remixicon/vue'
 
+import { PopoverTrigger } from 'radix-vue'
+
 import OptionMenu from '@/components/ui/OptionMenu.vue'
+import PopoverSurface from '@/components/ui/PopoverSurface.vue'
 import type { OptionMenuGroup, OptionMenuItem } from '@/components/ui/optionMenu.types'
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson } from '@/lib/api'
 import { optionOpenEdge } from '@/lib/keyboardNavigation'
 import {
+  computeQuotaPace,
   fetchExternalAgentQuota,
+  formatQuotaResetAbsolute,
   formatQuotaResetRelative,
   formatQuotaWindowLabel,
+  isQuotaWindowUntouched,
   pickQuotaSummaryBucket,
   quotaRemainingPercent,
   quotaSeverityTone,
   shouldShowAcpQuotaChip,
   type ExternalAgentQuota,
+  type ExternalAgentQuotaBucket,
 } from '@/pages/chat/acpQuota'
 import {
   canPerformAcpComposerAction,
@@ -89,8 +96,7 @@ const quota = ref<ExternalAgentQuota | null>(null)
 const quotaLoading = ref(false)
 const quotaError = ref('')
 const quotaOpen = ref(false)
-const quotaTriggerRef = ref<HTMLElement | null>(null)
-const quotaPopoverRef = ref<HTMLElement | null>(null)
+const quotaDisplayMode = ref<'remaining' | 'used'>('remaining')
 
 let loadController: AbortController | null = null
 let requestToken = 0
@@ -528,44 +534,48 @@ function closeQuotaPopover() {
   quotaOpen.value = false
 }
 
-function toggleQuotaPopover() {
-  if (props.disabled) return
-  closeMenu()
-  quotaOpen.value = !quotaOpen.value
-  if (quotaOpen.value && !quota.value && !quotaLoading.value) {
+function handleQuotaOpenChange(open: boolean) {
+  if (props.disabled) {
+    quotaOpen.value = false
+    return
+  }
+  if (open) {
+    closeMenu()
+  }
+  quotaOpen.value = open
+  if (open && !quota.value && !quotaLoading.value) {
     void loadQuota(false)
   }
 }
 
-function handleQuotaOutsidePointer(event: MouseEvent) {
-  if (!quotaOpen.value) return
-  const target = event.target as Node | null
-  if (
-    target &&
-    (quotaTriggerRef.value?.contains(target) || quotaPopoverRef.value?.contains(target))
-  ) {
-    return
-  }
-  closeQuotaPopover()
+function quotaDisplayedPercent(remainingFraction: number): number {
+  const remaining = quotaRemainingPercent(remainingFraction)
+  return quotaDisplayMode.value === 'used' ? 100 - remaining : remaining
 }
 
-function handleQuotaKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && quotaOpen.value) {
-    event.stopPropagation()
-    closeQuotaPopover()
+function quotaPaceBadge(bucket: ExternalAgentQuotaBucket): { label: string; className: string; title: string } | null {
+  const pace = computeQuotaPace(bucket)
+  if (!pace) return null
+  if (pace.status === 'ahead') {
+    return {
+      label: 'Ahead',
+      className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+      title: `${pace.usedPercent}% used · ${pace.elapsedPercent}% of window elapsed`,
+    }
+  }
+  if (pace.status === 'under') {
+    return {
+      label: 'Under',
+      className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+      title: `${pace.usedPercent}% used · ${pace.elapsedPercent}% of window elapsed`,
+    }
+  }
+  return {
+    label: 'On pace',
+    className: 'bg-secondary text-muted-foreground',
+    title: `${pace.usedPercent}% used · ${pace.elapsedPercent}% of window elapsed`,
   }
 }
-
-watch(quotaOpen, (open) => {
-  if (typeof window === 'undefined') return
-  if (open) {
-    window.addEventListener('mousedown', handleQuotaOutsidePointer)
-    window.addEventListener('keydown', handleQuotaKeydown)
-  } else {
-    window.removeEventListener('mousedown', handleQuotaOutsidePointer)
-    window.removeEventListener('keydown', handleQuotaKeydown)
-  }
-})
 
 watch(
   () => [props.agent, props.executionReady, props.disabled] as const,
@@ -593,10 +603,6 @@ onBeforeUnmount(() => {
   loadController = null
   quotaController?.abort()
   quotaController = null
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('mousedown', handleQuotaOutsidePointer)
-    window.removeEventListener('keydown', handleQuotaKeydown)
-  }
 })
 </script>
 
@@ -752,53 +758,74 @@ onBeforeUnmount(() => {
       </button>
     </template>
 
-    <!-- Antigravity live quota chip & popover -->
+    <!-- Antigravity live quota chip & portalled popover -->
     <template v-if="showQuotaChip">
       <span class="text-muted-foreground/50">|</span>
-      <span class="relative inline-flex items-center">
-        <button
-          ref="quotaTriggerRef"
-          type="button"
-          data-oc-keyboard-tap="blur"
-          class="pointer-events-auto flex min-h-7 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground"
-          :class="[
-            disabled
-              ? 'cursor-not-allowed opacity-50'
-              : 'hover:bg-secondary/50 hover:text-foreground',
-            !disabled && quotaOpen ? 'bg-secondary/60 text-foreground' : '',
-            quotaToneClass,
-          ]"
-          :disabled="disabled"
-          :title="
-            quotaSummary
-              ? `${quotaSummary.groupName} (${formatQuotaWindowLabel(quotaSummary.bucket.window)}): ${quotaSummary.percent}%`
-              : t('settings.tabs.usage')
-          "
-          :aria-label="t('settings.tabs.usage')"
-          aria-haspopup="dialog"
-          :aria-expanded="!disabled && quotaOpen"
-          @mousedown.prevent
-          @click.stop="toggleQuotaPopover"
-        >
-          <RiLoader4Line v-if="quotaLoading && !quotaSummary" class="h-3 w-3 shrink-0 animate-spin" />
-          <RiSpeedUpLine v-else class="h-3 w-3 shrink-0" />
-          <span class="font-mono text-[11px] font-medium">
-            {{ quotaSummary ? `${quotaSummary.percent}%` : t('settings.tabs.usage') }}
-          </span>
-        </button>
+      <PopoverSurface
+        :open="!disabled && quotaOpen"
+        side="top"
+        align="end"
+        :side-offset="8"
+        :collision-padding="10"
+        sticky="always"
+        class="flex w-[min(92vw,22rem)] flex-col gap-2.5 overflow-hidden p-3 text-popover-foreground"
+        :aria-label="t('settings.tabs.usage')"
+        data-transcript-chrome="true"
+        @update:open="handleQuotaOpenChange"
+      >
+        <template #trigger>
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              data-oc-keyboard-tap="blur"
+              class="pointer-events-auto flex min-h-7 shrink-0 touch-manipulation items-center gap-1 rounded px-1 py-0.5 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="[
+                disabled
+                  ? 'cursor-not-allowed opacity-50'
+                  : 'hover:bg-secondary/50 hover:text-foreground',
+                !disabled && quotaOpen ? 'bg-secondary/60 text-foreground' : '',
+                quotaToneClass,
+              ]"
+              :disabled="disabled"
+              :title="
+                quotaSummary
+                  ? `${quotaSummary.groupName} (${formatQuotaWindowLabel(quotaSummary.bucket.window)}): ${quotaSummary.percent}%`
+                  : t('settings.tabs.usage')
+              "
+              :aria-label="t('settings.tabs.usage')"
+              @mousedown.prevent
+            >
+              <RiLoader4Line v-if="quotaLoading && !quotaSummary" class="h-3 w-3 shrink-0 animate-spin" />
+              <RiSpeedUpLine v-else class="h-3 w-3 shrink-0" />
+              <span class="font-mono text-[11px] font-medium">
+                {{ quotaSummary ? `${quotaSummary.percent}%` : t('settings.tabs.usage') }}
+              </span>
+            </button>
+          </PopoverTrigger>
+        </template>
 
-        <div
-          v-if="!disabled && quotaOpen"
-          ref="quotaPopoverRef"
-          role="dialog"
-          :aria-label="t('settings.tabs.usage')"
-          class="pointer-events-auto absolute bottom-full right-0 z-50 mb-2 w-72 max-w-[calc(100vw-1rem)] whitespace-normal rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
-          @click.stop
-        >
-          <div class="mb-2 flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-foreground">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="truncate text-xs font-semibold text-foreground">
               {{ label }} · {{ t('settings.tabs.usage') }}
-            </span>
+            </div>
+            <div
+              v-if="quota?.account_email"
+              class="truncate font-mono text-[10px] text-muted-foreground"
+              :title="quota.account_email"
+            >
+              {{ quota.account_email }}
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              v-if="quota && quota.groups.length > 0"
+              type="button"
+              class="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+              @click="quotaDisplayMode = quotaDisplayMode === 'remaining' ? 'used' : 'remaining'"
+            >
+              {{ quotaDisplayMode === 'remaining' ? 'Rem' : 'Used' }}
+            </button>
             <button
               type="button"
               class="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary/60 hover:text-foreground disabled:opacity-50"
@@ -810,52 +837,91 @@ onBeforeUnmount(() => {
               <RiRefreshLine class="h-3.5 w-3.5" :class="{ 'animate-spin': quotaLoading }" />
             </button>
           </div>
+        </div>
 
-          <div v-if="quotaError" class="space-y-2 text-xs text-muted-foreground">
-            <p class="break-words text-destructive">{{ quotaError }}</p>
-            <button
-              type="button"
-              class="rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary/60"
-              @click="loadQuota(true)"
-            >
-              {{ t('common.retry') }}
-            </button>
-          </div>
+        <div v-if="quotaError" class="space-y-2 text-xs text-muted-foreground">
+          <p class="break-words text-destructive">{{ quotaError }}</p>
+          <button
+            type="button"
+            class="rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary/60"
+            @click="loadQuota(true)"
+          >
+            {{ t('common.retry') }}
+          </button>
+        </div>
 
-          <div v-else-if="quotaLoading && !quota" class="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
-            <RiLoader4Line class="h-3.5 w-3.5 animate-spin" />
-            <span>{{ t('common.loading') }}</span>
-          </div>
+        <div v-else-if="quotaLoading && !quota" class="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+          <RiLoader4Line class="h-3.5 w-3.5 animate-spin" />
+          <span>{{ t('common.loading') }}</span>
+        </div>
 
-          <div v-else-if="quota && quota.groups.length > 0" class="space-y-3">
-            <div v-for="group in quota.groups" :key="group.name" class="space-y-1.5">
-              <div class="truncate text-[11px] font-semibold text-foreground" :title="group.description || group.name">
+        <div v-else-if="quota && quota.groups.length > 0" class="max-h-[min(60dvh,28rem)] space-y-3 overflow-y-auto pr-0.5">
+          <div v-for="group in quota.groups" :key="group.name" class="space-y-1.5">
+            <div class="space-y-0.5">
+              <div class="truncate text-[11px] font-semibold text-foreground" :title="group.name">
                 {{ group.name }}
               </div>
-              <div v-for="bucket in group.buckets" :key="bucket.id" class="space-y-1">
-                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span class="font-mono">{{ formatQuotaWindowLabel(bucket.window) }}</span>
-                  <span class="flex items-center gap-1.5 font-mono">
-                    <span v-if="formatQuotaResetRelative(bucket.reset_time)" class="text-[10px] opacity-80">
-                      {{ formatQuotaResetRelative(bucket.reset_time) }}
-                    </span>
-                    <span class="font-medium text-foreground">
-                      {{ quotaRemainingPercent(bucket.remaining_fraction) }}%
-                    </span>
+              <p
+                v-if="group.description"
+                class="text-[10px] leading-snug text-muted-foreground"
+              >
+                {{ group.description }}
+              </p>
+            </div>
+            <div v-for="bucket in group.buckets" :key="bucket.id" class="space-y-1">
+              <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span class="flex items-center gap-1.5">
+                  <span class="font-mono font-medium text-foreground/90">
+                    {{ formatQuotaWindowLabel(bucket.window) }}
                   </span>
-                </div>
-                <div class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
-                  <div
-                    class="h-full rounded-full transition-all"
-                    :class="quotaBarFillClass(bucket.remaining_fraction)"
-                    :style="{ width: `${quotaRemainingPercent(bucket.remaining_fraction)}%` }"
-                  />
-                </div>
+                  <span
+                    v-if="quotaPaceBadge(bucket)"
+                    class="rounded px-1 py-0.5 text-[9px] font-medium leading-none"
+                    :class="quotaPaceBadge(bucket)!.className"
+                    :title="quotaPaceBadge(bucket)!.title"
+                  >
+                    {{ quotaPaceBadge(bucket)!.label }}
+                  </span>
+                </span>
+                <span class="flex items-center gap-1.5 font-mono tabular-nums">
+                  <span
+                    v-if="isQuotaWindowUntouched(bucket)"
+                    class="text-[10px] opacity-75"
+                  >
+                    Not started
+                  </span>
+                  <span
+                    v-else-if="formatQuotaResetRelative(bucket.reset_time)"
+                    class="text-[10px] opacity-80"
+                    :title="formatQuotaResetAbsolute(bucket.reset_time) || bucket.description"
+                  >
+                    {{ formatQuotaResetRelative(bucket.reset_time) }}
+                  </span>
+                  <span class="font-medium text-foreground">
+                    {{ quotaDisplayedPercent(bucket.remaining_fraction) }}%
+                  </span>
+                </span>
+              </div>
+              <div
+                class="h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+                :title="bucket.description || bucket.name"
+              >
+                <div
+                  class="h-full rounded-full transition-all"
+                  :class="quotaBarFillClass(bucket.remaining_fraction)"
+                  :style="{ width: `${quotaDisplayedPercent(bucket.remaining_fraction)}%` }"
+                />
               </div>
             </div>
           </div>
+          <p
+            v-if="quota.description"
+            class="border-t border-border/50 pt-2 text-[10px] leading-snug text-muted-foreground"
+          >
+            {{ quota.description }}
+          </p>
         </div>
-      </span>
+      </PopoverSurface>
     </template>
 
     <!-- Single-level direct OptionMenu matching Agena Chat composer picker -->

@@ -221,4 +221,35 @@ describe('usage performance presentation', () => {
     expect(html).toContain('疑似提示词缓存失效')
     expect(html).toContain('150k')
   })
+
+  it('shows context window, occupancy ratio, auto-compaction threshold, and compaction count', async () => {
+    const usage = sessionContextUsage({
+      current_tokens: 12_500,
+      limit_tokens: 262_144,
+      limit_basis: 'context_window',
+      model_context_window_tokens: 262_144,
+      reserved_tokens: 32_768,
+      auto_compaction_enabled: true,
+      auto_compaction_threshold_tokens: 209_715,
+      auto_compaction_threshold_percent: 80,
+      compaction_count: 2,
+    })
+    expect(usage.percentUsed).toBe(5)
+    expect(usage.percentLabel).toBe('4.8%')
+    expect(usage.capacityLabel).toBe('12.5k / 262.1k tokens')
+
+    const html = await renderComponent('chat/ContextUsageChip', {
+      locale: 'zh-CN',
+      props: { sessionId: '1', open: false, usage },
+    })
+    expect(html).toContain('4.8%')
+    expect(html).toContain('上下文窗口')
+    expect(html).toContain('262.1k')
+    expect(html).toContain('自动压缩')
+    expect(html).toContain('209.7k (80%)')
+    expect(html).toContain('预留 Token 数')
+    expect(html).toContain('32.8k')
+    expect(html).toContain('上下文压缩')
+    expect(html).toContain('×2')
+  })
 })

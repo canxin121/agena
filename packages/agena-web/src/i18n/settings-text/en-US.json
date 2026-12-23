@@ -1754,5 +1754,19 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} catalog models",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} of {total} providers"
+  "{visible} of {total} providers": "{visible} of {total} providers",
+  "Execution backend": "Execution backend",
+  "Native model": "Native model",
+  "ACP agent": "ACP agent",
+  "ACP client tools": "ACP client tools",
+  "Inherit agent setting": "Inherit agent setting",
+  "Disable (narrow only)": "Disable (narrow only)",
+  "Default ACP model": "Default ACP model",
+  "Default thinking level": "Default thinking level",
+  "Default mode": "Default mode",
+  "Agent default": "Agent default",
+  "ACP options (JSON)": "ACP options (JSON)",
+  "Choose an ACP agent for this profile.": "Choose an ACP agent for this profile.",
+  "ACP option values must be strings.": "ACP option values must be strings.",
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools."
 }

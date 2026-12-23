@@ -11,6 +11,7 @@ export type AcpSessionReadOnlyMeta = {
   relation_kind?: string | null
   is_subagent?: boolean | null
   external_agent?: ExternalAgent | null
+  external_agent_mirrored?: boolean | null
   read_only?: boolean | null
   readonly?: boolean | null
 }
@@ -25,6 +26,8 @@ export function acpSessionParentId(session: AcpSessionReadOnlyMeta | null | unde
 
 export function acpIsMirroredSubagentSession(session: AcpSessionReadOnlyMeta | null | undefined): boolean {
   if (!session) return false
+  if (session.external_agent_mirrored === false) return false
+  if (session.external_agent_mirrored === true) return true
   const hasExternalOrAcp = Boolean(session.external_agent) || (session.id != null && isAcpSessionId(session.id))
   if (!hasExternalOrAcp) return false
   if (!acpSessionParentId(session)) return false

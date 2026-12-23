@@ -335,6 +335,16 @@ describe('acpSessionControls', () => {
     expect(acpIsReadOnlyHistory(openStatus, forkedChild)).toBe(false)
     expect(acpCanForkSession(openStatus, forkedChild)).toBe(true)
 
+    const managedAcpSubagent = {
+      id: 109,
+      parent_id: 42,
+      external_agent: 'antigravity',
+      external_agent_mirrored: false,
+      relation_kind: 'subagent',
+    }
+    expect(acpIsMirroredSubagentSession(managedAcpSubagent)).toBe(false)
+    expect(acpReadOnlyReason(openStatus, managedAcpSubagent)).toBeNull()
+
     const explicitReadOnly = {
       parent_id: 42,
       external_agent: 'claude-code',

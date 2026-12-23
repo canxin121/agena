@@ -6,6 +6,7 @@ import OptionPicker from '@/components/ui/OptionPicker.vue'
 import {
   agentProfileCatalog,
   agentProfileDisplayName,
+  agentProfileRuntimeBadge,
   selectableAgentProfiles,
   withBuiltinAgentProfiles,
   type AgentProfileCatalog,
@@ -21,11 +22,15 @@ const error = ref('')
 const abort = new AbortController()
 const options = computed(() =>
   Object.entries(selectableAgentProfiles(catalog.value, false))
-    .map(([id, item]) => ({
-      value: id,
-      label: agentProfileDisplayName(id, item),
-      description: item.description,
-    }))
+    .map(([id, item]) => {
+      const badge = agentProfileRuntimeBadge(catalog.value, id)
+      const display = agentProfileDisplayName(id, item)
+      return {
+        value: id,
+        label: badge ? `${display} · ${badge}` : display,
+        description: item.description,
+      }
+    })
     .sort((a, b) => a.label.localeCompare(b.label)),
 )
 

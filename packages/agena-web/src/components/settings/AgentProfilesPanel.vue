@@ -28,6 +28,8 @@ import {
   agentProfileInstructions,
   agentProfileLineage,
   agentProfileMetadata,
+  agentProfileRuntime,
+  agentProfileRuntimeBadge,
   selectableAgentProfiles,
   agentProfileReferences,
   isValidAgentProfileName,
@@ -39,8 +41,10 @@ import {
   withAgentProfileInstructions,
   type AgentIsolation,
   type AgentProfileConfig,
+  type AgentRuntimeConfig,
   type ProjectInstructionsMode,
 } from '@/lib/agentProfiles'
+import { listExternalAgents, useExternalAgentCatalog } from '@/features/sessions/api/nativeAgentSessions'
 import {
   normalizePromptLayer,
   normalizePromptScopeConfig,
@@ -206,6 +210,103 @@ function inheritsPreloadedSkills(inherits: boolean) {
 const promptJson = ref('{}')
 const permission = ref<PermissionConfig>({})
 const modelJson = ref('{}')
+const acpOptionsJson = ref('{}')
+const externalAgents = useExternalAgentCatalog()
+const defaultAcpAgent = computed(() => externalAgents.value[0]?.id || 'antigravity')
+const inheritedRuntime = computed<AgentRuntimeConfig>(() => {
+  const builtin = builtinCatalog.value[name.value]?.runtime
+  if (builtin) return builtin
+  const parent = draft.value?.extends
+  if (!parent) return { kind: 'native' }
+  try {
+    return agentProfileRuntime(visibleCatalog.value, parent)
+  } catch {
+    return { kind: 'native' }
+  }
+})
+const effectiveDraftRuntime = computed<AgentRuntimeConfig>(() => draft.value?.runtime ?? inheritedRuntime.value)
+const isAcpRuntime = computed(() => effectiveDraftRuntime.value.kind === 'acp')
+const runtimeKind = computed({
+  get: () => draft.value?.runtime?.kind ?? '',
+  set: (value: string) => {
+    if (!draft.value) return
+    if (!value) {
+      draft.value.runtime = undefined
+      acpOptionsJson.value = '{}'
+    } else if (value === 'native') {
+      draft.value.runtime = { kind: 'native' }
+      acpOptionsJson.value = '{}'
+    } else if (value === 'acp') {
+      const currentAgent =
+        draft.value.runtime?.kind === 'acp'
+          ? draft.value.runtime.agent
+          : inheritedRuntime.value.kind === 'acp'
+            ? inheritedRuntime.value.agent
+            : defaultAcpAgent.value
+      draft.value.runtime = { kind: 'acp', agent: currentAgent }
+      modelJson.value = '{}'
+    }
+  },
+})
+const acpAgentId = computed({
+  get: () => (draft.value?.runtime?.kind === 'acp' ? draft.value.runtime.agent : ''),
+  set: (value: string) => {
+    if (!draft.value) return
+    const current = draft.value.runtime?.kind === 'acp' ? draft.value.runtime : undefined
+    draft.value.runtime = {
+      kind: 'acp',
+      agent: value,
+      ...(current?.options ? { options: current.options } : {}),
+      ...(current?.client_tools !== undefined ? { client_tools: current.client_tools } : {}),
+    }
+  },
+})
+const acpAgentChoices = computed(() => {
+  const items = externalAgents.value.map((entry) => ({
+    id: entry.id,
+    label: entry.name && entry.name !== entry.id ? `${entry.name} (${entry.id})` : entry.id,
+  }))
+  const current = acpAgentId.value
+  if (current && !items.some((item) => item.id === current)) {
+    items.unshift({ id: current, label: current })
+  }
+  return items
+})
+const acpClientTools = computed({
+  get: () => {
+    if (draft.value?.runtime?.kind !== 'acp' || draft.value.runtime.client_tools === undefined) return ''
+    return String(draft.value.runtime.client_tools)
+  },
+  set: (value: string) => {
+    if (!draft.value || draft.value.runtime?.kind !== 'acp') return
+    if (value === 'false') {
+      draft.value.runtime = { ...draft.value.runtime, client_tools: false }
+    } else {
+      const { client_tools: _, ...rest } = draft.value.runtime
+      draft.value.runtime = rest
+    }
+  },
+})
+const parsedAcpOptions = computed<Record<string, string> | null>(() => {
+  try {
+    const raw = parseAgentProfileObject(acpOptionsJson.value)
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v !== 'string') return null
+      out[k] = v
+    }
+    return out
+  } catch {
+    return null
+  }
+})
+function setAcpOption(key: string, value: string) {
+  const current = { ...(parsedAcpOptions.value ?? {}) }
+  const trimmed = value.trim()
+  if (trimmed) current[key] = trimmed
+  else delete current[key]
+  acpOptionsJson.value = JSON.stringify(current, null, 2)
+}
 const parsedModel = computed(() => {
   try {
     return parseAgentProfileObject(modelJson.value)
@@ -255,7 +356,8 @@ const error = ref('')
 const query = ref('')
 let generation = 0
 const contextKey = computed(() => JSON.stringify([scope.value, scope.value === 'session' ? sessionId.value : '']))
-const snapshot = () => JSON.stringify([name.value, draft.value, promptJson.value, permission.value, modelJson.value])
+const snapshot = () =>
+  JSON.stringify([name.value, draft.value, promptJson.value, permission.value, modelJson.value, acpOptionsJson.value])
 const dirty = computed(() =>
   scope.value === 'session'
     ? sessionProfile.value !== savedSessionProfile.value
@@ -267,15 +369,17 @@ const profileRows = computed(() => {
   const rows = (props.createForBot ? [] : entries.value)
     .filter(([id, profile]) => {
       if (id === selectedName.value && dirty.value) return true
-      return [id, profile.title, profile.description, profileModeLabel(id)].some((value) =>
-        value?.toLowerCase().includes(search),
+      return [id, profile.title, profile.description, profileModeLabel(id), agentProfileRuntimeBadge(visibleCatalog.value, id)].some(
+        (value) => value?.toLowerCase().includes(search),
       )
     })
     .map(([id, profile]) => ({
       key: id,
       id,
       label: agentProfileDisplayName(id, profile),
-      summary: [id, profileSource(id), profileModeLabel(id)].filter(Boolean).join(' · '),
+      summary: [id, agentProfileRuntimeBadge(visibleCatalog.value, id), profileSource(id), profileModeLabel(id)]
+        .filter(Boolean)
+        .join(' · '),
       open: Boolean(draft.value && !isNew.value && id === selectedName.value),
       isNew: false,
     }))
@@ -387,18 +491,25 @@ function beginEditing(id: string, profile: AgentProfileConfig, creating = false)
       : undefined
   selectedName.value = creating ? '' : id
   name.value = id
-  const { permission: _, context, isolation, read_only, ...fields } = structuredClone(profile)
+  const { permission: _, context, isolation, read_only, runtime, ...fields } = structuredClone(profile)
+  const effectiveRuntime = creating ? runtime : authored?.runtime
   draft.value = {
     ...fields,
     context: creating ? context : structuredClone(authored?.context || {}),
     isolation: creating ? isolation : authored?.isolation,
     read_only: creating ? read_only : authored?.read_only,
+    runtime: effectiveRuntime ? structuredClone(effectiveRuntime) : undefined,
   }
   promptJson.value = JSON.stringify(profile.prompts || {}, null, 2)
   // A profile replacement keeps the settings from its source file. Built-in
   // permissions remain inherited, so editing a title does not pin them.
   permission.value = structuredClone((creating ? profile.permission : authored?.permission) || {})
   modelJson.value = JSON.stringify(profile.model || {}, null, 2)
+  acpOptionsJson.value = JSON.stringify(
+    effectiveRuntime?.kind === 'acp' && effectiveRuntime.options ? effectiveRuntime.options : {},
+    null,
+    2,
+  )
   permissionOpened.value = false
   editorSection.value = 'profile'
   editorKey.value++
@@ -488,6 +599,7 @@ async function load(preferred = selectedName.value) {
       scope.value === 'session' ? null : readRuntimeSettingSources('access_control').catch(() => null),
       scope.value === 'session' ? [] : readBuiltinPrompts(),
       scope.value !== 'session' ? modelCatalog.loadProvidersAndModels() : Promise.resolve(),
+      scope.value !== 'session' ? listExternalAgents().catch(() => []) : Promise.resolve(),
     ])
     if (revision !== generation) return
     sources.value = profiles
@@ -567,8 +679,29 @@ function definition(): AgentProfileConfig {
   if (profile.permission_profile) delete profile.permission
   else delete profile.permission_profile
   const model = parseAgentProfileObject(modelJson.value)
-  if (Object.keys(model).length) profile.model = model
-  else delete profile.model
+  if (profile.runtime?.kind === 'acp') {
+    const agent = profile.runtime.agent?.trim()
+    if (!agent) throw new Error(st('Choose an ACP agent for this profile.'))
+    const rawOptions = parseAgentProfileObject(acpOptionsJson.value)
+    const options: Record<string, string> = {}
+    for (const [key, value] of Object.entries(rawOptions)) {
+      if (typeof value !== 'string') throw new Error(st('ACP option values must be strings.'))
+      const trimmedKey = key.trim()
+      const trimmedVal = value.trim()
+      if (trimmedKey && trimmedVal) options[trimmedKey] = trimmedVal
+    }
+    profile.runtime = {
+      kind: 'acp',
+      agent,
+      ...(Object.keys(options).length ? { options } : {}),
+      ...(profile.runtime.client_tools === false ? { client_tools: false } : {}),
+    }
+    delete profile.model
+  } else {
+    if (!profile.runtime) delete profile.runtime
+    if (Object.keys(model).length) profile.model = model
+    else delete profile.model
+  }
   if (!profile.extends) delete profile.extends
   if (!profile.context?.project_instructions && profile.context?.preload_skills === undefined) delete profile.context
   if (profile.max_turns === null || profile.max_turns === undefined || String(profile.max_turns) === '')
@@ -592,6 +725,7 @@ function profileContextSignature(profile: AgentProfileConfig | undefined): strin
   return JSON.stringify({
     extends: profile.extends ?? '',
     read_only: profile.read_only ?? null,
+    runtime: profile.runtime ?? null,
     prompts: profile.prompts ?? null,
     context: profile.context ?? null,
     model: model
@@ -828,7 +962,16 @@ onBeforeUnmount(() => {
                   {{ sessionProfile }}
                 </option>
                 <option v-for="[id, profile] in entries" :key="id" :value="id">
-                  {{ agentProfileDisplayName(id, profile) }} · {{ id }} · {{ profileModeLabel(id) }}
+                  {{
+                    [
+                      agentProfileDisplayName(id, profile),
+                      id,
+                      agentProfileRuntimeBadge(visibleCatalog, id),
+                      profileModeLabel(id),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  }}
                 </option>
               </select>
             </label>
@@ -1089,12 +1232,115 @@ onBeforeUnmount(() => {
 
             <section v-else-if="editorSection === 'model'" :aria-label="$st('Model & limits')" class="profile-fields">
               <div class="grid min-w-0 gap-2.5">
-                <AgentProfileModelFields
-                  :model-value="parsedModel || {}"
-                  :providers="modelCatalog.providers.value"
-                  :disabled="loading || saving || !parsedModel"
-                  @update:model-value="modelJson = JSON.stringify($event, null, 2)"
-                />
+                <div class="settings-control-grid">
+                  <label class="profile-field">
+                    {{ $st('Execution backend') }}
+                    <select v-model="runtimeKind" :aria-label="$st('Execution backend')">
+                      <option value="">
+                        {{
+                          inheritedRuntime.kind === 'acp'
+                            ? `${$st('Inherit')} · ACP · ${inheritedRuntime.agent}`
+                            : $st('Inherit')
+                        }}
+                      </option>
+                      <option value="native">{{ $st('Native model') }}</option>
+                      <option value="acp">{{ $st('ACP agent') }}</option>
+                    </select>
+                  </label>
+                  <label v-if="draft.runtime?.kind === 'acp'" class="profile-field">
+                    {{ $st('ACP agent') }}
+                    <select v-model="acpAgentId" :aria-label="$st('ACP agent')">
+                      <option v-for="entry in acpAgentChoices" :key="entry.id" :value="entry.id">
+                        {{ entry.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label v-if="draft.runtime?.kind === 'acp'" class="profile-field">
+                    {{ $st('ACP client tools') }}
+                    <select v-model="acpClientTools" :aria-label="$st('ACP client tools')">
+                      <option value="">{{ $st('Inherit agent setting') }}</option>
+                      <option value="false">{{ $st('Disable (narrow only)') }}</option>
+                    </select>
+                  </label>
+                </div>
+
+                <template v-if="isAcpRuntime">
+                  <div v-if="draft.runtime?.kind === 'acp'" class="settings-control-grid">
+                    <label class="profile-field">
+                      {{ $st('Default ACP model') }}
+                      <Input
+                        :model-value="parsedAcpOptions?.model || ''"
+                        :disabled="loading || saving || !parsedAcpOptions"
+                        :placeholder="$st('Agent default')"
+                        spellcheck="false"
+                        class="h-8 font-mono"
+                        @update:model-value="setAcpOption('model', String($event ?? ''))"
+                      />
+                    </label>
+                    <label class="profile-field">
+                      {{ $st('Default thinking level') }}
+                      <Input
+                        :model-value="parsedAcpOptions?.thought_level || ''"
+                        :disabled="loading || saving || !parsedAcpOptions"
+                        :placeholder="$st('Agent default')"
+                        spellcheck="false"
+                        class="h-8 font-mono"
+                        @update:model-value="setAcpOption('thought_level', String($event ?? ''))"
+                      />
+                    </label>
+                    <label class="profile-field">
+                      {{ $st('Default mode') }}
+                      <Input
+                        :model-value="parsedAcpOptions?.mode || ''"
+                        :disabled="loading || saving || !parsedAcpOptions"
+                        :placeholder="$st('Agent default')"
+                        spellcheck="false"
+                        class="h-8 font-mono"
+                        @update:model-value="setAcpOption('mode', String($event ?? ''))"
+                      />
+                    </label>
+                  </div>
+                  <p v-else class="text-xs text-muted-foreground">
+                    {{
+                      $st(
+                        'This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.',
+                      )
+                    }}
+                  </p>
+                  <details v-if="draft.runtime?.kind === 'acp'">
+                    <summary class="cursor-pointer text-xs font-medium text-muted-foreground">
+                      {{ $st('ACP options (JSON)') }}
+                    </summary>
+                    <textarea
+                      v-model="acpOptionsJson"
+                      :aria-label="$st('ACP options (JSON)')"
+                      spellcheck="false"
+                      rows="5"
+                      class="profile-textarea mt-2 font-mono"
+                    />
+                  </details>
+                </template>
+                <template v-else>
+                  <AgentProfileModelFields
+                    :model-value="parsedModel || {}"
+                    :providers="modelCatalog.providers.value"
+                    :disabled="loading || saving || !parsedModel"
+                    @update:model-value="modelJson = JSON.stringify($event, null, 2)"
+                  />
+                  <details>
+                    <summary class="cursor-pointer text-xs font-medium text-muted-foreground">
+                      {{ $st('Model selection (JSON)') }}
+                    </summary>
+                    <textarea
+                      v-model="modelJson"
+                      :aria-label="$st('Model selection (JSON)')"
+                      spellcheck="false"
+                      rows="6"
+                      class="profile-textarea mt-2 font-mono"
+                    />
+                  </details>
+                </template>
+
                 <label class="profile-field max-w-48">
                   {{ $st('Maximum turns') }}
                   <input
@@ -1106,18 +1352,6 @@ onBeforeUnmount(() => {
                     :title="$st('Leave empty to inherit; 0 allows unlimited turns.')"
                   />
                 </label>
-                <details>
-                  <summary class="cursor-pointer text-xs font-medium text-muted-foreground">
-                    {{ $st('Model selection (JSON)') }}
-                  </summary>
-                  <textarea
-                    v-model="modelJson"
-                    :aria-label="$st('Model selection (JSON)')"
-                    spellcheck="false"
-                    rows="6"
-                    class="profile-textarea mt-2 font-mono"
-                  />
-                </details>
               </div>
             </section>
 

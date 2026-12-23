@@ -182,3 +182,34 @@ test('built-in prompt overlays honor disabled fragments, order changes and expli
   expect(replaced.main!.prompts!.inline).toEqual([])
   expect(replaced.main!.prompts!.order).toEqual([])
 })
+
+test('agentProfileRuntime resolves ACP inheritance, option merges, and native resets', async () => {
+  const { agentProfileRuntime, agentProfileRuntimeBadge } = await import('../src/lib/agentProfiles')
+  const catalog = {
+    base: {
+      runtime: { kind: 'acp' as const, agent: 'antigravity', options: { model: 'fast', thought_level: 'low' } },
+    },
+    deep: {
+      extends: 'base',
+      runtime: { kind: 'acp' as const, agent: 'antigravity', options: { thought_level: 'high' }, client_tools: false },
+    },
+    reset: {
+      extends: 'base',
+      runtime: { kind: 'native' as const },
+    },
+  }
+  expect(agentProfileRuntime(catalog, 'base')).toEqual({
+    kind: 'acp',
+    agent: 'antigravity',
+    options: { model: 'fast', thought_level: 'low' },
+  })
+  expect(agentProfileRuntime(catalog, 'deep')).toEqual({
+    kind: 'acp',
+    agent: 'antigravity',
+    options: { model: 'fast', thought_level: 'high' },
+    client_tools: false,
+  })
+  expect(agentProfileRuntime(catalog, 'reset')).toEqual({ kind: 'native' })
+  expect(agentProfileRuntimeBadge(catalog, 'deep')).toBe('ACP · antigravity')
+  expect(agentProfileRuntimeBadge(catalog, 'reset')).toBe('')
+})

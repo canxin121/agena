@@ -3,6 +3,7 @@ import {
   agentProfileCatalog,
   agentProfileDisplayName,
   agentProfileLineage,
+  agentProfileRuntimeBadge,
   mergedAgentProfiles,
   selectableAgentProfiles,
   withBuiltinAgentProfiles,
@@ -94,7 +95,10 @@ export function useChatProfilePicker(options: {
           (body, ancestor) => catalog.value[ancestor]?.description?.trim() || body,
           '',
         )
-        return { id, label: agentProfileDisplayName(id, profile), description }
+        const badge = agentProfileRuntimeBadge(catalog.value, id)
+        const display = agentProfileDisplayName(id, profile)
+        const label = badge ? `${display} · ${badge}` : display
+        return { id, label, description, badge }
       })
       .filter((entry) => `${entry.id} ${entry.label} ${entry.description}`.toLocaleLowerCase().includes(needle))
       .sort((left, right) => left.label.localeCompare(right.label))

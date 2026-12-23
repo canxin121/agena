@@ -24,6 +24,15 @@ export type AgentProfileMode = 'primary' | 'subagent' | 'all'
 export type AgentIsolation = 'shared' | 'worktree'
 export type ProjectInstructionsMode = 'startup' | 'on_demand'
 
+export type AgentRuntimeConfig =
+  | { kind: 'native' }
+  | {
+      kind: 'acp'
+      agent: string
+      options?: Record<string, string>
+      client_tools?: boolean
+    }
+
 export type AgentProfileContext = {
   project_instructions?: ProjectInstructionsMode
   preload_skills?: string[]
@@ -36,6 +45,7 @@ export type AgentProfileConfig = {
   mode?: AgentProfileMode | null
   hidden?: boolean | null
   read_only?: boolean
+  runtime?: AgentRuntimeConfig | null
   model?: JsonObject | null
   prompts?: Partial<PromptLayer>
   context?: AgentProfileContext
@@ -74,7 +84,7 @@ export function withBuiltinAgentProfiles(
     const next = { ...base }
     if (overlay.title) next.title = overlay.title
     if (overlay.description) next.description = overlay.description
-    for (const key of ['mode', 'hidden', 'read_only', 'extends', 'model', 'max_turns', 'isolation'] as const) {
+    for (const key of ['mode', 'hidden', 'read_only', 'extends', 'runtime', 'model', 'max_turns', 'isolation'] as const) {
       if (overlay[key] != null) Object.assign(next, { [key]: overlay[key] })
     }
     if (overlay.context) {
@@ -246,6 +256,55 @@ export function agentProfileMetadata(
     }
   }
   return { mode, hidden, readOnly }
+}
+
+/** Resolve the effective execution runtime for a profile by walking its inheritance chain. */
+export function agentProfileRuntime(
+  catalog: AgentProfileCatalog,
+  name: string,
+): AgentRuntimeConfig {
+  let runtime = { kind: 'native' } as AgentRuntimeConfig
+  for (const id of agentProfileLineage(catalog, name)) {
+    const profile = catalog[id]!
+    const nextRuntime = profile.runtime
+    if (!nextRuntime) continue
+    if (nextRuntime.kind === 'native') {
+      runtime = { kind: 'native' }
+    } else if (nextRuntime.kind === 'acp') {
+      const overlayOptions = nextRuntime.options ? { ...nextRuntime.options } : undefined
+      if (runtime.kind === 'acp' && runtime.agent === nextRuntime.agent) {
+        const baseOptions = runtime.options ? { ...runtime.options } : {}
+        runtime = {
+          kind: 'acp',
+          agent: nextRuntime.agent,
+          options: { ...baseOptions, ...(overlayOptions ?? {}) },
+          client_tools:
+            nextRuntime.client_tools !== undefined ? nextRuntime.client_tools : runtime.client_tools,
+        }
+      } else {
+        runtime = {
+          kind: 'acp',
+          agent: nextRuntime.agent,
+          ...(overlayOptions ? { options: overlayOptions } : {}),
+          ...(nextRuntime.client_tools !== undefined ? { client_tools: nextRuntime.client_tools } : {}),
+        }
+      }
+    }
+  }
+  return runtime
+}
+
+/** Short display badge for ACP-backed profiles (empty string for native profiles). */
+export function agentProfileRuntimeBadge(catalog: AgentProfileCatalog, name: string): string {
+  try {
+    const runtime = agentProfileRuntime(catalog, name)
+    if (runtime.kind === 'acp' && runtime.agent.trim()) {
+      return `ACP · ${runtime.agent.trim()}`
+    }
+  } catch {
+    // Ignore invalid lineage when formatting UI badges.
+  }
+  return ''
 }
 
 /** Hidden affects model discovery, while people can select every compatible role. */

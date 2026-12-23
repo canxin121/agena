@@ -252,6 +252,30 @@ async function editor(
         sessionProfile = patch.profile
       },
     },
+    '@/features/sessions/api/nativeAgentSessions': {
+      useExternalAgentCatalog: () => ({
+        value: [
+          {
+            id: 'antigravity',
+            name: 'Antigravity',
+            builtin: true,
+            command: 'agy',
+            args: ['acp', '--process-per-session'],
+          },
+        ],
+      }),
+      async listExternalAgents() {
+        return [
+          {
+            id: 'antigravity',
+            name: 'Antigravity',
+            builtin: true,
+            command: 'agy',
+            args: ['acp', '--process-per-session'],
+          },
+        ]
+      },
+    },
     '@/lib/cacheBustGuard': {
       async guardSessionMutationFromSettings(opts: { applyMutation: () => Promise<void> | void }) {
         await opts.applyMutation()

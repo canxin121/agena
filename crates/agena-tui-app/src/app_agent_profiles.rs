@@ -80,6 +80,7 @@ fn merge_builtin_profile(
         "hidden",
         "read_only",
         "extends",
+        "runtime",
         "model",
         "max_turns",
         "isolation",
@@ -236,6 +237,26 @@ pub(crate) fn profile_choices(
                 })
             });
             let mut details = Vec::new();
+            let runtime_agent = lineage
+                .iter()
+                .find_map(|profile| {
+                    let runtime = profile.get("runtime")?;
+                    match runtime.get("kind").and_then(serde_json::Value::as_str) {
+                        Some("acp") => Some(
+                            runtime
+                                .get("agent")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|agent| !agent.is_empty()),
+                        ),
+                        Some("native") => Some(None),
+                        _ => None,
+                    }
+                })
+                .flatten();
+            if let Some(agent) = runtime_agent {
+                details.push(format!("ACP · {agent}"));
+            }
             let read_only = lineage
                 .iter()
                 .find_map(|profile| profile["read_only"].as_bool())
@@ -457,6 +478,22 @@ mod tests {
                 .iter()
                 .any(|choice| choice.value == "explore" && choice.detail.contains("Built-in"))
         );
+    }
+
+    #[test]
+    fn profile_choices_display_acp_runtime_badge_across_inheritance() {
+        let catalog = serde_json::json!({"profiles":{
+            "agy": {"title": "Agy", "runtime": {"kind": "acp", "agent": "antigravity"}},
+            "agy-child": {"extends": "agy", "description": "Inherits ACP"},
+            "native-reset": {"extends": "agy", "runtime": {"kind": "native"}}
+        }});
+        let choices = profile_choices(&I18n::english(), &catalog, false);
+        let agy = choices.iter().find(|item| item.value == "agy").unwrap();
+        assert!(agy.detail.contains("ACP · antigravity"), "{}", agy.detail);
+        let child = choices.iter().find(|item| item.value == "agy-child").unwrap();
+        assert!(child.detail.contains("ACP · antigravity"), "{}", child.detail);
+        let reset = choices.iter().find(|item| item.value == "native-reset").unwrap();
+        assert!(!reset.detail.contains("ACP ·"), "{}", reset.detail);
     }
 }
 

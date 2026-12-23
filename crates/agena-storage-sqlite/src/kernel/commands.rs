@@ -1140,7 +1140,7 @@ async fn bind_external_agent_link(
     check_round(connection, scope, round).await?;
     super::external_agent::validate_link(link)?;
     let metadata = reads::metadata(connection, scope.session).await?;
-    let workspace = metadata.workspace_id.ok_or(KernelError::Ownership)?;
+    let workspace = metadata.workspace_id;
     let mut configuration = lifecycle::configuration(connection, scope.session).await?;
     let agent = configuration
         .external_agent
@@ -1370,7 +1370,7 @@ async fn save_external_agent_resume(
     if resume.incarnation.is_some() && configuration.external_agent_link.as_ref() != Some(&link) {
         return Err(KernelError::Ownership);
     }
-    let workspace = metadata.workspace_id.ok_or(KernelError::Ownership)?;
+    let workspace = metadata.workspace_id;
     let agent = configuration
         .external_agent
         .clone()

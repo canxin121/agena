@@ -231,7 +231,7 @@ impl SqliteKernel {
             .acquire()
             .await
             .map_err(sql_error)?;
-        external_agent::existing_link(&mut connection, workspace, agent, link).await
+        external_agent::existing_link(&mut connection, Some(workspace), agent, link).await
     }
 
     /// Reads local ACP view IDs and kernel processing states for all sessions

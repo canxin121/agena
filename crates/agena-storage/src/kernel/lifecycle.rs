@@ -22,6 +22,10 @@ pub struct SessionConfiguration {
     pub relation_kind: SessionRelationKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<agena_domain::ExternalAgent>,
+    /// True only for read-only subagent views mirrored from an ACP agent's own
+    /// subagent tool calls; false for Agena-managed ACP sessions and subagents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_agent_mirrored: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub external_agent_selection: agena_domain::ExternalAgentSelection,
     /// Local continuation for a successfully settled external agent attempt.
@@ -550,6 +554,12 @@ pub struct SessionConfigurationChange {
     pub relation_kind: Option<SessionRelationKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<agena_domain::ExternalAgent>,
+    /// Clear `external_agent` and `external_agent_selection` on an empty, unlinked session
+    /// when switching from an ACP profile back to a native profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_external_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_mirrored: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent_link: Option<ExternalAgentLink>,
     #[serde(skip_serializing_if = "Option::is_none")]

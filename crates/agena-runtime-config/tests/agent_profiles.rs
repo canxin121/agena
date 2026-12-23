@@ -459,3 +459,134 @@ fn global_subagent_default_cannot_depend_on_a_workspace_only_role() {
         "{error}"
     );
 }
+
+#[test]
+fn acp_runtime_profiles_resolve_inherit_merge_options_and_validate() {
+    let (_dir, request) = fixture(
+        json!({
+            "sandbox": false,
+            "acp": {
+                "agents": {
+                    "antigravity": { "client_tools": true },
+                    "custom-acp": { "command": "custom-acp", "args": ["--stdio"], "client_tools": false }
+                }
+            },
+            "profiles": {
+                "agy-base": {
+                    "title": "Antigravity Base",
+                    "runtime": {
+                        "kind": "acp",
+                        "agent": "antigravity",
+                        "options": { "model": "fast", "thought_level": "low" }
+                    }
+                },
+                "agy-deep": {
+                    "extends": "agy-base",
+                    "runtime": {
+                        "kind": "acp",
+                        "agent": "antigravity",
+                        "options": { "thought_level": "high" },
+                        "client_tools": false
+                    }
+                },
+                "agy-native-reset": {
+                    "extends": "agy-base",
+                    "runtime": { "kind": "native" }
+                }
+            }
+        }),
+        json!({}),
+    );
+    let resolution = ConfigLoader::new(EmptyEnvironment).load(&request).unwrap();
+    let profiles = &resolution.config.profiles;
+
+    let base = agena_runtime_config::resolve_agent_profile(profiles, "agy-base").unwrap();
+    assert_eq!(
+        base.runtime.external_agent(),
+        Some(&agena_domain::ExternalAgent::Antigravity)
+    );
+    assert_eq!(
+        base.runtime
+            .acp_options()
+            .and_then(|o| o.get(&agena_domain::ExternalAgentOptionKind::Model))
+            .map(String::as_str),
+        Some("fast")
+    );
+    assert_eq!(base.runtime.acp_client_tools(), None);
+
+    let deep = agena_runtime_config::resolve_agent_profile(profiles, "agy-deep").unwrap();
+    assert_eq!(
+        deep.runtime
+            .acp_options()
+            .and_then(|o| o.get(&agena_domain::ExternalAgentOptionKind::Model))
+            .map(String::as_str),
+        Some("fast")
+    );
+    assert_eq!(
+        deep.runtime
+            .acp_options()
+            .and_then(|o| o.get(&agena_domain::ExternalAgentOptionKind::ThoughtLevel))
+            .map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(deep.runtime.acp_client_tools(), Some(false));
+
+    let reset = agena_runtime_config::resolve_agent_profile(profiles, "agy-native-reset").unwrap();
+    assert!(reset.runtime.is_native());
+
+    // Mutual exclusion: model + acp runtime on the same profile.
+    let (_d2, bad_model) = fixture(
+        json!({
+            "sandbox": false,
+            "profiles": {
+                "bad": {
+                    "runtime": { "kind": "acp", "agent": "antigravity" },
+                    "model": { "provider": "openai", "model": "gpt-5" }
+                }
+            }
+        }),
+        json!({}),
+    );
+    let err = ConfigLoader::new(EmptyEnvironment).load(&bad_model).unwrap_err();
+    assert!(err.to_string().contains("model"), "{err}");
+
+    // Unknown or disabled ACP agent is rejected.
+    let (_d3, bad_agent) = fixture(
+        json!({
+            "sandbox": false,
+            "acp": { "agents": { "antigravity": { "disabled": true } } },
+            "profiles": {
+                "bad": {
+                    "runtime": { "kind": "acp", "agent": "antigravity" }
+                }
+            }
+        }),
+        json!({}),
+    );
+    let err = ConfigLoader::new(EmptyEnvironment).load(&bad_agent).unwrap_err();
+    assert!(err.to_string().contains("antigravity"), "{err}");
+
+    // client_tools broadening (true when agent has client_tools: false) is rejected.
+    let (_d4, bad_broaden) = fixture(
+        json!({
+            "sandbox": false,
+            "acp": {
+                "agents": {
+                    "custom-acp": { "command": "custom-acp", "client_tools": false }
+                }
+            },
+            "profiles": {
+                "bad": {
+                    "runtime": {
+                        "kind": "acp",
+                        "agent": "custom-acp",
+                        "client_tools": true
+                    }
+                }
+            }
+        }),
+        json!({}),
+    );
+    let err = ConfigLoader::new(EmptyEnvironment).load(&bad_broaden).unwrap_err();
+    assert!(err.to_string().contains("client_tools"), "{err}");
+}

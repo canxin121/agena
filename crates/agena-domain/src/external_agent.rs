@@ -18,6 +18,62 @@ pub enum ExternalAgent {
     Custom(String),
 }
 
+/// Execution backend for an agent profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentRuntimeConfig {
+    /// Agena's native model and tool loop (default).
+    #[default]
+    Native,
+    /// An installed ACP external agent (for example `antigravity` or a custom `acp.agents.<id>` entry).
+    Acp {
+        agent: ExternalAgent,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[schemars(with = "BTreeMap<String, String>")]
+        options: ExternalAgentSelection,
+        /// Optional narrowing override for ACP client `fs`/`terminal` delegation.
+        /// Profiles may only disable (`Some(false)`) what `acp.agents.<id>` enables.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_tools: Option<bool>,
+    },
+}
+
+impl AgentRuntimeConfig {
+    /// Returns `true` when the profile runs on Agena's native model loop.
+    pub fn is_native(&self) -> bool {
+        matches!(self, Self::Native)
+    }
+
+    /// Returns `true` when the profile delegates execution to an ACP agent.
+    pub fn is_acp(&self) -> bool {
+        matches!(self, Self::Acp { .. })
+    }
+
+    /// Returns the configured ACP agent identifier when `self` is `Acp`.
+    pub fn external_agent(&self) -> Option<&ExternalAgent> {
+        match self {
+            Self::Native => None,
+            Self::Acp { agent, .. } => Some(agent),
+        }
+    }
+
+    /// Returns default ACP session option selections when `self` is `Acp`.
+    pub fn acp_options(&self) -> Option<&ExternalAgentSelection> {
+        match self {
+            Self::Native => None,
+            Self::Acp { options, .. } => Some(options),
+        }
+    }
+
+    /// Returns the optional ACP `client_tools` narrowing override when `self` is `Acp`.
+    pub fn acp_client_tools(&self) -> Option<bool> {
+        match self {
+            Self::Native => None,
+            Self::Acp { client_tools, .. } => *client_tools,
+        }
+    }
+}
+
 /// Configuration for a single built-in override or custom ACP agent under `acp.agents.<id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]

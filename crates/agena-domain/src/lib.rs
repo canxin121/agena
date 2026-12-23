@@ -229,7 +229,8 @@ pub use execution_lifecycle::{ExecutionLifecycle, ExecutionTransitionError};
 pub use execution_selection::ExecutionSelection;
 pub use execution_status::{ExecutionStatus, ExecutionStatusTransitionError};
 pub use external_agent::{
-    ACP_INLINE_ATTACHMENT_PREFIX, ACP_SESSION_ID_START, AcpConfig, EXTERNAL_AGENT_COMMAND_PREFIX,
+    ACP_INLINE_ATTACHMENT_PREFIX, ACP_SESSION_ID_START, AcpConfig, AgentRuntimeConfig,
+    EXTERNAL_AGENT_COMMAND_PREFIX,
     EXTERNAL_AGENT_URL_INPUT_KIND, EXTERNAL_AGENT_URL_OPEN_OPTION, ExternalAgent,
     ExternalAgentAuth, ExternalAgentAuthAccount, ExternalAgentAuthAction, ExternalAgentAuthFlow,
     ExternalAgentAuthMethod, ExternalAgentAuthStatus, ExternalAgentCatalogEntry,

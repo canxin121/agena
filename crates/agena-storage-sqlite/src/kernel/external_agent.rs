@@ -48,13 +48,13 @@ pub struct AcpLocalViewState {
 /// repeated imports or racing commands cannot create duplicate owners.
 pub(super) async fn existing_link(
     connection: &mut SqliteConnection,
-    workspace: i64,
+    workspace: Option<i64>,
     agent: ExternalAgent,
     link: &ExternalAgentLink,
 ) -> Result<Option<SessionId>> {
     let id: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM agena_sessions
-         WHERE workspace_id=? AND deleted_at_ms IS NULL
+         WHERE workspace_id IS ? AND deleted_at_ms IS NULL
            AND json_extract(configuration_json,'$.external_agent')=?
            AND COALESCE(json_extract(configuration_json,'$.external_agent_link.native_id'),
                         json_extract(configuration_json,'$.external_agent_resume.native_id'))=?
@@ -292,8 +292,9 @@ pub(super) async fn import(
     if title.trim().is_empty() || title.len() > 4096 || title.chars().any(char::is_control) {
         return Err(invalid("invalid native session title"));
     }
-    let previous =
-        if let Some(existing) = existing_link(connection, workspace, agent.clone(), link).await? {
+    let previous = if let Some(existing) =
+        existing_link(connection, Some(workspace), agent.clone(), link).await?
+    {
             if replace_view != Some(existing) {
                 return Ok(Mutation::Session(Box::new(
                     reads::metadata(connection, existing).await?,

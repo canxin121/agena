@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use agena_domain::{
-    AccessControlConfig, ExecutionSelection, ModelSelectionConfig, PermissionConfig,
+    AccessControlConfig, AgentRuntimeConfig, ExecutionSelection, ModelSelectionConfig,
+    PermissionConfig,
 };
 use agena_prompt_layers::{FragmentId, PromptLayer, PromptScope};
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,8 @@ pub struct AgentProfileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extends: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<AgentRuntimeConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelSelectionConfig>,
     #[serde(skip_serializing_if = "PromptLayer::is_empty")]
     pub prompts: PromptLayer,
@@ -127,6 +130,7 @@ pub struct ResolvedAgentProfile {
     pub isolation: agena_domain::AgentIsolation,
     pub permission: PermissionConfig,
     pub permission_profile: Option<String>,
+    pub runtime: AgentRuntimeConfig,
     pub selection: ExecutionSelection,
     pub max_turns: Option<usize>,
 }
@@ -239,7 +243,46 @@ pub fn resolve_agent_profile(
             resolved.permission = PermissionConfig::default();
         }
         resolved.permission.merge_from(profile.permission.clone());
+        if let Some(runtime) = &profile.runtime {
+            if runtime.is_acp() && profile.model.is_some() {
+                return Err(format!(
+                    "agent profile `{name}` cannot configure both `model` and an `acp` runtime"
+                ));
+            }
+            match (&mut resolved.runtime, runtime) {
+                (
+                    AgentRuntimeConfig::Acp {
+                        agent: parent_agent,
+                        options: parent_options,
+                        client_tools: parent_client_tools,
+                    },
+                    AgentRuntimeConfig::Acp {
+                        agent: child_agent,
+                        options: child_options,
+                        client_tools: child_client_tools,
+                    },
+                ) if parent_agent == child_agent => {
+                    for (kind, value) in child_options {
+                        parent_options.insert(kind.clone(), value.clone());
+                    }
+                    if child_client_tools.is_some() {
+                        *parent_client_tools = *child_client_tools;
+                    }
+                }
+                _ => {
+                    resolved.runtime = runtime.clone();
+                    if resolved.runtime.is_acp() {
+                        resolved.selection = ExecutionSelection::default();
+                    }
+                }
+            }
+        }
         if let Some(model) = &profile.model {
+            if resolved.runtime.is_acp() {
+                return Err(format!(
+                    "agent profile `{name}` cannot configure `model` while inheriting an `acp` runtime"
+                ));
+            }
             let mut selection = ExecutionSelection {
                 provider: model.provider.clone(),
                 adapter: model.adapter.clone(),
@@ -309,30 +352,64 @@ pub(crate) fn validate_agent_profiles(config: &ResolvedConfig) -> Result<(), Con
         let resolved = resolve_agent_profile(&config.profiles, name)
             .and_then(|profile| profile.with_permission_profile(&config.access_control))
             .map_err(ConfigError::Validation)?;
-        let selection = config
-            .default_selection
-            .overlay_with_cascade(&resolved.selection);
-        // Variant-only defaults also work when the provider catalog chooses
-        // the route at run time instead of an explicit instance selection.
-        if !resolved.selection.is_empty()
-            && (selection.provider.is_some()
-                || selection.adapter.is_some()
-                || selection.model.is_some())
-        {
-            let model = ModelSelectionConfig {
-                provider: selection.provider,
-                adapter: selection.adapter,
-                model: selection.model,
-                thinking_mode: selection.thinking_mode,
-                speed_mode: selection.speed_mode,
-                verbosity: selection.verbosity,
-                parallel_tool_calls: selection.parallel_tool_calls,
-            };
-            crate::config::raw::resolve_model_selection(
-                &format!("profiles.{name}.model"),
-                Some(&model),
-                &config.providers,
-            )?;
+        match &resolved.runtime {
+            AgentRuntimeConfig::Acp {
+                agent,
+                options,
+                client_tools,
+            } => {
+                let Some(resolved_agent) = config.acp.resolve(agent) else {
+                    return Err(ConfigError::Validation(format!(
+                        "profiles.{name}.runtime.agent: ACP agent `{}` is not enabled or configured in `acp.agents`",
+                        agent.id()
+                    )));
+                };
+                if *client_tools == Some(true) && !resolved_agent.client_tools {
+                    return Err(ConfigError::Validation(format!(
+                        "profiles.{name}.runtime.client_tools: cannot enable client_tools when `acp.agents.{}` disables it",
+                        agent.id()
+                    )));
+                }
+                if options.len() > 32
+                    || options.values().any(|value| {
+                        let trimmed = value.trim();
+                        trimmed.is_empty()
+                            || trimmed.len() > 256
+                            || trimmed.chars().any(char::is_control)
+                    })
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "profiles.{name}.runtime.options must contain up to 32 non-empty values without control characters"
+                    )));
+                }
+            }
+            AgentRuntimeConfig::Native => {
+                let selection = config
+                    .default_selection
+                    .overlay_with_cascade(&resolved.selection);
+                // Variant-only defaults also work when the provider catalog chooses
+                // the route at run time instead of an explicit instance selection.
+                if !resolved.selection.is_empty()
+                    && (selection.provider.is_some()
+                        || selection.adapter.is_some()
+                        || selection.model.is_some())
+                {
+                    let model = ModelSelectionConfig {
+                        provider: selection.provider,
+                        adapter: selection.adapter,
+                        model: selection.model,
+                        thinking_mode: selection.thinking_mode,
+                        speed_mode: selection.speed_mode,
+                        verbosity: selection.verbosity,
+                        parallel_tool_calls: selection.parallel_tool_calls,
+                    };
+                    crate::config::raw::resolve_model_selection(
+                        &format!("profiles.{name}.model"),
+                        Some(&model),
+                        &config.providers,
+                    )?;
+                }
+            }
         }
     }
     for (field, name, primary) in [

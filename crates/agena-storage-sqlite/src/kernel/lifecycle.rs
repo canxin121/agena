@@ -162,10 +162,7 @@ async fn configure(
         }
         next.relation_kind = relation;
     }
-    if let Some(agent) = change.external_agent.as_ref()
-        && original.external_agent.as_ref() != Some(agent)
-    {
-        let metadata = reads::metadata(connection, session).await?;
+    if change.clear_external_agent && original.external_agent.is_some() {
         let has_history: bool = sqlx::query_scalar(
             "SELECT entry_count>0 FROM agena_session_statistics WHERE session_id=?",
         )
@@ -173,12 +170,34 @@ async fn configure(
         .fetch_one(&mut *connection)
         .await
         .map_err(sql_error)?;
-        if metadata.workspace_id.is_none() || has_history || original.external_agent.is_some() {
+        if has_history || original.native_session_link().is_some() {
             return Err(invalid(
-                "the external agent is fixed when a project session is created",
+                "the external agent is fixed once a session has history or a native link",
+            ));
+        }
+        next.external_agent = None;
+        next.external_agent_selection.clear();
+        next.external_agent_mirrored = false;
+    }
+    if let Some(agent) = change.external_agent.as_ref()
+        && next.external_agent.as_ref() != Some(agent)
+    {
+        let has_history: bool = sqlx::query_scalar(
+            "SELECT entry_count>0 FROM agena_session_statistics WHERE session_id=?",
+        )
+        .bind(session.get())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(sql_error)?;
+        if has_history || original.native_session_link().is_some() {
+            return Err(invalid(
+                "the external agent is fixed once a session has history or a native link",
             ));
         }
         next.external_agent = Some(agent.clone());
+    }
+    if let Some(mirrored) = change.external_agent_mirrored {
+        next.external_agent_mirrored = mirrored;
     }
     if let Some(link) = &change.external_agent_link {
         let agent = next
@@ -188,7 +207,7 @@ async fn configure(
         super::external_agent::validate_link(link)?;
         super::external_agent::require_idle(connection, session).await?;
         let metadata = reads::metadata(connection, session).await?;
-        let workspace = metadata.workspace_id.ok_or(KernelError::Ownership)?;
+        let workspace = metadata.workspace_id;
         if original.native_session_link().is_some() {
             return Err(KernelError::Conflict(
                 "session is already linked to a native conversation".into(),
@@ -951,7 +970,7 @@ async fn fork(
             .external_agent
             .clone()
             .ok_or(KernelError::Ownership)?;
-        let workspace = metadata.workspace_id.ok_or(KernelError::Ownership)?;
+        let workspace = metadata.workspace_id;
         if super::external_agent::existing_link(connection, workspace, agent, &link)
             .await?
             .is_some()
@@ -1967,6 +1986,8 @@ pub(super) async fn apply(
                     parent_session_id: config.parent_session_id,
                     relation_kind: Some(config.relation_kind),
                     external_agent: config.external_agent.clone(),
+                    clear_external_agent: false,
+                    external_agent_mirrored: Some(config.external_agent_mirrored),
                     external_agent_link: None,
                     external_agent_directories: (!config.external_agent_directories.is_empty())
                         .then(|| config.external_agent_directories.clone()),

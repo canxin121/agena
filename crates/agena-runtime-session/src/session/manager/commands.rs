@@ -44,14 +44,13 @@ impl SessionManager {
         use_default: bool,
     ) -> Result<SessionConfiguration, AppError> {
         if let Some(agent) = configuration.external_agent.as_ref() {
-            if !self.is_acp_scope() {
-                return Err(AppError::Config("Open this agent in ACP sessions.".into()));
-            }
             self.resolve_external_agent(agent)?;
-            let workspace = workspace_id.ok_or_else(|| {
-                AppError::Config("ACP sessions require a project workspace.".into())
-            })?;
-            self.workspace_root_by_id(workspace).await?;
+            if self.is_acp_scope() {
+                let workspace = workspace_id.ok_or_else(|| {
+                    AppError::Config("ACP sessions require a project workspace.".into())
+                })?;
+                self.workspace_root_by_id(workspace).await?;
+            }
         }
         let state = if workspace_id.is_some() {
             self.state.load_full()
@@ -82,8 +81,10 @@ impl SessionManager {
             );
         }
         // Resolution fails closed when a saved profile was removed or renamed.
-        if configuration.profile.is_none() && configuration.owner.is_some() {
-            self.conversation_profile(&configuration, &state).await?;
+        let resolved_profile = if configuration.profile.is_none() && configuration.owner.is_some() {
+            self.conversation_profile(&configuration, &state)
+                .await?
+                .definition
         } else if validate_mode {
             state
                 .config
@@ -91,7 +92,7 @@ impl SessionManager {
                     configuration.profile.as_deref(),
                     configuration.relation_kind,
                 )
-                .map_err(AppError::Config)?;
+                .map_err(AppError::Config)?
         } else {
             state
                 .config
@@ -99,7 +100,18 @@ impl SessionManager {
                     configuration.profile.as_deref(),
                     configuration.relation_kind,
                 )
-                .map_err(AppError::Config)?;
+                .map_err(AppError::Config)?
+        };
+        if let agena_domain::AgentRuntimeConfig::Acp { agent, options, .. } =
+            &resolved_profile.runtime
+        {
+            self.resolve_external_agent(agent)?;
+            if configuration.external_agent.is_none() {
+                configuration.external_agent = Some(agent.clone());
+                if configuration.external_agent_selection.is_empty() && !options.is_empty() {
+                    configuration.external_agent_selection = options.clone();
+                }
+            }
         }
         self.validate_session_permission_configuration(workspace_id, &configuration)
             .await?;
@@ -130,20 +142,62 @@ impl SessionManager {
             .map_err(kernel_error)?;
         require_writable_session_configuration(&snapshot.configuration)?;
         let selected = profile.unwrap_or_default();
-        self.prepare_session_profile(
-            snapshot.metadata.workspace_id,
-            snapshot.configuration.clone(),
-            Some(selected.clone()),
-            false,
-        )
-        .await?;
+        let mut probe_configuration = snapshot.configuration.clone();
+        probe_configuration.external_agent = None;
+        probe_configuration.external_agent_selection.clear();
+        let prepared = self
+            .prepare_session_profile(
+                snapshot.metadata.workspace_id,
+                probe_configuration,
+                Some(selected.clone()),
+                false,
+            )
+            .await?;
+        if !self.is_acp_scope()
+            && snapshot.configuration.external_agent != prepared.external_agent
+        {
+            let has_history = snapshot.summary.user_message_count > 0
+                || snapshot.configuration.native_session_link().is_some();
+            if has_history {
+                return Err(AppError::Config(
+                    "Cannot switch execution backend on a session that already has messages. Start a new session instead.".into(),
+                ));
+            }
+            let change = match prepared.external_agent.clone() {
+                Some(agent) => SessionConfigurationChange {
+                    external_agent: Some(agent),
+                    external_agent_selection: (!prepared.external_agent_selection.is_empty()).then(
+                        || agena_storage::kernel::ExternalAgentSelectionChange {
+                            expected: snapshot.configuration.external_agent_selection.clone(),
+                            selection: prepared.external_agent_selection.clone(),
+                        },
+                    ),
+                    ..Default::default()
+                },
+                None => SessionConfigurationChange {
+                    clear_external_agent: true,
+                    ..Default::default()
+                },
+            };
+            self.kernel()
+                .sessions
+                .configure(RequestId::new(), session, change)
+                .await
+                .map_err(kernel_error)?;
+        }
+        let refreshed = self
+            .kernel()
+            .reader
+            .metadata(session)
+            .await
+            .map_err(kernel_error)?;
         self.kernel()
             .sessions
             .update_metadata(
                 RequestId::new(),
                 session,
                 MetadataChange {
-                    expected_version: Some(snapshot.metadata.metadata_version.get()),
+                    expected_version: Some(refreshed.metadata_version.get()),
                     profile: Some(selected),
                     ..Default::default()
                 },

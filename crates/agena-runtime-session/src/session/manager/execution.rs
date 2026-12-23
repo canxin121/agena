@@ -325,12 +325,11 @@ impl SessionManager {
                         manager.kernel().reader.configuration(session)
                     })
                     .await?;
-                    if config.relation_kind == agena_domain::SessionRelationKind::Subagent {
-                        return Err(AppError::Config(
-                            "ACP subagent sessions are read-only mirrors managed by their parent session.".into(),
-                        ));
-                    }
-                    super::external_agent::require_direct_user(author.as_ref(), origin.as_ref())?;
+                    super::external_agent::require_external_agent_turn_allowed(
+                        &config,
+                        author.as_ref(),
+                        origin.as_ref(),
+                    )?;
                     options = SessionRunOptions {
                         system: options.system,
                         ..SessionRunOptions::for_external_agent(agent)

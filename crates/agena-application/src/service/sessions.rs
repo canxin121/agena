@@ -406,7 +406,7 @@ impl ApplicationService {
                 exclude_bot_owned: query.owner_bot_id.is_none()
                     && query.owner_surface.is_none()
                     && (query.parent_id.is_none() || query.workspace_id.is_some()),
-                exclude_external_agents: !self.is_acp_scope(),
+                exclude_external_agents: false,
                 only_external_agents: self.is_acp_scope(),
                 owner_bot_id: query.owner_bot_id.map(|id| id.to_string()),
                 owner_surface: query.owner_surface.map(|s| s.as_str().to_owned()),
@@ -494,7 +494,7 @@ impl ApplicationService {
             .summary(crate::kernel_session_id(session_id)?)
             .await
         {
-            Ok(summary) if self.is_acp_scope() == summary.external_agent.is_some() => {
+            Ok(summary) if !self.is_acp_scope() || summary.external_agent.is_some() => {
                 session_resource_from_kernel_summary(&summary).map(Some)
             }
             Ok(_) => Ok(None),
@@ -607,14 +607,55 @@ impl ApplicationService {
                 .control_snapshot(session, 1)
                 .await
                 .map_err(crate::kernel_error)?;
-            self.prepare_session_profile(
-                snapshot.metadata.workspace_id,
-                snapshot.configuration.clone(),
-                request.profile.clone(),
-                false,
-            )
-            .await?;
-            Some(snapshot.metadata.metadata_version.get())
+            let mut probe_configuration = snapshot.configuration.clone();
+            probe_configuration.external_agent = None;
+            probe_configuration.external_agent_selection.clear();
+            let prepared = self
+                .prepare_session_profile(
+                    snapshot.metadata.workspace_id,
+                    probe_configuration,
+                    request.profile.clone(),
+                    false,
+                )
+                .await?;
+            if !self.is_acp_scope()
+                && snapshot.configuration.external_agent != prepared.external_agent
+            {
+                let has_history = snapshot.summary.user_message_count > 0
+                    || snapshot.configuration.native_session_link().is_some();
+                if has_history {
+                    return Err(ApplicationError::bad_request(
+                        "Cannot switch execution backend on a session that already has messages. Start a new session instead.",
+                    ));
+                }
+                let change = match prepared.external_agent.clone() {
+                    Some(agent) => agena_storage::kernel::SessionConfigurationChange {
+                        external_agent: Some(agent),
+                        external_agent_selection: (!prepared.external_agent_selection.is_empty())
+                            .then(|| agena_storage::kernel::ExternalAgentSelectionChange {
+                                expected: snapshot.configuration.external_agent_selection.clone(),
+                                selection: prepared.external_agent_selection.clone(),
+                            }),
+                        ..Default::default()
+                    },
+                    None => agena_storage::kernel::SessionConfigurationChange {
+                        clear_external_agent: true,
+                        ..Default::default()
+                    },
+                };
+                self.session_kernel
+                    .sessions
+                    .configure(RequestId::new(), session, change)
+                    .await
+                    .map_err(crate::kernel_error)?;
+            }
+            let refreshed = self
+                .session_kernel
+                .reader
+                .metadata(session)
+                .await
+                .map_err(crate::kernel_error)?;
+            Some(refreshed.metadata_version.get())
         } else {
             None
         };

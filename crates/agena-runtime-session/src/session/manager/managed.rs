@@ -362,6 +362,19 @@ impl SessionManager {
         let inherits_bot_profile = self.inherited_bot_profile(&configuration).await?.is_some();
         if inherits_bot_profile {
             configuration.selection_defaults = source.execution.selection.clone();
+            let state = if workspace.is_some() {
+                self.state.load_full()
+            } else {
+                self.global_state.load_full()
+            };
+            if let Ok(profile) = self.conversation_profile(&configuration, &state).await
+                && let agena_domain::AgentRuntimeConfig::Acp { agent, options, .. } =
+                    profile.definition.runtime
+            {
+                self.resolve_external_agent(&agent)?;
+                configuration.external_agent = Some(agent);
+                configuration.external_agent_selection = options;
+            }
         }
         self.validate_session_permission_configuration(workspace, &configuration)
             .await?;

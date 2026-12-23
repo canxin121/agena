@@ -32,6 +32,7 @@ impl<'a> TurnInput<'a> {
     pub(super) fn new(
         facts: &'a PromptView,
         execution: &ExecutionView,
+        configuration: &agena_storage::kernel::SessionConfiguration,
         continuity: Option<agena_storage::kernel::ExternalAgentRoundContinuity>,
     ) -> Result<Self, AppError> {
         let mut ordered: Vec<&'a PromptEntry> = facts.entries.iter().collect();
@@ -55,7 +56,7 @@ impl<'a> TurnInput<'a> {
                 "Send a user message to start an external agent turn.".into(),
             ));
         };
-        require_direct_user(author.as_ref(), origin.as_ref())?;
+        require_external_agent_turn_allowed(configuration, author.as_ref(), origin.as_ref())?;
         validate_document(document)?;
         let resume_anchor = if let Some(continuity) = &continuity {
             continuity.resume_anchor.clone()

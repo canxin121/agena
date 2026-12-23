@@ -44,11 +44,27 @@ pub(super) fn require_direct_user(
     }
 }
 
+pub(super) fn require_external_agent_turn_allowed(
+    configuration: &agena_storage::kernel::SessionConfiguration,
+    author: Option<&MessageAuthor>,
+    origin: Option<&MessageOrigin>,
+) -> Result<(), AppError> {
+    if is_mirrored_acp_subagent(configuration) {
+        return Err(mirrored_subagent_read_only_error());
+    }
+    if configuration.relation_kind == agena_domain::SessionRelationKind::Subagent
+        || configuration.owner.is_some()
+        || configuration.channel_authority.is_some()
+    {
+        return Ok(());
+    }
+    require_direct_user(author, origin)
+}
+
 pub(super) fn is_mirrored_acp_subagent(
     configuration: &agena_storage::kernel::SessionConfiguration,
 ) -> bool {
-    configuration.relation_kind == agena_domain::SessionRelationKind::Subagent
-        && configuration.external_agent.is_some()
+    configuration.external_agent_mirrored
 }
 
 pub(super) fn mirrored_subagent_read_only_error() -> AppError {
@@ -117,22 +133,57 @@ impl SessionManager {
             })
     }
 
+    pub(super) async fn session_external_agent_cwd(
+        &self,
+        executor: &ToolExecutor,
+    ) -> Result<std::path::PathBuf, AppError> {
+        let root = executor.workspace_root();
+        if root.as_os_str().is_empty() || !root.exists() {
+            self.default_external_agent_cwd().await
+        } else {
+            lifecycle::canonical_directory(root).await
+        }
+    }
+
     pub(super) async fn external_agent(
         &self,
         session: SessionId,
     ) -> Result<Option<ExternalAgent>, AppError> {
-        let agent = read_with_busy_retry(session, "external_agent", || {
+        let configuration = read_with_busy_retry(session, "external_agent", || {
             self.kernel().reader.configuration(session)
         })
-        .await?
-        .external_agent
-        .clone();
-        if agent.is_some() && !self.is_acp_scope() {
-            return Err(AppError::Config(
-                "Open the native conversation in ACP sessions.".into(),
-            ));
+        .await?;
+        if let Some(agent) = configuration.external_agent.clone() {
+            return Ok(Some(agent));
         }
-        Ok(agent)
+        if configuration.owner.is_some() && configuration.profile.is_none() {
+            let state = self.state_for_session(session).await?;
+            let profile = self.conversation_profile(&configuration, &state).await?;
+            if let agena_domain::AgentRuntimeConfig::Acp { agent, options, .. } =
+                profile.definition.runtime
+            {
+                let change = SessionConfigurationChange {
+                    external_agent: Some(agent.clone()),
+                    external_agent_selection: (!options.is_empty()).then(|| {
+                        agena_storage::kernel::ExternalAgentSelectionChange {
+                            expected: configuration.external_agent_selection.clone(),
+                            selection: options,
+                        }
+                    }),
+                    ..Default::default()
+                };
+                if self
+                    .kernel()
+                    .sessions
+                    .configure(RequestId::new(), session, change)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(Some(agent));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub(super) async fn external_agent_prompt_preview(
@@ -148,7 +199,7 @@ impl SessionManager {
         let state = self.state_for_session(session).await?;
         let context = self.execution_context_with_state(session, &state).await?;
         let executor = state.executor.for_session_context_async(&context).await;
-        let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        let cwd = self.session_external_agent_cwd(&executor).await?;
         let spec = self.resolve_external_agent(&agent)?;
         let supports_prompt =
             if let Some(caps) = self.external_control_plane.cached_capabilities(&spec) {
@@ -278,7 +329,7 @@ impl SessionManager {
             .for_session_context_async(&context)
             .await
             .with_cancellation_token(Some(control.cancel.clone()));
-        let cwd = lifecycle::canonical_directory(executor.workspace_root()).await?;
+        let cwd = self.session_external_agent_cwd(&executor).await?;
         let configuration = read_with_busy_retry(control.session, "external_agent_context", || {
             self.kernel().reader.configuration(control.session)
         })
@@ -320,7 +371,7 @@ impl SessionManager {
         let facts =
             read_with_busy_retry(control.session, "external_agent_prompt", || round.prompt())
                 .await?;
-        let input = prompt::TurnInput::new(&facts, execution, opened.continuity)?;
+        let input = prompt::TurnInput::new(&facts, execution, &configuration, opened.continuity)?;
         let retry = opened
             .pending
             .as_ref()
@@ -368,7 +419,12 @@ impl SessionManager {
             self.close_idle_external_agent(control.session).await;
             return Err(AppError::ExternalAgentResumeUnavailable);
         }
-        let spec = self.resolve_external_agent(&agent)?;
+        let mut spec = self.resolve_external_agent(&agent)?;
+        if let Ok(profile) = self.conversation_profile(&configuration, &state).await
+            && profile.definition.runtime.acp_client_tools() == Some(false)
+        {
+            spec.client_tools = false;
+        }
         let mut reclaimed = false;
         let mut client = if control_plane::supports_concurrent_control_plane(&spec)
             && let Some(warm) = self

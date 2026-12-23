@@ -83,7 +83,7 @@ impl SessionManager {
             .execution_context_for_execution(session, &state, None)
             .await?;
         let executor = state.executor.for_session_context_async(&context).await;
-        let cwd = super::lifecycle::canonical_directory(executor.workspace_root()).await?;
+        let cwd = self.session_external_agent_cwd(&executor).await?;
         self.run_external_agent_auth(agent, cwd, action, Some(session))
             .await
     }

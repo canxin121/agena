@@ -278,6 +278,13 @@ impl SessionManager {
     ) -> PromptResolution {
         let model = agent.run_identity();
         let request_layer = request_system_layer(system);
+        let bot = match self.bot_prompt_layer(context).await {
+            Ok(layer) => layer,
+            Err(error) => {
+                tracing::warn!(%error, "bot prompt layer could not be loaded for external agent");
+                None
+            }
+        };
         let inputs = PromptInputs {
             profile: &context.profile_prompts,
             project_instructions_on_demand: context.project_instructions_on_demand,
@@ -285,7 +292,7 @@ impl SessionManager {
             assignment: &context.agent_assignment,
             profile_from_bot: context.profile_from_bot,
             session: &context.prompts,
-            bot: None,
+            bot: bot.as_ref(),
             request_layer: request_layer.as_ref(),
             model: &model,
             session_id: session.get(),

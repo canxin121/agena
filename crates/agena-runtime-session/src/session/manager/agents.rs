@@ -563,17 +563,29 @@ impl SessionManager {
             },
             assignment: assignment.clone(),
         };
-        let mut selection_configuration = existing_configuration.clone().unwrap_or_default();
-        selection_configuration.profile = profile.clone();
-        selection_configuration.selection_defaults = selection_defaults.clone();
-        selection_configuration.relation_kind = agena_domain::SessionRelationKind::Subagent;
-        selection_configuration.agent = Some(agent.clone());
-        let selection = state
-            .config
-            .session_selection(&selection_configuration, &selected)
-            .map_err(AppError::Config)?;
-        let mut options = self.options_for_selection_with_state(&selection, &state)?;
-        options.selection_override = Some(selected);
+        let external_agent = resolved_profile.runtime.external_agent().cloned();
+        let external_agent_selection = resolved_profile
+            .runtime
+            .acp_options()
+            .cloned()
+            .unwrap_or_default();
+        let mut options = if let Some(external) = external_agent.clone() {
+            self.resolve_external_agent(&external)?;
+            SessionRunOptions::for_external_agent(external)
+        } else {
+            let mut selection_configuration = existing_configuration.clone().unwrap_or_default();
+            selection_configuration.profile = profile.clone();
+            selection_configuration.selection_defaults = selection_defaults.clone();
+            selection_configuration.relation_kind = agena_domain::SessionRelationKind::Subagent;
+            selection_configuration.agent = Some(agent.clone());
+            let selection = state
+                .config
+                .session_selection(&selection_configuration, &selected)
+                .map_err(AppError::Config)?;
+            let mut options = self.options_for_selection_with_state(&selection, &state)?;
+            options.selection_override = Some(selected);
+            options
+        };
         let child = match existing {
             Some(id) => {
                 let mut previous = existing_configuration.expect("existing child configuration");
@@ -664,6 +676,8 @@ impl SessionManager {
                 let configuration = SessionConfiguration {
                     parent_session_id: Some(session_id(parent.id)?),
                     relation_kind: agena_domain::SessionRelationKind::Subagent,
+                    external_agent: external_agent.clone(),
+                    external_agent_selection: external_agent_selection.clone(),
                     profile: profile.clone(),
                     selection_defaults,
                     permission: Default::default(),

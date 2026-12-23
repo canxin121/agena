@@ -293,19 +293,84 @@ impl SessionManager {
             .await
             .map_err(kernel_error)?;
         if let Some(session) = *current {
+            self.sync_bot_session_external_agent(session, bot).await;
             return Ok(session.get());
         }
         // Retrying an uncertain commit uses this key; a later open gets a
         // fresh key so deleting the canonical root can create its replacement.
         let command = request_key("bot-conversation", &format!("{bot}:{}", Uuid::new_v4()));
-        persist(|| {
+        let created = persist(|| {
             self.kernel()
                 .sessions
                 .ensure_local_bot_session(command, bot, title.to_owned())
         })
         .await
-        .map(|receipt| receipt.value.id.get())
-        .map_err(kernel_error)
+        .map(|receipt| receipt.value.id)
+        .map_err(kernel_error)?;
+        self.sync_bot_session_external_agent(created, bot).await;
+        Ok(created.get())
+    }
+
+    /// Synchronizes an empty, unlinked local Bot session's `external_agent` and
+    /// initial ACP options with the Bot's currently bound `agent_profile`.
+    async fn sync_bot_session_external_agent(&self, session: SessionId, bot: Uuid) {
+        let Ok(snapshot) = self.kernel().reader.control_snapshot(session, 1).await else {
+            return;
+        };
+        if snapshot.configuration.profile.is_some()
+            || snapshot.summary.user_message_count > 0
+            || snapshot.configuration.native_session_link().is_some()
+        {
+            return;
+        }
+        let Ok(bot_profile_name) = self.bots().agent_profile(bot).await else {
+            return;
+        };
+        let global_state = self.global_state.load_full();
+        let effective_name = global_state.config.effective_profile_name(
+            bot_profile_name.as_deref(),
+            snapshot.configuration.relation_kind,
+        );
+        let Ok(resolved) = global_state
+            .config
+            .resolve_session_profile(Some(effective_name), snapshot.configuration.relation_kind)
+        else {
+            return;
+        };
+        let change = match resolved.runtime {
+            agena_domain::AgentRuntimeConfig::Acp { agent, options, .. } => {
+                if snapshot.configuration.external_agent.as_ref() == Some(&agent)
+                    && (options.is_empty()
+                        || !snapshot.configuration.external_agent_selection.is_empty())
+                {
+                    return;
+                }
+                SessionConfigurationChange {
+                    external_agent: Some(agent),
+                    external_agent_selection: (!options.is_empty()
+                        && snapshot.configuration.external_agent_selection.is_empty())
+                    .then(|| agena_storage::kernel::ExternalAgentSelectionChange {
+                        expected: snapshot.configuration.external_agent_selection.clone(),
+                        selection: options,
+                    }),
+                    ..Default::default()
+                }
+            }
+            agena_domain::AgentRuntimeConfig::Native => {
+                if snapshot.configuration.external_agent.is_none() {
+                    return;
+                }
+                SessionConfigurationChange {
+                    clear_external_agent: true,
+                    ..Default::default()
+                }
+            }
+        };
+        let _ = self
+            .kernel()
+            .sessions
+            .configure(RequestId::new(), session, change)
+            .await;
     }
 
     /// Read the pinned local root.
@@ -663,6 +728,12 @@ impl SessionManager {
             .await
             .map_err(repository_error)?;
         let updated = self.profile_with_local_session(profile(updated)).await?;
+        if let Some(local_id) = updated.local_session_id
+            && let Ok(local_session) = session_id(local_id)
+        {
+            self.sync_bot_session_external_agent(local_session, updated.id)
+                .await;
+        }
         self.remember(&key, &update, &updated).await?;
         Ok(updated)
     }

@@ -2805,3 +2805,150 @@ async fn antigravity_acp_session_permissions_and_remembered_rules_survive_fork_r
         })
         .await
 }
+
+#[tokio::test]
+async fn acp_profile_runs_persistent_sessions_and_bots() -> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .configure_global(|config| {
+            config["profiles"] = json!({
+                "agy-coder": {
+                    "title": "Antigravity Coder",
+                    "mode": "all",
+                    "runtime": {
+                        "kind": "acp",
+                        "agent": "antigravity",
+                        "options": {
+                            "model": "deep",
+                            "thought_level": "high"
+                        }
+                    }
+                }
+            });
+        })
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let http = case.http().await;
+
+            // 1. Creating a normal persistent session with an ACP profile derives external_agent automatically.
+            let created: Value = http
+                .send_json(
+                    reqwest::Method::POST,
+                    "/api/v1/sessions",
+                    &json!({
+                        "workspace_id": workspace_id,
+                        "title": "Profile-backed ACP",
+                        "profile": "agy-coder"
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let session_id = created["id"].as_i64().context("session id")?;
+            ensure!(
+                created["external_agent"] == "antigravity",
+                "expected profile-derived external_agent: {created}"
+            );
+            let session = case.user().attach_session(session_id).await?;
+            let turn = session.send("check options").await?.wait_settled().await?;
+            turn.assert_succeeded()?;
+            turn.assert_assistant_text("model deep, thinking high")?;
+
+            // 2. Switching a non-empty ACP session back to a native profile is rejected.
+            ensure!(
+                ordinary
+                    .client()
+                    .set_session_profile(session_id, Some("main".into()))
+                    .await
+                    .is_err(),
+                "expected non-empty backend switch to fail"
+            );
+
+            // 3. Switching an empty session Native -> ACP -> Native succeeds.
+            let empty_id = ordinary.id();
+            ordinary
+                .client()
+                .set_session_profile(empty_id, Some("agy-coder".into()))
+                .await?;
+            let switched_acp: Value = http
+                .get(&format!("/api/v1/sessions/{empty_id}"))
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                switched_acp["external_agent"] == "antigravity",
+                "expected empty session to switch to ACP: {switched_acp}"
+            );
+            ordinary
+                .client()
+                .set_session_profile(empty_id, Some("main".into()))
+                .await?;
+            let switched_native: Value = http
+                .get(&format!("/api/v1/sessions/{empty_id}"))
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                switched_native["external_agent"].is_null(),
+                "expected empty session to clear external_agent: {switched_native}"
+            );
+
+            // 4. A Bot bound to an ACP profile runs its global (workspace_id = null) session through ACP.
+            let bot: Value = http
+                .send_json(
+                    reqwest::Method::POST,
+                    "/api/v1/bots",
+                    &json!({
+                        "request_key": "acp-bot-1",
+                        "name": "Agy Bot",
+                        "agent_profile": "agy-coder"
+                    }),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let bot_id = bot["id"].as_str().context("bot id")?;
+            let bot_session: Value = http
+                .send_bytes(
+                    reqwest::Method::POST,
+                    &format!("/api/v1/bots/{bot_id}/session"),
+                    None,
+                    vec![],
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            let bot_session_id = bot_session["session_id"].as_i64().context("bot session id")?;
+            let bot_summary: Value = http
+                .get(&format!("/api/v1/sessions/{bot_session_id}"))
+                .await?
+                .require_success()?
+                .json()?;
+            ensure!(
+                bot_summary["workspace_id"].is_null()
+                    && bot_summary["external_agent"] == "antigravity",
+                "expected global Bot ACP session: {bot_summary}"
+            );
+            let bot_user = case.user().attach_session(bot_session_id).await?;
+            let bot_turn = bot_user
+                .send("check options")
+                .await?
+                .wait_settled()
+                .await?;
+            bot_turn.assert_succeeded()?;
+            bot_turn.assert_assistant_text("model deep, thinking high")?;
+            ensure!(
+                case.model().requests().is_empty(),
+                "ACP profile sessions and ACP bots must not call native model providers"
+            );
+
+            Ok(())
+        })
+        .await
+}

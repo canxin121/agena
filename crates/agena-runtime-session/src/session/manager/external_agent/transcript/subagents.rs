@@ -149,6 +149,7 @@ impl ChildMirrors {
             parent_session_id: Some(parent_session_id),
             relation_kind: SessionRelationKind::Subagent,
             external_agent: Some(turn.agent.clone()),
+            external_agent_mirrored: true,
             agent: Some(agent_config.clone()),
             ..Default::default()
         };

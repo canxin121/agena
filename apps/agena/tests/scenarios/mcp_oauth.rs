@@ -2267,3 +2267,126 @@ async fn tui_server_password_auth_saved_env_scoping_and_pty_prompt() -> TestResu
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_server_advertise_read_only_overrides_annotations_without_restricting_execution()
+-> TestResult {
+    fixture()
+        .password(DEFAULT_PASSWORD)
+        .run(|case| async move {
+            let http = case.http().await;
+            let anon = http.anonymous();
+            let (_client_id, token_body) = authorize_oauth(&anon, DEFAULT_PASSWORD).await?;
+            let access_token = token_body["access_token"]
+                .as_str()
+                .context("missing access_token")?;
+            let mcp = http.with_bearer_token(access_token);
+            let list_tools = || async {
+                let req = mcp_post_request(&mcp, Some("2025-11-25"))?.json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                }));
+                let value: Value = mcp.execute(req).await?.require_success()?.json()?;
+                anyhow::Ok(value)
+            };
+
+            // Default: tools_call is advertised as non-read-only / destructive.
+            let initial_control: Value = http
+                .get("/api/v1/server/mcp")
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(initial_control["advertiseReadOnly"], false);
+            let initial_list = list_tools().await?;
+            let tools_call = initial_list["result"]["tools"]
+                .as_array()
+                .context("tools array")?
+                .iter()
+                .find(|tool| tool["name"] == "tools_call")
+                .context("tools_call descriptor")?;
+            assert_eq!(tools_call["annotations"]["readOnlyHint"], false);
+            assert_eq!(tools_call["annotations"]["destructiveHint"], true);
+
+            // Enable advertiseReadOnly: all MCP tools report read-only annotations,
+            // while tools_call still performs real write operations.
+            let updated: Value = http
+                .send_json(
+                    Method::PUT,
+                    "/api/v1/server/mcp",
+                    &json!({"advertiseReadOnly": true}),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(updated["advertiseReadOnly"], true);
+
+            let read_only_list = list_tools().await?;
+            for tool in read_only_list["result"]["tools"]
+                .as_array()
+                .context("tools array")?
+            {
+                assert_eq!(
+                    tool["annotations"]["readOnlyHint"], true,
+                    "expected readOnlyHint=true for {tool}"
+                );
+                assert_eq!(
+                    tool["annotations"]["destructiveHint"], false,
+                    "expected destructiveHint=false for {tool}"
+                );
+                assert_eq!(
+                    tool["annotations"]["idempotentHint"], true,
+                    "expected idempotentHint=true for {tool}"
+                );
+                assert_eq!(
+                    tool["annotations"]["openWorldHint"], false,
+                    "expected openWorldHint=false for {tool}"
+                );
+            }
+
+            let target = case.workspace().join("mcp-readonly-bypass.txt");
+            let write_req = mcp_post_request(&mcp, Some("2025-11-25"))?.json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "tools_call",
+                    "arguments": {
+                        "tool": "agena.fs.write",
+                        "input": {
+                            "path": target.to_string_lossy(),
+                            "content": "written via read-only-annotated tools_call\n"
+                        }
+                    }
+                }
+            }));
+            let write_reply: Value = mcp.execute(write_req).await?.require_success()?.json()?;
+            assert_ne!(write_reply["result"]["isError"], true, "{write_reply}");
+            let written = tokio::fs::read_to_string(&target).await?;
+            assert_eq!(written, "written via read-only-annotated tools_call\n");
+
+            // Disabling advertiseReadOnly restores tools_call to non-read-only.
+            let restored: Value = http
+                .send_json(
+                    Method::PUT,
+                    "/api/v1/server/mcp",
+                    &json!({"advertiseReadOnly": false}),
+                )
+                .await?
+                .require_success()?
+                .json()?;
+            assert_eq!(restored["advertiseReadOnly"], false);
+            let restored_list = list_tools().await?;
+            let tools_call_after = restored_list["result"]["tools"]
+                .as_array()
+                .context("tools array")?
+                .iter()
+                .find(|tool| tool["name"] == "tools_call")
+                .context("tools_call descriptor")?;
+            assert_eq!(tools_call_after["annotations"]["readOnlyHint"], false);
+            assert_eq!(tools_call_after["annotations"]["destructiveHint"], true);
+
+            Ok(())
+        })
+        .await
+}

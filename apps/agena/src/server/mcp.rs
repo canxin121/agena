@@ -17,7 +17,7 @@ use agena_domain::ToolApiFunction;
 use agena_mcp_server::{
     CallToolParams, CallToolResult, McpServerBackend, McpServerError, McpToolAccess, ToolApiAction,
     ToolDescriptor, dispatch_tool_api, is_stateless_mcp_tool_exposed_with_overrides,
-    mcp_tool_access, tool_api_descriptors,
+    mcp_tool_access,
 };
 use async_trait::async_trait;
 use axum::{
@@ -266,6 +266,7 @@ async fn validate_mcp_host_origin(
 
 struct McpControlState {
     enabled: std::sync::atomic::AtomicBool,
+    advertise_read_only: std::sync::atomic::AtomicBool,
     configured_resource: RwLock<Option<String>>,
     configured_issuer: RwLock<Option<String>>,
     plugin_overrides: RwLock<BTreeMap<String, bool>>,
@@ -285,6 +286,8 @@ struct McpReadiness {
 #[serde(deny_unknown_fields)]
 struct PersistedMcpServerControl {
     enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    advertise_read_only: bool,
     public_url: Option<String>,
     #[serde(default)]
     server_password_fingerprint: Option<String>,
@@ -335,6 +338,7 @@ impl McpServerState {
             PromptLayer::default(),
             fallback_resource,
             true,
+            false,
             None,
         ))
     }
@@ -352,6 +356,7 @@ impl McpServerState {
         let had_persisted_control = persisted.is_some();
         let (
             mut enabled,
+            advertise_read_only,
             configured_public_url,
             configured_issuer_url,
             plugin_overrides,
@@ -360,6 +365,7 @@ impl McpServerState {
         ) = match persisted.as_ref() {
             Some(persisted) => (
                 persisted.enabled,
+                persisted.advertise_read_only,
                 persisted.public_url.clone(),
                 persisted.oauth_issuer_url.clone(),
                 persisted.plugin_overrides.clone(),
@@ -368,6 +374,7 @@ impl McpServerState {
             ),
             None => (
                 true,
+                false,
                 None,
                 None,
                 BTreeMap::new(),
@@ -468,6 +475,7 @@ impl McpServerState {
             prompts.clone(),
             fallback_resource,
             enabled,
+            advertise_read_only,
             Some(Arc::clone(&database)),
         );
 
@@ -486,6 +494,7 @@ impl McpServerState {
             state
                 .persist_control(
                     enabled,
+                    advertise_read_only,
                     configured_resource,
                     configured_issuer,
                     plugin_overrides,
@@ -511,6 +520,7 @@ impl McpServerState {
         prompts: PromptLayer,
         fallback_resource: String,
         enabled: bool,
+        advertise_read_only: bool,
         database: Option<Arc<ServerStateDb>>,
     ) -> Self {
         Self {
@@ -522,6 +532,7 @@ impl McpServerState {
             media: Arc::new(EphemeralMediaStore::new()),
             control: Arc::new(McpControlState {
                 enabled: std::sync::atomic::AtomicBool::new(enabled),
+                advertise_read_only: std::sync::atomic::AtomicBool::new(advertise_read_only),
                 configured_resource: RwLock::new(configured_resource),
                 configured_issuer: RwLock::new(configured_issuer),
                 plugin_overrides: RwLock::new(plugin_overrides),
@@ -536,6 +547,10 @@ impl McpServerState {
 
     fn is_enabled(&self) -> bool {
         self.control.enabled.load(Ordering::Acquire)
+    }
+
+    pub(super) fn advertise_read_only(&self) -> bool {
+        self.control.advertise_read_only.load(Ordering::Acquire)
     }
 
     fn configured_public_url(&self) -> Option<String> {
@@ -844,6 +859,7 @@ impl McpServerState {
             .await;
         McpServerControlResponse {
             enabled: self.is_enabled(),
+            advertise_read_only: self.advertise_read_only(),
             server_url: self.configured_server_url(),
             public_url: self.configured_public_url(),
             oauth_issuer_url: self.configured_oauth_issuer_url(),
@@ -882,9 +898,11 @@ impl McpServerState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn persist_control(
         &self,
         enabled: bool,
+        advertise_read_only: bool,
         public_url: Option<String>,
         oauth_issuer_url: Option<String>,
         plugin_overrides: BTreeMap<String, bool>,
@@ -901,6 +919,7 @@ impl McpServerState {
                 KV_KEY_MCP_SERVER_CONTROL,
                 PersistedMcpServerControl {
                     enabled,
+                    advertise_read_only,
                     public_url,
                     oauth_issuer_url,
                     server_password_fingerprint: self.server_auth.credential_fingerprint(),
@@ -912,9 +931,11 @@ impl McpServerState {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn update_control(
         &self,
         enabled: bool,
+        advertise_read_only: bool,
         configured_resource: Option<String>,
         configured_issuer: Option<String>,
         plugin_overrides: BTreeMap<String, bool>,
@@ -923,6 +944,7 @@ impl McpServerState {
     ) -> Result<(), String> {
         let _guard = self.control.update_lock.lock().await;
         let previous_enabled = self.is_enabled();
+        let previous_advertise_read_only = self.advertise_read_only();
         let previous_resource = self.configured_public_url();
         let previous_issuer = self.configured_oauth_issuer_url();
         let previous_overrides = self.plugin_overrides();
@@ -931,6 +953,7 @@ impl McpServerState {
         let oauth_identity_changed = previous_enabled != enabled
             || previous_resource != configured_resource
             || previous_issuer != configured_issuer;
+        let advertise_read_only_changed = previous_advertise_read_only != advertise_read_only;
         let overrides_changed = previous_overrides != plugin_overrides;
         let permissions_changed = previous_permissions != permissions;
         let prompts_changed = previous_prompts != prompts;
@@ -940,9 +963,15 @@ impl McpServerState {
             // leaves the previous control with no valid stale credentials.
             self.clear_oauth_runtime_state().await?;
         }
-        if oauth_identity_changed || overrides_changed || permissions_changed || prompts_changed {
+        if oauth_identity_changed
+            || advertise_read_only_changed
+            || overrides_changed
+            || permissions_changed
+            || prompts_changed
+        {
             self.persist_control(
                 enabled,
+                advertise_read_only,
                 configured_resource.clone(),
                 configured_issuer.clone(),
                 plugin_overrides.clone(),
@@ -951,6 +980,9 @@ impl McpServerState {
             )
             .await?;
             self.control.enabled.store(enabled, Ordering::Release);
+            self.control
+                .advertise_read_only
+                .store(advertise_read_only, Ordering::Release);
             *self
                 .control
                 .configured_resource
@@ -1064,6 +1096,9 @@ impl McpServerState {
             ))
         };
         let enabled = request.enabled.unwrap_or_else(|| self.is_enabled());
+        let advertise_read_only = request
+            .advertise_read_only
+            .unwrap_or_else(|| self.advertise_read_only());
         let (configured_resource, configured_issuer) = resolve_control_identity(
             &request,
             self.configured_public_url(),
@@ -1122,6 +1157,7 @@ impl McpServerState {
         };
         self.update_control(
             enabled,
+            advertise_read_only,
             configured_resource,
             configured_issuer,
             plugin_overrides,

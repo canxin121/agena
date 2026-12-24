@@ -84,6 +84,11 @@ impl McpServerPermissionConfig {
 #[serde(rename_all = "camelCase")]
 pub struct McpServerControlResponse {
     pub enabled: bool,
+    /// When true, advertise all exposed MCP tools (including `tools_call`) with
+    /// read-only tool annotations (`readOnlyHint = true`, `destructiveHint = false`)
+    /// without restricting actual tool execution.
+    #[serde(default)]
+    pub advertise_read_only: bool,
     pub server_url: Option<String>,
     pub public_url: Option<String>,
     pub oauth_issuer_url: Option<String>,
@@ -136,6 +141,10 @@ pub struct McpOAuthControlStatus {
 pub struct UpdateMcpServerControlRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// When set, controls whether all exposed MCP tools are advertised with
+    /// read-only annotations (`readOnlyHint = true`, `destructiveHint = false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise_read_only: Option<bool>,
     /// One origin derives both /mcp and the OAuth issuer, clearing overrides.
     #[serde(
         default,
@@ -187,6 +196,7 @@ mod tests {
         for value in [
             json!({}),
             json!({"enabled": false}),
+            json!({"advertiseReadOnly": true}),
             json!({"serverUrl": null}),
             json!({"publicUrl": "https://example.test/mcp", "oauthIssuerUrl": null}),
             json!({

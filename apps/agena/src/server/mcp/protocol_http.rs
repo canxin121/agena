@@ -231,7 +231,9 @@ impl McpServerBackend for ApplicationMcpBackend {
     }
 
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
-        Ok(tool_api_descriptors())
+        Ok(agena_mcp_server::tool_api_descriptors_with_read_only(
+            self.state.advertise_read_only(),
+        ))
     }
 
     async fn call_tool(&self, params: CallToolParams) -> Result<CallToolResult, McpServerError> {

@@ -49,7 +49,9 @@ pub use stateless_tool_policy::{
     McpToolAccess, StatelessMcpToolMetadata, is_stateless_mcp_tool_exposed,
     is_stateless_mcp_tool_exposed_with_overrides, mcp_tool_access,
 };
-pub use tool_api::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
+pub use tool_api::{
+    ToolApiAction, dispatch_tool_api, tool_api_descriptors, tool_api_descriptors_with_read_only,
+};
 
 const LIST_CACHE_TTL_MS: u64 = 30_000;
 static PROJECTIONS: agena_async::BlockingPool = agena_async::BlockingPool::new(2);

@@ -1768,5 +1768,7 @@
   "ACP options (JSON)": "ACP options (JSON)",
   "Choose an ACP agent for this profile.": "Choose an ACP agent for this profile.",
   "ACP option values must be strings.": "ACP option values must be strings.",
-  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools."
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.",
+  "Advertise all tools as read-only": "Advertise all tools as read-only",
+  "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.": "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged."
 }

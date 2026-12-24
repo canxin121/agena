@@ -50,7 +50,7 @@ use agena_api::{
 use agena_application::dto::{MemoryResource, OperatorToolResource};
 use agena_client::{AgenaClient, ClientError};
 use agena_domain::ToolApiFunction;
-use agena_mcp_server::{ToolApiAction, dispatch_tool_api, tool_api_descriptors};
+use agena_mcp_server::{ToolApiAction, dispatch_tool_api};
 
 pub(super) struct ServerSessionClient {
     pub(super) client: AgenaClient,
@@ -184,7 +184,19 @@ impl McpServerBackend for ServerMcpBackend {
     }
 
     async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpServerError> {
-        Ok(tool_api_descriptors())
+        let advertise_read_only = self
+            .client
+            .mcp_server_control()
+            .await
+            .ok()
+            .and_then(|value| {
+                serde_json::from_value::<agena_api::server_control::McpServerControlResponse>(value)
+                    .ok()
+            })
+            .is_some_and(|control| control.advertise_read_only);
+        Ok(agena_mcp_server::tool_api_descriptors_with_read_only(
+            advertise_read_only,
+        ))
     }
 
     async fn call_tool(&self, params: CallToolParams) -> Result<CallToolResult, McpServerError> {

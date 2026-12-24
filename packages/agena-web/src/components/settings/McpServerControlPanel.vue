@@ -57,6 +57,7 @@ type McpServerPermissionConfig = {
 
 type McpServerControl = {
   enabled: boolean
+  advertiseReadOnly?: boolean
   serverUrl: string | null
   resourceUrl: string
   ready: boolean
@@ -75,6 +76,7 @@ const saving = ref(false)
 const error = ref('')
 const control = ref<McpServerControl | null>(null)
 const enabled = ref(false)
+const advertiseReadOnly = ref(false)
 const serverUrl = ref('')
 const pluginDraft = ref<Record<string, boolean>>({})
 const unrestricted = ref(true)
@@ -190,6 +192,7 @@ const controlDirty = computed(() => {
   if (!value) return false
   return (
     enabled.value !== value.enabled ||
+    advertiseReadOnly.value !== Boolean(value.advertiseReadOnly) ||
     serverUrl.value.trim() !== String(value.serverUrl || '') ||
     pluginsDirty.value ||
     permissionsDirty.value ||
@@ -209,6 +212,7 @@ function applyControl(value: McpServerControl, preserveDraft = false) {
   control.value = value
   if (keepDraft) return
   enabled.value = value.enabled
+  advertiseReadOnly.value = Boolean(value.advertiseReadOnly)
   serverUrl.value = value.serverUrl || ''
   pluginDraft.value = Object.fromEntries(
     (value.plugins || []).map((plugin) => [plugin.pluginId, plugin.enabled]),
@@ -256,6 +260,7 @@ async function refresh() {
 
 async function updateControl(body: {
   enabled?: boolean
+  advertiseReadOnly?: boolean
   serverUrl?: string | null
   pluginOverrides?: Record<string, boolean>
   permissions?: McpServerPermissionConfig
@@ -270,6 +275,7 @@ async function updateControl(body: {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         enabled: body.enabled ?? control.value.enabled,
+        ...(typeof body.advertiseReadOnly === 'boolean' ? { advertiseReadOnly: body.advertiseReadOnly } : {}),
         ...(Object.prototype.hasOwnProperty.call(body, 'serverUrl') ? { serverUrl: body.serverUrl } : {}),
         ...(body.pluginOverrides ? { pluginOverrides: body.pluginOverrides } : {}),
         ...(body.permissions ? { permissions: body.permissions } : {}),
@@ -320,6 +326,9 @@ async function saveControlDraft() {
   }
   await updateControl({
     enabled: enabled.value,
+    ...(advertiseReadOnly.value !== Boolean(control.value?.advertiseReadOnly)
+      ? { advertiseReadOnly: advertiseReadOnly.value }
+      : {}),
     ...(serverUrl.value.trim() !== String(control.value?.serverUrl || '')
       ? { serverUrl: serverUrl.value.trim() || null }
       : {}),
@@ -442,6 +451,30 @@ onMounted(() => {
               :disabled="saving"
             />
           </div>
+        </div>
+
+        <div
+          class="mt-4 flex items-start justify-between gap-3 rounded-lg border border-border/60 bg-background/40 px-3 py-2.5"
+        >
+          <div class="min-w-0 space-y-0.5">
+            <div class="text-sm font-medium text-foreground">
+              {{ $st('Advertise all tools as read-only') }}
+            </div>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{
+                $st(
+                  'Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.',
+                )
+              }}
+            </p>
+          </div>
+          <SettingsToggle
+            :model-value="advertiseReadOnly"
+            :label="$st('Advertise all tools as read-only')"
+            :disabled="saving"
+            class="shrink-0"
+            @update:model-value="advertiseReadOnly = $event"
+          />
         </div>
 
         <ul

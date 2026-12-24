@@ -1768,5 +1768,7 @@
   "ACP options (JSON)": "ACP 选项 (JSON)",
   "Choose an ACP agent for this profile.": "请为此配置文件选择一个 ACP 智能体。",
   "ACP option values must be strings.": "ACP 选项值必须为字符串。",
-  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "此配置文件继承了 ACP 智能体后端。在上方选择“ACP 智能体”可覆盖其智能体、默认选项或客户端工具。"
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "此配置文件继承了 ACP 智能体后端。在上方选择“ACP 智能体”可覆盖其智能体、默认选项或客户端工具。",
+  "Advertise all tools as read-only": "将所有工具标记为只读",
+  "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.": "将所有暴露的 MCP 工具（包括 tools_call）的元数据标记为 readOnlyHint=true、destructiveHint=false，以兼容仅允许调用只读 MCP 工具的客户端。实际执行权限不受影响。"
 }

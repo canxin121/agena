@@ -1754,5 +1754,21 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} कैटलॉग मॉडल",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{total} प्रदाताओं में से {visible}"
+  "{visible} of {total} providers": "{total} प्रदाताओं में से {visible}",
+  "Execution backend": "निष्पादन बैकएंड",
+  "Native model": "नेटिव मॉडल",
+  "ACP agent": "ACP एजेंट",
+  "ACP client tools": "ACP क्लाइंट टूल",
+  "Inherit agent setting": "एजेंट सेटिंग इनहेरिट करें",
+  "Disable (narrow only)": "अक्षम करें (केवल सीमित)",
+  "Default ACP model": "डिफ़ॉल्ट ACP मॉडल",
+  "Agent default": "एजेंट डिफ़ॉल्ट",
+  "Default thinking level": "डिफ़ॉल्ट थिंकिंग स्तर",
+  "Default mode": "डिफ़ॉल्ट मोड",
+  "ACP options (JSON)": "ACP JSON विकल्प",
+  "Choose an ACP agent for this profile.": "इस प्रोफ़ाइल के लिए एक ACP एजेंट चुनें।",
+  "ACP option values must be strings.": "ACP विकल्प मान स्ट्रिंग होने चाहिए।",
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "यह प्रोफ़ाइल ACP एजेंट रनटाइम इनहेरिट करती है। इसके एजेंट, विकल्प या क्लाइंट टूल को ओवरराइड करने के लिए ऊपर ACP एजेंट चुनें।",
+  "Advertise all tools as read-only": "सभी टूल को केवल-पढ़ने योग्य के रूप में घोषित करें",
+  "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.": "केवल-पढ़ने योग्य MCP टूल तक सीमित क्लाइंट के लिए सभी उजागर MCP टूल (tools_call सहित) को readOnlyHint=true और destructiveHint=false के साथ चिह्नित करता है। वास्तविक निष्पादन अनुमतियाँ अपरिवर्तित रहती हैं।"
 }

@@ -1239,7 +1239,7 @@ onBeforeUnmount(() => {
                       <option value="">
                         {{
                           inheritedRuntime.kind === 'acp'
-                            ? `${$st('Inherit')} · ACP · ${inheritedRuntime.agent}`
+                            ? `${$st('Inherit')} · ${$st('ACP agent')} · ${inheritedRuntime.agent}`
                             : $st('Inherit')
                         }}
                       </option>

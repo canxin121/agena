@@ -1754,5 +1754,21 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} نماذج في الفهرس",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} من {total} مقدّم خدمة"
+  "{visible} of {total} providers": "{visible} من {total} مقدّم خدمة",
+  "Execution backend": "واجهة التنفيذ الخلفية",
+  "Native model": "نموذج أصلي",
+  "ACP agent": "وكيل ACP",
+  "ACP client tools": "أدوات عميل ACP",
+  "Inherit agent setting": "وراثة إعداد الوكيل",
+  "Disable (narrow only)": "تعطيل (تضييق فقط)",
+  "Default ACP model": "نموذج ACP الافتراضي",
+  "Agent default": "افتراضي الوكيل",
+  "Default thinking level": "مستوى التفكير الافتراضي",
+  "Default mode": "الوضع الافتراضي",
+  "ACP options (JSON)": "خيارات ACP بصيغة JSON",
+  "Choose an ACP agent for this profile.": "اختر وكيل ACP لهذا الملف الشخصي.",
+  "ACP option values must be strings.": "يجب أن تكون قيم خيارات ACP سلاسل نصية.",
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "يرث هذا الملف الشخصي بيئة تشغيل وكيل ACP. حدد وكيل ACP أعلاه لتجاوز الوكيل أو الخيارات أو أدوات العميل.",
+  "Advertise all tools as read-only": "الإعلان عن جميع الأدوات كأدوات للقراءة فقط",
+  "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.": "يميز جميع أدوات MCP المكشوفة (بما في ذلك tools_call) بـ readOnlyHint=true و destructiveHint=false للعملاء المقيدين بأدوات MCP للقراءة فقط. تبقى أذونات التنفيذ الفعلية دون تغيير."
 }

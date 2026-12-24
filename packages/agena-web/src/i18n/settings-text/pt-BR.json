@@ -1754,5 +1754,21 @@
   "{tool_name} · {qualifier}": "{tool_name} · {qualifier}",
   "{total} catalog models": "{total} modelos no catálogo",
   "{type} {index}": "{type} {index}",
-  "{visible} of {total} providers": "{visible} de {total} provedores"
+  "{visible} of {total} providers": "{visible} de {total} provedores",
+  "Execution backend": "Backend de execução",
+  "Native model": "Modelo nativo",
+  "ACP agent": "Agente ACP",
+  "ACP client tools": "Ferramentas do cliente ACP",
+  "Inherit agent setting": "Herdar configuração do agente",
+  "Disable (narrow only)": "Desativar (apenas restringir)",
+  "Default ACP model": "Modelo ACP padrão",
+  "Agent default": "Padrão do agente",
+  "Default thinking level": "Nível de raciocínio padrão",
+  "Default mode": "Modo padrão",
+  "ACP options (JSON)": "Opções ACP em JSON",
+  "Choose an ACP agent for this profile.": "Escolha um agente ACP para este perfil.",
+  "ACP option values must be strings.": "Os valores das opções ACP devem ser strings.",
+  "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "Este perfil herda um runtime de agente ACP. Selecione Agente ACP acima para substituir o agente, as opções ou as ferramentas do cliente.",
+  "Advertise all tools as read-only": "Anunciar todas as ferramentas como somente leitura",
+  "Marks all exposed MCP tools (including tools_call) with readOnlyHint=true and destructiveHint=false for clients restricted to read-only MCP tools. Actual execution permissions remain unchanged.": "Marca todas as ferramentas MCP expostas (incluindo tools_call) com readOnlyHint=true e destructiveHint=false para clientes restritos a ferramentas MCP somente leitura. As permissões reais de execução permanecem inalteradas."
 }

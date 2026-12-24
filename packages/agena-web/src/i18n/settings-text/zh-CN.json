@@ -1765,7 +1765,7 @@
   "Default thinking level": "默认思考深度",
   "Default mode": "默认模式",
   "Agent default": "智能体默认",
-  "ACP options (JSON)": "ACP 选项 (JSON)",
+  "ACP options (JSON)": "ACP JSON 选项",
   "Choose an ACP agent for this profile.": "请为此配置文件选择一个 ACP 智能体。",
   "ACP option values must be strings.": "ACP 选项值必须为字符串。",
   "This profile inherits an ACP agent runtime. Select ACP agent above to override its agent, options, or client tools.": "此配置文件继承了 ACP 智能体后端。在上方选择“ACP 智能体”可覆盖其智能体、默认选项或客户端工具。",

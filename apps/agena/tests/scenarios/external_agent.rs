@@ -2952,3 +2952,350 @@ async fn acp_profile_runs_persistent_sessions_and_bots() -> TestResult {
         })
         .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_antigravity_sessions_emit_browser_notifications_across_reload() -> TestResult {
+    let (_bin, builder) = peers()?;
+    builder
+        .builtin_plugin("agena.notifications", serde_json::Value::Null)
+        .expect_plugin("agena.notifications")
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = ordinary
+                .client()
+                .create_session_configured(CreateSessionParams {
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    workspace_id,
+                    title: "Antigravity Notify".into(),
+                    parent_id: None,
+                    auto_title: true,
+                    profile: None,
+                    prompts: None,
+                })
+                .await?;
+            ensure!(created.external_agent == Some(ExternalAgent::Antigravity));
+            ensure!(
+                agena_domain::is_acp_session_id(created.id),
+                "expected ACP session id, got {}",
+                created.id
+            );
+
+            let http = case.http().await;
+            let acp_user = case.user().attach_session(created.id).await?;
+            let first_run = acp_user.send("check options").await?;
+            first_run.wait_settled().await?.assert_succeeded()?;
+            let first_event_id = format!(
+                "execution:{}:{}",
+                first_run.receipt().execution_id,
+                first_run.receipt().attempt_generation
+            );
+
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let payload: Value = http
+                        .get("/api/v1/browser-notifications/events")
+                        .await?
+                        .require_success()?
+                        .json()?;
+                    let found = payload["notifications"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["plugin_id"] == "agena.notifications"
+                                && item["session_id"] == json!(created.id)
+                                && item["attention"]["id"] == json!(first_event_id)
+                                && item["attention"]["kind"] == "completed"
+                        })
+                    });
+                    if found {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .context("timed out waiting for ACP completion browser notification")??;
+
+            // Reload runtime config and verify ACP notifications continue flowing on the new host.
+            case.settings()
+                .with_timeout(Duration::from_secs(20))
+                .reload_and_wait()
+                .await?;
+
+            let second_run = acp_user.send("check resume").await?;
+            second_run.wait_settled().await?.assert_succeeded()?;
+            let second_event_id = format!(
+                "execution:{}:{}",
+                second_run.receipt().execution_id,
+                second_run.receipt().attempt_generation
+            );
+
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let payload: Value = http
+                        .get("/api/v1/browser-notifications/events")
+                        .await?
+                        .require_success()?
+                        .json()?;
+                    let found = payload["notifications"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["plugin_id"] == "agena.notifications"
+                                && item["session_id"] == json!(created.id)
+                                && item["attention"]["id"] == json!(second_event_id)
+                                && item["attention"]["kind"] == "completed"
+                        })
+                    });
+                    if found {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .context("timed out waiting for post-reload ACP completion browser notification")??;
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_antigravity_exposes_native_commands_after_session_new_and_routes_goal() -> TestResult {
+    let bin = tempfile::tempdir()?;
+    let agy_path = bin.path().join("agy");
+    std::fs::write(
+        &agy_path,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+if "--agent" in sys.argv:
+    sys.stderr.write("unexpected --agent override in argv: " + repr(sys.argv) + "\n")
+    sys.exit(2)
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "promptCapabilities": {"image": True, "embeddedContext": True},
+                    "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}},
+                    "_meta": {"antigravity": {"systemPrompt": {"append": True}}},
+                },
+                "agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.4"},
+            },
+        })
+    elif method == "session/new":
+        sid = "agy-native-cmd-session-1"
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": sid,
+                "models": {
+                    "availableModels": [
+                        {"modelId": "gemini-4-neon", "name": "Gemini Neon"},
+                    ],
+                    "currentModelId": "gemini-4-neon",
+                },
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "gemini-4-neon",
+                        "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}],
+                    },
+                    {
+                        "id": "mode",
+                        "name": "Mode",
+                        "category": "mode",
+                        "type": "select",
+                        "currentValue": "default",
+                        "options": [
+                            {"value": "default", "name": "Default"},
+                            {"value": "plan", "name": "Plan"},
+                        ],
+                    },
+                ],
+            },
+        })
+        time.sleep(0.03)
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        {"name": "goal", "description": "Run until the specified goal is completely finished."},
+                        {"name": "compact", "description": "Compact the conversation now."},
+                        {"name": "schedule", "description": "Run an instruction on a schedule."},
+                        {"name": "browser", "description": "Invoke a browser agent for web tasks."},
+                        {"name": "plan", "description": "Plan carefully before executing a task."},
+                        {"name": "boost", "description": "Invoke the Boost multi-agent orchestrator."},
+                        {"name": "swarm", "description": "Run a swarm of agents."},
+                        {"name": "teamwork", "description": "Invoke a team of agents."},
+                        {"name": "run-workflow", "description": "Run a dynamic workflow script."},
+                        {"name": "usage", "description": "Show session token usage and account quota"},
+                    ],
+                },
+            },
+        })
+    elif method in ("session/resume", "session/load"):
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "models": {
+                    "availableModels": [
+                        {"modelId": "gemini-4-neon", "name": "Gemini Neon"},
+                    ],
+                    "currentModelId": "gemini-4-neon",
+                },
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": "gemini-4-neon",
+                        "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}],
+                    },
+                ],
+            },
+        })
+    elif method == "session/close":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        prompt_text = " ".join(
+            block.get("text", "") for block in msg["params"].get("prompt", []) if block.get("type") == "text"
+        )
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"ECHO_PROMPT:{prompt_text}"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+"#,
+    )?;
+    std::fs::set_permissions(&agy_path, std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path)),
+    )?;
+
+    fixture()
+        .configure_global(|config| config["sandbox"] = json!(false))
+        .env("PATH", path)
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let client = ordinary.client();
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = client
+                .create_session_configured(CreateSessionParams {
+                    workspace_id,
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    title: "ACP agy native commands".into(),
+                    profile: None,
+                    parent_id: None,
+                    auto_title: false,
+                    prompts: None,
+                })
+                .await?;
+
+            // Opening agent options (what the composer chips do on session mount)
+            // must capture and persist the trailing available_commands_update
+            // without injecting `--agent agena-host`.
+            let options = client.external_agent_options(created.id, None).await?;
+            ensure!(
+                options.preview_commands.iter().any(|c| c.name == "goal"),
+                "expected /goal in preview_commands, got {:?}",
+                options.preview_commands
+            );
+
+            let state = client.get_session_state(created.id).await?;
+            let persisted = &state.execution.external_agent_commands;
+            for required in [
+                "goal",
+                "compact",
+                "schedule",
+                "browser",
+                "plan",
+                "boost",
+                "swarm",
+                "teamwork",
+                "run-workflow",
+                "usage",
+            ] {
+                ensure!(
+                    persisted.iter().any(|c| c.name == required),
+                    "expected persisted command /{required}, got {persisted:?}"
+                );
+            }
+            let goal_cmd = persisted.iter().find(|c| c.name == "goal").unwrap();
+            ensure!(
+                goal_cmd.argument_hint.as_deref() == Some("<goal>"),
+                "expected default <goal> argument hint, got {:?}",
+                goal_cmd.argument_hint
+            );
+            let usage_cmd = persisted.iter().find(|c| c.name == "usage").unwrap();
+            ensure!(
+                usage_cmd.argument_hint.is_none(),
+                "expected no argument hint on /usage, got {:?}",
+                usage_cmd.argument_hint
+            );
+
+            // Sending both bare `/goal ...` and qualified `/agent:usage` must reach
+            // the Antigravity ACP peer verbatim as `/goal ...` and `/usage`.
+            let user = case.user().attach_session(created.id).await?;
+            let goal_run = user
+                .send("/goal ship the release")
+                .await?
+                .wait_settled()
+                .await?;
+            goal_run.assert_succeeded()?;
+            goal_run.assert_assistant_text("ECHO_PROMPT:/goal ship the release")?;
+
+            let usage_run = user.send("/agent:usage").await?.wait_settled().await?;
+            usage_run.assert_succeeded()?;
+            usage_run.assert_assistant_text("ECHO_PROMPT:/usage")?;
+
+            Ok(())
+        })
+        .await
+}
+

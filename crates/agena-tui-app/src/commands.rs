@@ -177,6 +177,7 @@ pub(crate) fn command_applies_to_external_agent(action: ClientCommandAction) -> 
             | ClientCommandAction::Children
             | ClientCommandAction::Parent
             | ClientCommandAction::Schedules
+            | ClientCommandAction::Usage
     )
 }
 

@@ -241,6 +241,13 @@ async fn configure(
         next.external_agent_state.options = options.clone();
         super::external_agent::bound_configuration_state(&mut next)?;
     }
+    if let Some(commands) = &change.external_agent_commands {
+        if next.external_agent.is_none() {
+            return Err(invalid("this session has no external agent"));
+        }
+        next.external_agent_state.commands = commands.clone();
+        super::external_agent::bound_configuration_state(&mut next)?;
+    }
     if let Some(directories) = &change.external_agent_directories {
         if next.external_agent.is_none()
             || directories.len() > 16
@@ -1998,6 +2005,7 @@ pub(super) async fn apply(
                         },
                     ),
                     external_agent_options: None,
+                    external_agent_commands: None,
                     conversation: Some(config.conversation.clone()),
                     prompts: Some(config.prompts.clone()),
                     profile: Some(config.profile.clone()),

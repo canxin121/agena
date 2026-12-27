@@ -566,6 +566,8 @@ pub struct SessionConfigurationChange {
     pub external_agent_selection: Option<ExternalAgentSelectionChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent_options: Option<Vec<agena_domain::ExternalAgentOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_commands: Option<Vec<agena_domain::ExternalAgentCommand>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_agent_directories: Option<Vec<PathBuf>>,
     pub conversation: Option<Option<SessionConversation>>,

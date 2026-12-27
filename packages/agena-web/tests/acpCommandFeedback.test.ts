@@ -227,6 +227,52 @@ describe('ACP slash command catalog aliases and optional arguments', () => {
     expect(matchedGoal?.command.name).toBe('agent:goal')
     expect(matchedGoal?.command.requiresArguments).toBe(true)
     expect(matchedGoal?.args).toBe('ship feature')
+
+    // Local Agena /usage must not shadow Antigravity's native /usage command in ACP sessions.
+    const withLocalUsage = buildExternalAgentSessionCommands(
+      [
+        {
+          kind: 'builtin',
+          id: 'agena.commands.usage',
+          name: 'usage',
+          action: 'usage',
+          aliases: [],
+          usage: '',
+          requiresArguments: false,
+          acceptsEmptyInput: true,
+          docs: {},
+          command: {} as never,
+          description: 'Local usage',
+          arguments: '',
+        },
+      ],
+      {
+        sessionId: String(2 ** 52 + 1),
+        label: 'Antigravity',
+        commands: [
+          {
+            name: 'usage',
+            description: 'Show session token usage and account quota',
+            skill: false,
+          },
+          {
+            name: 'run-workflow',
+            description: 'Run a dynamic workflow',
+            argument_hint: '<task>',
+            skill: false,
+          },
+        ],
+      },
+      'Skills',
+    )
+    const matchedUsage = matchSlashCommand(withLocalUsage, '/usage')
+    expect(matchedUsage?.command.kind).toBe('external')
+    expect(matchedUsage?.command.name).toBe('agent:usage')
+    expect(matchedUsage?.command.requiresArguments).toBe(false)
+    expect(parseExternalAgentCommandDisplay('/usage', { isExternalAgent: true })?.name).toBe('usage')
+    expect(parseExternalAgentCommandDisplay('/run-workflow audit', { isExternalAgent: true })?.name).toBe(
+      'run-workflow',
+    )
   })
 })
 

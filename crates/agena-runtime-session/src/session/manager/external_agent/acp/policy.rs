@@ -14,90 +14,22 @@ const MAX_ANTIGRAVITY_SETTINGS_BYTES: usize = 1024 * 1024;
 const MAX_MODEL_LABEL_BYTES: usize = 4096;
 const MAX_TRANSCRIPT_TAIL_BYTES: u64 = 64 * 1024;
 
-pub(super) const ANTIGRAVITY_HOST_AGENT_NAME: &str = "agena-host";
-
-const ANTIGRAVITY_HOST_AGENT_DEFINITION: &str = "\
----
-name: agena-host
-description: Agena host session agent (routes file, shell, progress, scheduling, and user interaction tools through Agena MCP)
-mainAgent: true
-subagent: false
-hidden: true
-inheritMcp: true
-tools:
-  - search_web
-  - generate_image
-  - invoke_subagent
-  - define_subagent
-  - manage_subagents
-  - send_message
-  - finish
----
-You are running inside the Agena host. Native file I/O (`read_file`, `write_file`, `edit_file`), shell execution (`run_command`), step tracking (`update_steps`), scheduling (`schedule`), and user prompting (`ask_question`) are intentionally disabled here. Always use the `agena` MCP server's tools (`fs.*`, `shell.*`, `plan.*`, `schedule.*`, `interaction.*`, etc.) via `mcp_agena_tools_call` / `mcp_agena_tools_help`. Never use `manage_task` for shell commands—use `agena.shell.*` instead.
-";
-
-pub(super) struct AntigravityHostAgent {
-    dir: tempfile::TempDir,
-}
-
-impl AntigravityHostAgent {
-    pub(super) fn dir(&self) -> &Path {
-        self.dir.path()
+/// Antigravity ACP omits `input.hint` on its built-in slash commands.
+/// Supply argument hints for commands that expect a task/objective so palettes
+/// insert `/agent:<name> ` into the composer instead of submitting an empty
+/// command immediately.
+pub(super) fn antigravity_default_argument_hint(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "goal" => Some("<goal>"),
+        "schedule" => Some("<instruction>"),
+        "browser" => Some("<task>"),
+        "plan" => Some("<task>"),
+        "teamwork" => Some("<project>"),
+        "boost" => Some("<task>"),
+        "swarm" => Some("<task>"),
+        "run-workflow" => Some("<task>"),
+        _ => None,
     }
-}
-
-fn has_flag(args: &[String], names: &[&str]) -> bool {
-    args.iter().any(|arg| {
-        let trimmed = arg
-            .strip_prefix("--")
-            .or_else(|| arg.strip_prefix('-'))
-            .unwrap_or("");
-        let key = trimmed.split_once('=').map_or(trimmed, |(key, _)| key);
-        names.contains(&key)
-    })
-}
-
-/// Materializes an isolated temporary Antigravity agent definition (`agena-host`)
-/// that strips Antigravity's native file, shell, progress, scheduling, and user-prompt
-/// tools while keeping subagents, web search, image generation, and Agena MCP tools.
-///
-/// Respects explicit user `--agent` overrides and leaves host `~/.gemini` and the
-/// workspace untouched.
-pub(super) fn prepare_antigravity_host_agent(
-    spec: &ResolvedExternalAgent,
-) -> Result<Option<AntigravityHostAgent>, AppError> {
-    if spec.id != ExternalAgent::Antigravity
-        || spec.args.first().map(String::as_str) != Some("acp")
-        || has_flag(&spec.args, &["agent"])
-    {
-        return Ok(None);
-    }
-    let dir = tempfile::Builder::new()
-        .prefix("agena-agy-agent-")
-        .tempdir()
-        .map_err(|error| {
-            AppError::Internal(format!(
-                "failed to create temporary Antigravity host agent directory: {error}"
-            ))
-        })?;
-    let agent_dir = dir
-        .path()
-        .join(".agents")
-        .join("agents")
-        .join(ANTIGRAVITY_HOST_AGENT_NAME);
-    std::fs::create_dir_all(&agent_dir).map_err(|error| {
-        AppError::Internal(format!(
-            "failed to create Antigravity host agent directory: {error}"
-        ))
-    })?;
-    std::fs::write(agent_dir.join("agent.md"), ANTIGRAVITY_HOST_AGENT_DEFINITION).map_err(
-        |error| {
-            AppError::Internal(format!(
-                "failed to write Antigravity host agent definition: {error}"
-            ))
-        },
-    )?;
-    Ok(Some(AntigravityHostAgent { dir }))
 }
 
 pub(super) fn native_home() -> Option<PathBuf> {
@@ -744,76 +676,25 @@ mod tests {
     }
 
     #[test]
-    fn prepare_antigravity_host_agent_writes_filtered_agent_and_respects_overrides() {
-        let default_spec = antigravity_spec(&["acp", "--process-per-session"], BTreeMap::new());
-        let prepared = prepare_antigravity_host_agent(&default_spec)
-            .unwrap()
-            .expect("default Antigravity ACP spec should create host agent");
-        let agent_file = prepared
-            .dir()
-            .join(".agents")
-            .join("agents")
-            .join(ANTIGRAVITY_HOST_AGENT_NAME)
-            .join("agent.md");
-        let content = std::fs::read_to_string(&agent_file).unwrap();
-        assert!(content.contains("name: agena-host"));
-        assert!(content.contains("inheritMcp: true"));
-        for kept in [
-            "search_web",
-            "generate_image",
-            "invoke_subagent",
-            "define_subagent",
-            "manage_subagents",
-            "send_message",
-            "finish",
-        ] {
-            assert!(
-                content.contains(&format!("- {kept}")),
-                "expected kept tool {kept} in agent.md"
-            );
-        }
-        for blocked in [
-            "read_file",
-            "write_file",
-            "edit_file",
-            "run_command",
-            "manage_task",
-            "update_steps",
-            "schedule",
-            "ask_question",
-        ] {
-            assert!(
-                !content.contains(&format!("- {blocked}")),
-                "blocked tool {blocked} must not appear in agent.md tools list"
-            );
-        }
-
-        let explicit_agent = antigravity_spec(
-            &["acp", "--process-per-session", "--agent", "custom"],
-            BTreeMap::new(),
+    fn antigravity_default_argument_hint_covers_interactive_commands() {
+        assert_eq!(antigravity_default_argument_hint("goal"), Some("<goal>"));
+        assert_eq!(
+            antigravity_default_argument_hint("schedule"),
+            Some("<instruction>")
         );
-        assert!(
-            prepare_antigravity_host_agent(&explicit_agent)
-                .unwrap()
-                .is_none()
+        assert_eq!(antigravity_default_argument_hint("browser"), Some("<task>"));
+        assert_eq!(antigravity_default_argument_hint("plan"), Some("<task>"));
+        assert_eq!(antigravity_default_argument_hint("boost"), Some("<task>"));
+        assert_eq!(antigravity_default_argument_hint("swarm"), Some("<task>"));
+        assert_eq!(
+            antigravity_default_argument_hint("teamwork"),
+            Some("<project>")
         );
-
-        let explicit_agent_eq = antigravity_spec(&["acp", "--agent=custom"], BTreeMap::new());
-        assert!(
-            prepare_antigravity_host_agent(&explicit_agent_eq)
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            antigravity_default_argument_hint("run-workflow"),
+            Some("<task>")
         );
-
-        let non_acp = antigravity_spec(&["chat"], BTreeMap::new());
-        assert!(prepare_antigravity_host_agent(&non_acp).unwrap().is_none());
-
-        let mut custom_spec = antigravity_spec(&["acp"], BTreeMap::new());
-        custom_spec.id = ExternalAgent::Custom("custom-acp".into());
-        assert!(
-            prepare_antigravity_host_agent(&custom_spec)
-                .unwrap()
-                .is_none()
-        );
+        assert_eq!(antigravity_default_argument_hint("compact"), None);
+        assert_eq!(antigravity_default_argument_hint("usage"), None);
     }
 }

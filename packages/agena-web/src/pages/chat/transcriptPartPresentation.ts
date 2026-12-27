@@ -812,6 +812,8 @@ const FALLBACK_EXTERNAL_AGENT_COMMANDS = new Set([
   'learn',
   'boost',
   'swarm',
+  'run-workflow',
+  'usage',
   'clear',
   'status',
 ])

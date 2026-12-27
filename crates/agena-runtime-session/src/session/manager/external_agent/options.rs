@@ -456,7 +456,9 @@ impl SessionManager {
         if !preview
             && (change.is_some()
                 || new_link.is_some()
-                || (!options.is_empty() && configuration.external_agent_state.options != options))
+                || (!options.is_empty() && configuration.external_agent_state.options != options)
+                || (!preview_commands.is_empty()
+                    && configuration.external_agent_state.commands != preview_commands))
         {
             let request = RequestId::new();
             let update = SessionConfigurationChange {
@@ -466,6 +468,8 @@ impl SessionManager {
                     selection: selection.clone(),
                 }),
                 external_agent_options: (!options.is_empty()).then(|| options.clone()),
+                external_agent_commands: (!preview_commands.is_empty())
+                    .then(|| preview_commands.clone()),
                 ..Default::default()
             };
             let bound_new_link = update.external_agent_link.is_some();
@@ -1060,6 +1064,7 @@ mod tests {
             parent_session_id: Some(SessionId::try_from(1).unwrap()),
             relation_kind: agena_domain::SessionRelationKind::Subagent,
             external_agent: Some(ExternalAgent::Antigravity),
+            external_agent_mirrored: true,
             external_agent_selection: selection.clone(),
             external_agent_state: ExternalAgentState {
                 options: cached_options.clone(),
@@ -1082,6 +1087,7 @@ mod tests {
             parent_session_id: Some(SessionId::try_from(1).unwrap()),
             relation_kind: agena_domain::SessionRelationKind::Subagent,
             external_agent: Some(ExternalAgent::Antigravity),
+            external_agent_mirrored: true,
             ..Default::default()
         };
         let empty_read_only = mirrored_subagent_options_guard(&mirrored_empty, None)

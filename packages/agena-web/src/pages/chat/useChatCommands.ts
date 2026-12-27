@@ -66,7 +66,7 @@ export type Command = LocalCommand | NativeCommand
 const externalCommandPrefix = 'agent:'
 const agenaSessionActions = new Set<ClientCommandAction>([
   'rewind', 'rename', 'integrations', 'assistant', 'model', 'compact', 'clear',
-  'favorite', 'hub', 'lineage', 'fork', 'side', 'btw', 'children', 'parent', 'schedules',
+  'favorite', 'hub', 'lineage', 'fork', 'side', 'btw', 'children', 'parent', 'schedules', 'usage',
 ])
 
 function isQualifiedAgentName(name: string): boolean {

@@ -276,7 +276,6 @@ pub(super) struct AcpClient {
     spec: ResolvedExternalAgent,
     cwd: PathBuf,
     additional_directories: Vec<PathBuf>,
-    _antigravity_host_agent: Option<policy::AntigravityHostAgent>,
     isolation: Option<isolation::Isolation>,
     child: ManagedChild,
     input: ChildStdin,
@@ -846,28 +845,12 @@ impl AcpClient {
     ) -> Result<Self, AppError> {
         let effective_path = effective_agent_path(&spec);
         let program = resolve_agent_program(&spec.command, effective_path.as_deref());
-        let antigravity_host_agent = policy::prepare_antigravity_host_agent(&spec)?;
         let mut command = Command::new(&program);
         command.args(&spec.args);
-        if let Some(host_agent) = &antigravity_host_agent {
-            command
-                .arg("--add-dir")
-                .arg(host_agent.dir())
-                .arg("--agent")
-                .arg(policy::ANTIGRAVITY_HOST_AGENT_NAME);
-        }
         agent_environment(&mut command, effective_path.as_deref());
         command.envs(&spec.env);
         command.current_dir(cwd);
-        let isolation_directories = match &antigravity_host_agent {
-            Some(host_agent) => {
-                let mut combined = directories.to_vec();
-                combined.push(host_agent.dir().to_path_buf());
-                combined
-            }
-            None => directories.to_vec(),
-        };
-        let isolation = isolation::wrap(&mut command, &spec, cwd, &isolation_directories)?;
+        let isolation = isolation::wrap(&mut command, &spec, cwd, directories)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -905,7 +888,6 @@ impl AcpClient {
             spec,
             cwd: cwd.to_owned(),
             additional_directories: directories.to_vec(),
-            _antigravity_host_agent: antigravity_host_agent,
             isolation,
             child,
             input,
@@ -1595,6 +1577,7 @@ impl AcpClient {
                                 cancel,
                             )
                             .await?;
+                            self.drain_initial_commands(&mut session, cancel).await?;
                             return Ok(session);
                         }
                         Err(AppError::Cancelled) => return Err(AppError::Cancelled),
@@ -1666,9 +1649,73 @@ impl AcpClient {
             session.missing_previous = missing_previous;
             self.apply_native_default_options(&mut session, &created, context, cancel)
                 .await?;
+            self.drain_initial_commands(&mut session, cancel).await?;
             Ok(session)
         };
         setup.await
+    }
+
+    /// ACP v1 peers such as Antigravity emit `available_commands_update` (and
+    /// initial `usage_update`) as trailing `session/update` notifications right
+    /// after `session/new` / `session/load` / `session/resume` returns. Wait
+    /// briefly so the session's slash command catalog is populated immediately
+    /// (both for option inspection and before the first turn's command routing).
+    async fn drain_initial_commands(
+        &mut self,
+        session: &mut OpenedSession,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if self.uses_v2() || !session.state.commands.is_empty() {
+            return Ok(());
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(350);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let frame = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                _ = tokio::time::sleep(remaining) => break,
+                frame = self.output.next() => frame,
+            };
+            let Some(Ok(line)) = frame else {
+                break;
+            };
+            let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message.get("id").is_some() {
+                break;
+            }
+            if message.get("method").and_then(Value::as_str) != Some("session/update") {
+                continue;
+            }
+            let Some(params) = message.get_mut("params") else {
+                continue;
+            };
+            let target = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if target != session.id {
+                continue;
+            }
+            let Some(update) = params.get_mut("update") else {
+                continue;
+            };
+            self.normalize_session_update(update);
+            if super::state::apply_update(&mut session.state, update)
+                && !session.state.options.is_empty()
+            {
+                session.options = session.state.options.clone();
+            }
+            if !session.state.commands.is_empty() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn set_option(
@@ -3234,6 +3281,21 @@ impl AcpClient {
             }
         } else {
             commands.retain(|command| command["type"] != "skill");
+        }
+        if self.agent == ExternalAgent::Antigravity {
+            for command in commands.iter_mut() {
+                if command["type"] == "skill" || command.get("input").is_some_and(|v| !v.is_null())
+                {
+                    continue;
+                }
+                if let Some(hint) = command
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .and_then(policy::antigravity_default_argument_hint)
+                {
+                    command["input"] = json!({"hint": hint});
+                }
+            }
         }
     }
 

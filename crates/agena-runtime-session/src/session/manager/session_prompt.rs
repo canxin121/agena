@@ -474,6 +474,7 @@ fn format_external_agent_mcp_tools_instruction(
     }
     lines.push(
         "- Use native tools when the server is unavailable or has no suitable tool. \
+         Also use native tools when fulfilling native agent slash commands and built-in capabilities (such as `/goal`, `/browser`, `/schedule`, `/boost`, `/swarm`, `/teamwork`, `/grill-me`, `/plan`, `/learn`, `/run-workflow`, `/compact`, `/usage`). \
          Honor permission decisions for the same action across tools (never fall back to a native tool after an Agena denial)."
             .to_owned(),
     );
@@ -1830,6 +1831,8 @@ mod tests {
                 "Use native tools when the server is unavailable or has no suitable tool."
             )
         );
+        assert!(agy.contains("`/goal`"));
+        assert!(agy.contains("`/usage`"));
         assert!(agy.contains("`mcp_agena_tools_help`"));
         assert!(agy.contains("`mcp_agena_tools_call`"));
         assert!(agy.contains("`read_file`"));

@@ -6,7 +6,10 @@
 use std::{sync::Arc, time::Duration};
 
 use agena_plugin_host::sdk::host_api::HostClient;
-use agena_storage::kernel::{ChangeKind, KernelReader, SessionActivitySummary, WatchError};
+use agena_storage::kernel::{
+    ChangeKind, KernelChange, KernelReader, KernelWatch, ReadView, SessionActivitySummary,
+    WatchError,
+};
 use anyhow::Result;
 use tokio::task::JoinHandle;
 
@@ -22,8 +25,18 @@ fn activity(summary: &SessionActivitySummary) -> TerminalActivity {
     }
 }
 
+async fn recv_optional(
+    watch: &mut Option<KernelWatch>,
+) -> std::result::Result<ReadView<KernelChange>, WatchError> {
+    match watch.as_mut() {
+        Some(watch) => watch.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 struct Projector {
     reader: KernelReader,
+    acp_reader: Option<KernelReader>,
     host: Arc<dyn HostClient>,
     published: Option<TerminalActivity>,
 }
@@ -31,8 +44,15 @@ struct Projector {
 impl Projector {
     async fn refresh(&mut self) -> Result<()> {
         // Never turn a failed read into Idle. Keep the last published value and
-        // let the worker retry; the source is one coherent kernel read snapshot.
-        let current = activity(&*self.reader.activity_summary().await?);
+        // let the worker retry; each source is one coherent kernel read snapshot.
+        let mut summary = (*self.reader.activity_summary().await?).clone();
+        if let Some(acp_reader) = &self.acp_reader {
+            let acp = acp_reader.activity_summary().await?;
+            summary.running_sessions += acp.running_sessions;
+            summary.awaiting_interaction_sessions += acp.awaiting_interaction_sessions;
+            summary.latest_terminal_failed |= acp.latest_terminal_failed;
+        }
+        let current = activity(&summary);
         if self.published != Some(current) {
             publish_activity(self.host.as_ref(), current)
                 .await
@@ -45,13 +65,19 @@ impl Projector {
 
 pub(super) async fn start(
     reader: KernelReader,
+    acp_reader: Option<KernelReader>,
     host: Arc<dyn HostClient>,
 ) -> Result<JoinHandle<()>> {
     // Subscribe first, including on reset, so a commit between initial scanning
     // and starting the task cannot leave a new display registry stale.
     let mut watch = reader.watch_all(None)?;
+    let mut acp_watch = acp_reader
+        .as_ref()
+        .map(|acp| acp.watch_all(None))
+        .transpose()?;
     let mut projector = Projector {
         reader,
+        acp_reader,
         host,
         published: None,
     };
@@ -92,6 +118,32 @@ pub(super) async fn start(
                             break;
                         }
                     },
+                },
+                change = recv_optional(&mut acp_watch) => match change {
+                    Ok(change) if matches!(
+                        change.kind,
+                        ChangeKind::Execution
+                            | ChangeKind::Interaction
+                            | ChangeKind::Membership
+                            | ChangeKind::Metadata
+                    ) => {}
+                    Ok(_) => continue,
+                    Err(WatchError::Closed) => {
+                        acp_watch = None;
+                    }
+                    Err(WatchError::Reset { .. }) => {
+                        if let Some(acp_reader) = &projector.acp_reader {
+                            match acp_reader.watch_all(None) {
+                                Ok(next) => acp_watch = Some(next),
+                                Err(error) => {
+                                    tracing::warn!(%error, "ACP terminal activity observer stopped");
+                                    acp_watch = None;
+                                }
+                            }
+                        } else {
+                            acp_watch = None;
+                        }
+                    }
                 }
             }
             retry_needed = match projector.refresh().await {

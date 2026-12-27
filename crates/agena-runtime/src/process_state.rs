@@ -14,6 +14,9 @@ pub(crate) struct RuntimeProcessState<Loader, Request, Snapshot, Error> {
     pub(crate) load_request: Request,
     pub(crate) workspace_root: PathBuf,
     pub(crate) session_kernel: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
+    /// Process-local in-memory SQLite kernel shared by the ACP session scope
+    /// and bundled notification observers across runtime reloads.
+    pub(crate) acp_kernel: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
     /// Shared instance connection retained for scheduler snapshot reloads.
     pub(crate) scheduler_database: Option<crate::scheduler_composition::SchedulerDatabase>,
     pub(crate) control_state: RuntimeControlState<Snapshot, Error>,
@@ -28,6 +31,7 @@ where
         load_request: Request,
         workspace_root: PathBuf,
         session_kernel: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
+        acp_kernel: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
         scheduler_database: Option<crate::scheduler_composition::SchedulerDatabase>,
         control_state: RuntimeControlState<Snapshot, Error>,
     ) -> Self {
@@ -36,6 +40,7 @@ where
             load_request,
             workspace_root,
             session_kernel,
+            acp_kernel,
             scheduler_database,
             control_state,
         }

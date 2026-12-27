@@ -301,6 +301,15 @@ impl AgenaRuntime {
         let scheduler_database = database
             .as_ref()
             .map(|kernel| (kernel.database.clone(), kernel.reader_database.clone()));
+        let acp_kernel = if database.is_some() {
+            Some(Arc::new(
+                agena_storage_sqlite::open_acp_kernel()
+                    .await
+                    .map_err(|error| AppError::Internal(format!("failed to open ACP kernel: {error}")))?,
+            ))
+        } else {
+            None
+        };
 
         // Publish directly to the bounded signal hub. Its synchronous clock
         // observers see every mutation; slow clients receive an explicit lag.
@@ -354,6 +363,7 @@ impl AgenaRuntime {
                 workspace_root.as_path(),
                 super::SnapshotDatabases {
                     chat: database.clone(),
+                    acp: acp_kernel.clone(),
                     scheduler: scheduler_database.clone(),
                 },
                 None,
@@ -373,6 +383,7 @@ impl AgenaRuntime {
                     load_request,
                     workspace_root,
                     database,
+                    acp_kernel.clone(),
                     scheduler_database,
                     RuntimeControlState::new(initial_snapshot.clone(), tracing_reload_handle),
                 )),
@@ -410,7 +421,11 @@ impl AgenaRuntime {
         // notifications only, never persisted, never replayed.
         let runtime = Arc::new(runtime);
         if let Some(manager) = runtime.session_manager() {
-            manager.enable_acp_scope().await?;
+            if let Some(acp_kernel) = acp_kernel {
+                manager.enable_acp_scope_with_kernel(acp_kernel).await?;
+            } else {
+                manager.enable_acp_scope().await?;
+            }
         }
         // Finish fallible publication preflight before starting maintenance
         // futures, which intentionally retain runtime handles until shutdown.
@@ -2361,6 +2376,7 @@ impl AgenaRuntime {
                 self.inner.workspace_root.as_path(),
                 super::SnapshotDatabases {
                     chat: self.inner.session_kernel.clone(),
+                    acp: self.inner.acp_kernel.clone(),
                     scheduler: self.inner.scheduler_database.clone(),
                 },
                 previous.session_manager(),

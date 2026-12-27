@@ -644,18 +644,36 @@ impl SessionManager {
 
     /// Enables and initializes the scoped ACP (Agent Client Protocol) external-agent runtime on this manager.
     pub fn enable_acp_scope(&self) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
-        Box::pin(self.enable_acp_scope_boxed())
+        Box::pin(self.enable_acp_scope_with_kernel_boxed(None))
     }
 
-    async fn enable_acp_scope_boxed(&self) -> Result<(), AppError> {
+    /// Enables and initializes the scoped ACP (Agent Client Protocol) external-agent runtime on
+    /// this manager using a caller-owned ACP SQLite kernel so process-level observers (such as
+    /// notifications) can share the same kernel handle.
+    pub fn enable_acp_scope_with_kernel(
+        &self,
+        kernel: Arc<agena_storage_sqlite::SqliteKernel>,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(self.enable_acp_scope_with_kernel_boxed(Some(kernel)))
+    }
+
+    async fn enable_acp_scope_with_kernel_boxed(
+        &self,
+        provided_kernel: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
+    ) -> Result<(), AppError> {
         self.acp_scope
             .get_or_try_init(|| async {
-                let kernel = agena_storage_sqlite::open_acp_kernel()
-                    .await
-                    .map_err(kernel_error)?;
+                let kernel = match provided_kernel {
+                    Some(kernel) => kernel,
+                    None => Arc::new(
+                        agena_storage_sqlite::open_acp_kernel()
+                            .await
+                            .map_err(kernel_error)?,
+                    ),
+                };
                 let state = self.state.load_full();
                 let mut scope = Self::new(
-                    Arc::new(kernel),
+                    kernel,
                     state.providers.clone(),
                     state.governor.clone(),
                     state.processor.clone(),

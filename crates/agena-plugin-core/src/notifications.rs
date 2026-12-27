@@ -291,9 +291,13 @@ impl NotificationsPlugin {
         self.stop_notifications().await;
         *recover_write(&self.host, "initialize notifications plugin host") = Some(host.clone());
         if let Some(source) = self.notification_source.clone() {
-            let task = activity::start(source.reader.clone(), host.clone())
-                .await
-                .map_err(|error| PluginError::internal(error.to_string()))?;
+            let task = activity::start(
+                source.reader.clone(),
+                source.acp_reader.clone(),
+                host.clone(),
+            )
+            .await
+            .map_err(|error| PluginError::internal(error.to_string()))?;
             *self
                 .activity_task
                 .lock()

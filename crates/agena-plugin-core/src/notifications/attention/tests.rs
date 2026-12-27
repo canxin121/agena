@@ -63,6 +63,7 @@ async fn fixture() -> (
     let observer = Observer::load(
         NotificationSource {
             reader: kernel.ports.reader.clone(),
+            acp_reader: None,
             state: kernel.instance_state.clone(),
         },
         host.clone(),
@@ -74,7 +75,7 @@ async fn fixture() -> (
 
 async fn observe_pending(service: &mut Observer, watch: &mut KernelWatch) {
     while let Some(change) = watch.try_recv().unwrap() {
-        service.observe_batch([&*change], None).await.unwrap();
+        service.observe_batch(false, [&*change], None).await.unwrap();
     }
 }
 
@@ -144,8 +145,8 @@ async fn long_executions_and_lost_finish_events_recover_after_restart_with_stabl
     let mut restored = Observer::load(service.source.clone(), service.host.clone())
         .await
         .unwrap();
-    restored.recover(None, true).await.unwrap();
-    restored.observe_batch([&*finish], None).await.unwrap();
+    restored.recover(None, None, true).await.unwrap();
+    restored.observe_batch(false, [&*finish], None).await.unwrap();
     let state = restored.state;
     assert_eq!(state.recent.len(), 1);
     assert_eq!(
@@ -194,7 +195,7 @@ async fn a_cursor_reset_recovers_executions_that_started_and_finished_in_the_gap
     assert_eq!(restored.state.cursor, service.state.cursor);
     assert_eq!(restored.state.unpublished, service.state.unpublished);
     service.flush().await.unwrap();
-    service.recover(None, false).await.unwrap();
+    service.recover(None, None, false).await.unwrap();
     service.flush().await.unwrap();
     assert_eq!(host.notifications.lock().unwrap().len(), 2);
     assert!(service.state.unpublished.is_empty());
@@ -228,4 +229,73 @@ fn finalized_history_cannot_evict_live_requests() {
     assert_eq!(state.pending[&sid].len(), HISTORY_LIMIT + 15);
     assert!(attention(&state.unpublished["request:0"]).resolved);
     assert!(attention(state.recent.back().unwrap()).resolved);
+}
+
+#[tokio::test]
+async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_up_on_restart() {
+    let durable = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+        .await
+        .unwrap();
+    let acp = agena_storage_sqlite::open_acp_kernel().await.unwrap();
+    let host = Arc::new(RecordingHost::default());
+    let mut observer = Observer::load(
+        NotificationSource {
+            reader: durable.ports.reader.clone(),
+            acp_reader: Some(acp.ports.reader.clone()),
+            state: durable.instance_state.clone(),
+        },
+        host.clone(),
+    )
+    .await
+    .unwrap();
+
+    let (_durable_watch, mut acp_watch) = observer.watch(true).await.unwrap();
+    let durable_cursor_before = observer.state.cursor.clone();
+
+    let acp_sid = session(&acp).await;
+    assert!(agena_domain::is_acp_session_id(acp_sid.get()));
+    let acp_attempt = attempt(&acp, acp_sid).await;
+    let exec_id = acp_attempt.execution_id();
+    let generation = acp_attempt.generation().get();
+    acp_attempt
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    let acp_watch = acp_watch.as_mut().expect("acp watch");
+    while let Some(change) = acp_watch.try_recv().unwrap() {
+        observer.observe_batch(true, [&*change], None).await.unwrap();
+    }
+    observer.flush().await.unwrap();
+
+    assert_eq!(observer.state.cursor, durable_cursor_before);
+    let expected_id = format!("execution:{exec_id}:{generation}");
+    let emitted = host.notifications.lock().unwrap().clone();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].session_id, Some(acp_sid.get()));
+    assert_eq!(attention(&emitted[0]).id, expected_id);
+    assert_eq!(attention(&emitted[0]).kind, AttentionKind::Completed);
+
+    // Simulate a server restart with a fresh in-memory ACP kernel (new epoch):
+    // stale active ACP executions persisted from the prior process must be pruned cleanly.
+    let stale_attempt = attempt(&acp, acp_sid).await;
+    let stale_exec_id = stale_attempt.execution_id();
+    while let Some(change) = acp_watch.try_recv().unwrap() {
+        observer.observe_batch(true, [&*change], None).await.unwrap();
+    }
+    assert!(observer.state.active.contains_key(&stale_exec_id));
+
+    let fresh_acp = agena_storage_sqlite::open_acp_kernel().await.unwrap();
+    let mut restarted = Observer::load(
+        NotificationSource {
+            reader: durable.ports.reader.clone(),
+            acp_reader: Some(fresh_acp.ports.reader.clone()),
+            state: durable.instance_state.clone(),
+        },
+        Arc::new(RecordingHost::default()),
+    )
+    .await
+    .unwrap();
+    restarted.watch(true).await.unwrap();
+    assert!(!restarted.state.active.contains_key(&stale_exec_id));
 }

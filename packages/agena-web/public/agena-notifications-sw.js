@@ -2,16 +2,22 @@
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
+const ACP_SESSION_ID_START = 2 ** 52
+
+function sessionNotificationUrl(sessionId) {
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
+    return '/settings/interface?view=web-appearance'
+  }
+  const route = sessionId >= ACP_SESSION_ID_START ? '/acp' : '/chat'
+  return `${route}?sessionId=${sessionId}`
+}
+
 self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const payload = event.data?.json() || {}
       if (typeof payload.id !== 'string' || typeof payload.body !== 'string') return
-      const sessionId = payload.session_id
-      const url =
-        Number.isSafeInteger(sessionId) && sessionId > 0
-          ? `/chat?sessionId=${sessionId}`
-          : '/settings/interface?view=web-appearance'
+      const url = sessionNotificationUrl(payload.session_id)
       try {
         await self.registration.showNotification(payload.title || 'Agena', {
           body: payload.body,

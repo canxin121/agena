@@ -91,6 +91,7 @@ fn use_instance_chrome_settings(project: &mut ResolvedConfig, instance: &Resolve
 #[derive(Clone, Default)]
 pub(crate) struct SnapshotDatabases {
     pub(crate) chat: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
+    pub(crate) acp: Option<Arc<agena_storage_sqlite::SqliteKernel>>,
     pub(crate) scheduler: Option<crate::scheduler_composition::SchedulerDatabase>,
 }
 
@@ -274,6 +275,7 @@ impl RuntimeSnapshot {
     ) -> Result<Self, AppError> {
         let SnapshotDatabases {
             chat: session_kernel,
+            acp: acp_kernel,
             scheduler: scheduler_database,
         } = databases;
         let global_loader = loader.clone();
@@ -375,6 +377,7 @@ impl RuntimeSnapshot {
                 .as_ref()
                 .map(|kernel| agena_bundled_plugins::tool::NotificationSource {
                     reader: kernel.ports.reader.clone(),
+                    acp_reader: acp_kernel.as_ref().map(|acp| acp.ports.reader.clone()),
                     state: kernel.instance_state.clone(),
                 }),
             browser_sessions.clone(),
@@ -416,6 +419,7 @@ impl RuntimeSnapshot {
                 .as_ref()
                 .map(|kernel| agena_bundled_plugins::tool::NotificationSource {
                     reader: kernel.ports.reader.clone(),
+                    acp_reader: acp_kernel.as_ref().map(|acp| acp.ports.reader.clone()),
                     state: kernel.instance_state.clone(),
                 }),
             browser_sessions.clone(),

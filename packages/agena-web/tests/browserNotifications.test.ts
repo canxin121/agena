@@ -339,3 +339,17 @@ test('closing an old worker notification handle cannot close its replacement', a
   replacement!.close()
   assert.equal(shown[1]!.closed, true)
 })
+
+test('ACP session notifications target /acp?sessionId instead of /chat?sessionId', async () => {
+  const acpSessionId = 2 ** 52 + 42
+  const acpEvent: PluginAttentionNotification = {
+    ...event('execution:acp:1', 'completed'),
+    session_id: acpSessionId,
+    title: 'Antigravity ACP',
+  }
+  await notifier().applyNotifications([acpEvent])
+  assert.equal(shown.length, 1)
+  assert.deepEqual(shown[0]!.options.data, { url: `/acp?sessionId=${acpSessionId}` })
+  shown[0]!.onclick?.()
+  assert.deepEqual(opened, [String(acpSessionId)])
+})

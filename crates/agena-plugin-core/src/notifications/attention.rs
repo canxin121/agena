@@ -55,10 +55,26 @@ fn now_ms() -> i64 {
 /// Runtime capabilities supplied at the bundled-plugin composition boundary.
 #[derive(Clone)]
 pub struct NotificationSource {
-    /// Read-only kernel observer used to watch session execution and interaction events.
+    /// Read-only kernel observer used to watch durable session execution and interaction events.
     pub reader: KernelReader,
+    /// Optional read-only kernel observer for process-local ACP external-agent sessions.
+    pub acp_reader: Option<KernelReader>,
     /// Persistent instance-state repository used to store attention leases and cursors.
     pub state: Arc<dyn InstanceStateRepository>,
+}
+
+impl NotificationSource {
+    fn reader_for(&self, sid: SessionId) -> Option<&KernelReader> {
+        if agena_domain::is_acp_session_id(sid.get()) {
+            self.acp_reader.as_ref()
+        } else {
+            Some(&self.reader)
+        }
+    }
+
+    fn all_readers(&self) -> impl Iterator<Item = &KernelReader> {
+        std::iter::once(&self.reader).chain(self.acp_reader.iter())
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -173,6 +189,10 @@ impl AttentionState {
 struct Observer {
     source: NotificationSource,
     state: AttentionState,
+    /// Ephemeral process-local watch cursor for the in-memory ACP kernel.
+    /// Never persisted to `AttentionState.cursor`, which belongs solely to the durable kernel.
+    acp_cursor: Option<WatchCursor>,
+    acp_reconcile_since_ms: Option<i64>,
     host: Arc<dyn HostClient>,
 }
 
@@ -192,6 +212,8 @@ impl Observer {
         Ok(Self {
             source,
             state,
+            acp_cursor: None,
+            acp_reconcile_since_ms: None,
             host,
         })
     }
@@ -243,13 +265,19 @@ impl Observer {
 
     async fn observe_batch<'a>(
         &mut self,
+        is_acp: bool,
         changes: impl IntoIterator<Item = &'a KernelChange>,
         caught_up_at_ms: Option<i64>,
     ) -> Result<()> {
         let mut sessions = BTreeMap::<SessionId, SessionChanges>::new();
         let mut next = self.state.clone();
+        let mut next_acp_cursor = None;
         for change in changes {
-            next.cursor = Some(change.cursor.clone());
+            if is_acp {
+                next_acp_cursor = Some(change.cursor.clone());
+            } else {
+                next.cursor = Some(change.cursor.clone());
+            }
             if !matches!(
                 change.kind,
                 ChangeKind::Execution | ChangeKind::Interaction | ChangeKind::Membership
@@ -280,11 +308,15 @@ impl Observer {
                     .extend(change.affected_entries.iter().map(|id| id.get()));
             }
         }
-        if let Some(caught_up_at_ms) = caught_up_at_ms {
+        if !is_acp && let Some(caught_up_at_ms) = caught_up_at_ms {
             next.reconcile_since_ms = Some(caught_up_at_ms);
         }
-        let reader = &self.source.reader;
         for (sid, changes) in sessions {
+            let Some(reader) = self.source.reader_for(sid) else {
+                next.active.retain(|_, owner| *owner != sid);
+                next.resolve_requests(sid, &BTreeSet::new());
+                continue;
+            };
             let Some(title) = session_title(reader, sid).await? else {
                 next.active.retain(|_, owner| *owner != sid);
                 next.resolve_requests(sid, &BTreeSet::new());
@@ -295,61 +327,78 @@ impl Observer {
             }
             reconcile_requests(reader, &mut next, sid, &title).await?;
         }
-        self.commit(next).await
+        self.commit(next).await?;
+        if is_acp {
+            if let Some(cursor) = next_acp_cursor {
+                self.acp_cursor = Some(cursor);
+            }
+            if let Some(caught_up_at_ms) = caught_up_at_ms {
+                self.acp_reconcile_since_ms = Some(caught_up_at_ms);
+            }
+        }
+        Ok(())
     }
 
     async fn recover(
         &mut self,
-        snapshot: Option<(Option<WatchCursor>, i64)>,
+        durable_snapshot: Option<(Option<WatchCursor>, i64)>,
+        acp_snapshot: Option<(Option<WatchCursor>, i64)>,
         new_host: bool,
     ) -> Result<()> {
-        let reader = &self.source.reader;
         let mut next = self.state.clone();
-        if let Some((head, opened_at)) = snapshot {
+        if let Some((head, opened_at)) = durable_snapshot {
             if let Some(since) = next.reconcile_since_ms {
-                reconcile_terminals(reader, &mut next, since.min(opened_at)).await?;
+                reconcile_terminals(&self.source.reader, &mut next, since.min(opened_at)).await?;
             }
             next.cursor = head;
             next.reconcile_since_ms = Some(opened_at);
         }
+        if let Some((_, opened_at)) = &acp_snapshot
+            && let (Some(acp_reader), Some(since)) =
+                (&self.source.acp_reader, self.acp_reconcile_since_ms)
+        {
+            reconcile_terminals(acp_reader, &mut next, since.min(*opened_at)).await?;
+        }
         let mut titles = BTreeMap::new();
         let mut live = BTreeSet::new();
-        let mut before = None;
-        loop {
-            let page = reader
-                .query_summaries(SummaryQuery {
-                    states: vec![
-                        SessionStateKind::Running,
-                        SessionStateKind::AwaitingInteraction,
-                    ],
-                    include_global: true,
-                    exclude_subagents: true,
-                    limit: PAGE_SIZE,
-                    before,
-                    ..Default::default()
-                })
-                .await?;
-            for summary in &page.sessions {
-                titles.insert(summary.id, Some(summary.title.clone()));
-                let mut cursor = None;
-                loop {
-                    let work = reader
-                        .active_executions(summary.id, cursor, PAGE_SIZE)
-                        .await?;
-                    for execution in &work.executions {
-                        live.insert(execution.id);
-                        next.active.insert(execution.id, summary.id);
+        for reader in self.source.all_readers() {
+            let mut before = None;
+            loop {
+                let page = reader
+                    .query_summaries(SummaryQuery {
+                        states: vec![
+                            SessionStateKind::Running,
+                            SessionStateKind::AwaitingInteraction,
+                        ],
+                        include_global: true,
+                        exclude_subagents: true,
+                        limit: PAGE_SIZE,
+                        before,
+                        ..Default::default()
+                    })
+                    .await?;
+                for summary in &page.sessions {
+                    titles.insert(summary.id, Some(summary.title.clone()));
+                    let mut cursor = None;
+                    loop {
+                        let work = reader
+                            .active_executions(summary.id, cursor, PAGE_SIZE)
+                            .await?;
+                        for execution in &work.executions {
+                            live.insert(execution.id);
+                            next.active.insert(execution.id, summary.id);
+                        }
+                        if !work.has_more {
+                            break;
+                        }
+                        cursor = work.next;
                     }
-                    if !work.has_more {
-                        break;
-                    }
-                    cursor = work.next;
                 }
+                if !page.has_more {
+                    break;
+                }
+                before = page.next;
             }
-            if !page.has_more {
-                break;
-            }
-            before = page.next;
         }
         let mut sessions: BTreeSet<_> = titles.keys().copied().collect();
         sessions.extend(next.pending.keys().copied());
@@ -361,12 +410,16 @@ impl Observer {
             }
         }
         for sid in sessions {
+            let reader = self.source.reader_for(sid);
             let title = match titles.remove(&sid) {
                 Some(title) => title,
-                None => session_title(reader, sid).await?,
+                None => match reader {
+                    Some(reader) => session_title(reader, sid).await?,
+                    None => None,
+                },
             };
             let ids = previous.remove(&sid).unwrap_or_default();
-            if let Some(title) = title {
+            if let (Some(reader), Some(title)) = (reader, title) {
                 for id in ids {
                     reconcile_execution(reader, &mut next, sid, id, &title).await?;
                 }
@@ -381,19 +434,46 @@ impl Observer {
         if new_host {
             next.seed_new_host();
         }
-        self.commit(next).await
+        self.commit(next).await?;
+        if let Some((head, opened_at)) = acp_snapshot {
+            self.acp_cursor = head;
+            self.acp_reconcile_since_ms = Some(opened_at);
+        }
+        Ok(())
     }
 
-    async fn watch(&mut self, new_host: bool) -> Result<KernelWatch> {
+    async fn watch(&mut self, new_host: bool) -> Result<(KernelWatch, Option<KernelWatch>)> {
         let opened_at = now_ms();
         let watch = self.source.reader.watch_all(self.state.cursor.clone())?;
-        let snapshot = watch
+        let acp_watch = self
+            .source
+            .acp_reader
+            .as_ref()
+            .map(|reader| reader.watch_all(self.acp_cursor.clone()))
+            .transpose()?;
+        let durable_snapshot = watch
             .needs_snapshot()
             .then(|| (watch.head().cloned(), opened_at));
-        if snapshot.is_some() || new_host {
-            self.recover(snapshot, new_host).await?;
+        let acp_snapshot = acp_watch
+            .as_ref()
+            .and_then(|watch| watch.needs_snapshot().then(|| (watch.head().cloned(), opened_at)));
+        if durable_snapshot.is_some() || acp_snapshot.is_some() || new_host {
+            self.recover(durable_snapshot, acp_snapshot, new_host)
+                .await?;
         }
-        Ok(watch)
+        if acp_watch.is_some() && self.acp_reconcile_since_ms.is_none() {
+            self.acp_reconcile_since_ms = Some(opened_at);
+        }
+        Ok((watch, acp_watch))
+    }
+}
+
+async fn recv_optional(
+    watch: &mut Option<KernelWatch>,
+) -> std::result::Result<ReadView<KernelChange>, WatchError> {
+    match watch.as_mut() {
+        Some(watch) => watch.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -418,8 +498,8 @@ pub(super) async fn start(
         );
         recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let mut watch = match observer.watch(new_host).await {
-                Ok(watch) => watch,
+            let (mut watch, mut acp_watch) = match observer.watch(new_host).await {
+                Ok(watches) => watches,
                 Err(error) => {
                     tracing::warn!(%error, "attention watch recovery deferred");
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -431,14 +511,14 @@ pub(super) async fn start(
             loop {
                 tokio::select! {
                     _ = recovery.tick() => {
-                        if let Err(error) = observer.recover(None, false).await {
+                        if let Err(error) = observer.recover(None, None, false).await {
                             tracing::warn!(%error, "attention reconciliation deferred");
                         }
                     }
                     change = watch.recv() => match change {
                         Ok(change) => {
                             let (batch, caught_up_at_ms) = collect_changes(&mut watch, change);
-                            if let Err(error) = observer.observe_batch(batch.iter().map(|change| &**change), caught_up_at_ms).await {
+                            if let Err(error) = observer.observe_batch(false, batch.iter().map(|change| &**change), caught_up_at_ms).await {
                                 tracing::warn!(%error, "attention observation deferred");
                                 // Reopen from the last committed cursor so a read
                                 // or persistence failure never skips a change.
@@ -447,6 +527,23 @@ pub(super) async fn start(
                             }
                         }
                         Err(WatchError::Closed) => return,
+                        Err(WatchError::Reset { .. }) => break,
+                    },
+                    change = recv_optional(&mut acp_watch) => match change {
+                        Ok(change) => {
+                            let Some(active_acp_watch) = acp_watch.as_mut() else {
+                                continue;
+                            };
+                            let (batch, caught_up_at_ms) = collect_changes(active_acp_watch, change);
+                            if let Err(error) = observer.observe_batch(true, batch.iter().map(|change| &**change), caught_up_at_ms).await {
+                                tracing::warn!(%error, "ACP attention observation deferred");
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                break;
+                            }
+                        }
+                        Err(WatchError::Closed) => {
+                            acp_watch = None;
+                        }
                         Err(WatchError::Reset { .. }) => break,
                     }
                 }

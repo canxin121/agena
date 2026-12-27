@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import { i18n } from '@/i18n'
+import { isAcpSessionId } from '@/lib/acpSession'
 import {
   browserNotificationPermission,
   createBrowserNotifier,
@@ -40,7 +41,10 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     enabled: () => enabled.value && !pushReady.value,
     scope: () => apiUrl('/'),
     message: (kind) => String(i18n.global.t(`browserNotifications.events.${kind}`)),
-    openSession: (sid) => window.location.assign(`/chat?sessionId=${encodeURIComponent(sid)}`),
+    openSession: (sid) => {
+      const route = isAcpSessionId(Number(sid)) ? '/acp' : '/chat'
+      window.location.assign(`${route}?sessionId=${encodeURIComponent(sid)}`)
+    },
   })
 
   async function pollPageNotifications() {

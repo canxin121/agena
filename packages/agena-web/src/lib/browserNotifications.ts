@@ -1,3 +1,4 @@
+import { isAcpSessionId } from './acpSession'
 import { localStorageKeys } from './persistence/storageKeys'
 import { browserNotificationPlatformHint, notificationWorker } from './browserPush'
 
@@ -146,6 +147,7 @@ export function createBrowserNotifier(options: {
         const delivered = deliveredNotifications()
         if (delivered.some(([existing]) => existing === key)) return true
         const sid = notification.session_id ? String(notification.session_id) : ''
+        const sessionRoute = isAcpSessionId(notification.session_id) ? '/acp' : '/chat'
         const handle = await showBrowserNotification(
           notification.title || 'Agena',
           {
@@ -153,7 +155,7 @@ export function createBrowserNotifier(options: {
             tag: `agena:push:${event.id}`,
             data: {
               url: sid
-                ? `/chat?sessionId=${encodeURIComponent(sid)}`
+                ? `${sessionRoute}?sessionId=${encodeURIComponent(sid)}`
                 : '/settings/interface?view=conversation#settings-notifications',
             },
           },

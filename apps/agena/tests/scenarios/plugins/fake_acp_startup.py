@@ -53,9 +53,7 @@ def commands():
 
 def check_workspace(params):
     assert params["additionalDirectories"] == [str(Path.cwd() / "shared")], params
-    options = params.get("_meta", {}).get("claudeCode", {}).get("options", {})
-    has_agena = any(server.get("name") == "agena" for server in params.get("mcpServers", []))
-    assert options == ({"allowedTools": ["mcp__agena__*"]} if has_agena else {}), options
+    assert "claudeCode" not in params.get("_meta", {}), params
 
 
 for line in sys.stdin:

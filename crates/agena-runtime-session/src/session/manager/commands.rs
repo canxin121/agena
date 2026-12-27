@@ -2663,6 +2663,7 @@ mod read_only_mirror_tests {
             parent_session_id: Some(SessionId::try_from(1).unwrap()),
             relation_kind: SessionRelationKind::Subagent,
             external_agent: Some(ExternalAgent::Antigravity),
+            external_agent_mirrored: true,
             ..Default::default()
         };
         let err = require_writable_session_configuration(&mirrored).unwrap_err();

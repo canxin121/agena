@@ -318,10 +318,7 @@ for line in sys.stdin:
             assert params["_meta"]["antigravity"]["eagerMcpServers"] == ["agena"]
             assert servers[0]["_meta"]["antigravity"]["forceAllToolsEager"] is True
         else:
-            if servers:
-                assert params["_meta"]["claudeCode"]["options"] == {"allowedTools": ["mcp__agena__*"]}
-            else:
-                assert "_meta" not in params
+            assert "claudeCode" not in params.get("_meta", {}), params
         if transport == "none":
             assert not servers
         else:

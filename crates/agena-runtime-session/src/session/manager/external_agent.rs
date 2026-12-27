@@ -2592,6 +2592,7 @@ mod permission_tests {
             parent_session_id: Some(SessionId::try_from(1).unwrap()),
             relation_kind: agena_domain::SessionRelationKind::Subagent,
             external_agent: Some(ExternalAgent::Antigravity),
+            external_agent_mirrored: true,
             ..Default::default()
         };
         assert!(is_mirrored_acp_subagent(&mirrored));

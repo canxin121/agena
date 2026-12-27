@@ -114,9 +114,7 @@ for raw in sys.stdin:
             send(id=req["id"], error={"code": -32603, "message": "Native session is active elsewhere"})
             continue
     if method in {"session/new", "session/load", "session/resume", "session/fork"}:
-        options = params.get("_meta", {}).get("claudeCode", {}).get("options", {})
-        has_agena = any(server.get("name") == "agena" for server in params.get("mcpServers", []))
-        assert options == ({"allowedTools": ["mcp__agena__*"]} if has_agena else {}), options
+        assert "claudeCode" not in params.get("_meta", {}), params
     if method == "initialize":
         if version == 1 and params["protocolVersion"] == 2:
             send(id=req["id"], result={"protocolVersion": 1})

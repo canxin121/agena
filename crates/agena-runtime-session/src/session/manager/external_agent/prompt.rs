@@ -1064,7 +1064,13 @@ mod tests {
             phase: ExecutionPhase::Running,
             purpose: ExecutionPurpose::default(),
         };
-        let wakeup_turn = TurnInput::new(&wakeup_facts, &wakeup_exec, None).unwrap();
+        let wakeup_turn = TurnInput::new(
+            &wakeup_facts,
+            &wakeup_exec,
+            &agena_storage::kernel::SessionConfiguration::default(),
+            None,
+        )
+        .unwrap();
         let wakeup = wakeup_turn
             .background_wakeup
             .as_deref()
@@ -1152,7 +1158,13 @@ mod tests {
             phase: ExecutionPhase::Running,
             purpose: ExecutionPurpose::default(),
         };
-        let next_turn = TurnInput::new(&next_user_facts, &next_user_exec, None).unwrap();
+        let next_turn = TurnInput::new(
+            &next_user_facts,
+            &next_user_exec,
+            &agena_storage::kernel::SessionConfiguration::default(),
+            None,
+        )
+        .unwrap();
         assert!(next_turn.background_wakeup.is_none());
         assert!(next_turn.can_resume(&prior_round_2));
     }
@@ -1217,14 +1229,26 @@ mod tests {
             phase: ExecutionPhase::Running,
             purpose: ExecutionPurpose::default(),
         };
-        let turn = TurnInput::new(&facts, &exec_gen2, None).unwrap();
+        let turn = TurnInput::new(
+            &facts,
+            &exec_gen2,
+            &agena_storage::kernel::SessionConfiguration::default(),
+            None,
+        )
+        .unwrap();
         assert!(turn.background_wakeup.is_none());
 
         let exec_gen1 = ExecutionView {
             generation: attempt_gen(1),
             ..exec_gen2
         };
-        let turn_gen1 = TurnInput::new(&facts, &exec_gen1, None).unwrap();
+        let turn_gen1 = TurnInput::new(
+            &facts,
+            &exec_gen1,
+            &agena_storage::kernel::SessionConfiguration::default(),
+            None,
+        )
+        .unwrap();
         assert!(turn_gen1.background_wakeup.is_none());
     }
 }

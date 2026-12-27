@@ -85,7 +85,7 @@ for line in sys.stdin:
         if turns < 2:
             label = ["first", "second"][turns]
             assert f"ACP instruction {label}" in text, text
-        assert params["_meta"]["claudeCode"]["options"] == {"allowedTools": ["mcp__agena__*"]}
+        assert "claudeCode" not in params.get("_meta", {}), params
         if method == "session/new":
             result = {"sessionId": NATIVE_ID}
     elif method == "session/prompt":

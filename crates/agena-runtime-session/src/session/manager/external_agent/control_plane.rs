@@ -208,6 +208,7 @@ pub(super) struct ControlOptionsRequest<'a> {
     pub model_changed: bool,
     pub preview: bool,
     pub native_linked: bool,
+    pub can_prelink_empty: bool,
     pub session_context: Option<acp::SessionContext>,
 }
 
@@ -1542,6 +1543,7 @@ impl ControlPlane {
                 } else if result.is_ok()
                     && pooled.client.can_reopen_session()
                     && request.previous.is_none()
+                    && request.can_prelink_empty
                 {
                     pooled
                         .client

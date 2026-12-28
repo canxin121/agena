@@ -1119,7 +1119,11 @@ async fn truncate(
                 .native_session_link()
                 .as_ref()
                 != Some(&native.expected_native)
-            || !native.before.rewind
+            || if native.replacement_native_id.is_some() {
+                !native.before.fork
+            } else {
+                !native.before.rewind
+            }
             || !super::external_agent::fork_points(
                 connection,
                 session,
@@ -1196,9 +1200,18 @@ async fn truncate(
         .map(EntryId::try_from)
         .transpose()
         .map_err(storage)?;
-        let link = ExternalAgentLink {
-            resume_at: Some(ExternalAgentHistoryAnchor { tail }),
-            ..native.expected_native.clone()
+        let link = if let Some(new_id) = native.replacement_native_id.as_ref() {
+            ExternalAgentLink {
+                native_id: new_id.clone(),
+                cwd: native.expected_native.cwd.clone(),
+                incarnation: None,
+                resume_at: Some(ExternalAgentHistoryAnchor { tail }),
+            }
+        } else {
+            ExternalAgentLink {
+                resume_at: Some(ExternalAgentHistoryAnchor { tail }),
+                ..native.expected_native.clone()
+            }
         };
         sqlx::query("UPDATE agena_sessions SET configuration_json=json_set(json_remove(configuration_json,'$.external_agent_resume','$.external_agent_pending_turn'),'$.external_agent_link',json(?)) WHERE id=?")
             .bind(encode(&link)?)
@@ -1337,7 +1350,7 @@ async fn reset_external_agent(connection: &mut SqliteConnection, session: Sessio
         "UPDATE agena_sessions SET configuration_json=json_remove(
             configuration_json,'$.external_agent_resume','$.external_agent_link',
             '$.external_agent_state','$.external_agent_inputs','$.external_agent_pending_turn')
-         WHERE id=? AND json_extract(configuration_json,'$.external_agent') IS NOT NULL",
+         WHERE id=?",
     )
     .bind(session.get())
     .execute(connection)

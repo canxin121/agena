@@ -1216,6 +1216,7 @@ impl SessionManager {
                         expected_membership: snapshot.metadata.membership_generation,
                         expected_native: link,
                         before,
+                        replacement_native_id: None,
                     };
                     let request = RequestId::new();
                     persist(|| self.kernel().sessions.rewind_external_agent(request, session, rewind.clone()))
@@ -1292,6 +1293,121 @@ impl SessionManager {
                 .await;
         }
         outcome
+    }
+
+    /// Best-effort native fork-before-message for in-place rewinds on ACP agents
+    /// (such as Antigravity) that support per-turn `session/fork` but do not
+    /// advertise an in-place `_session/rewind` RPC.
+    ///
+    /// Returns `Some(ExternalAgentRewind)` carrying the newly forked native
+    /// session ID so the rewound Agena session seamlessly switches to a clean
+    /// native conversation without the withdrawn turn(s). Returns `None` when no
+    /// native fork cursor exists (e.g. rewinding the first turn) or when native
+    /// forking is unavailable, allowing the caller to fall back to local
+    /// truncation + unlink.
+    pub(in crate::session::manager) async fn try_fork_external_agent_for_rewind(
+        &self,
+        session: SessionId,
+        message: EntryId,
+    ) -> Option<agena_storage::kernel::ExternalAgentRewind> {
+        let snapshot = self
+            .kernel()
+            .reader
+            .control_snapshot(session, 0)
+            .await
+            .ok()?;
+        let expected_membership = snapshot.metadata.membership_generation;
+        let configuration = &snapshot.configuration;
+        let agent = configuration.external_agent.clone()?;
+        let link = configuration.native_session_link()?;
+        let spec = self.resolve_external_agent(&agent).ok()?;
+        let state = self.state_for_session(session).await.ok()?;
+        let context = self
+            .execution_context_for_execution(session, &state, None)
+            .await
+            .ok()?;
+        let executor = state.executor.for_session_context_async(&context).await;
+        let cwd = self.session_external_agent_cwd(&executor).await.ok()?;
+        if link.cwd != cwd {
+            return None;
+        }
+        let (cursor, _) = self
+            .kernel()
+            .reader
+            .external_agent_fork_points(session, &link, Some(message))
+            .await
+            .ok()?
+            .into_iter()
+            .find(|(cursor, _)| cursor.fork && cursor.cursor_id.is_some())?;
+        let native_directories =
+            directories_for_agent(&executor, &cwd, &configuration.external_agent_directories)
+                .await
+                .ok()?;
+        let cancel = self.shutdown.child_token();
+        self.prepare_exclusive_external_agent_spawn(&spec).await;
+        let mut client = self
+            .spawn_external_agent_with_directories(spec.clone(), &cwd, &native_directories)
+            .ok()?;
+        let outcome = async {
+            let capabilities = client.lifecycle_capabilities(&cancel).await?;
+            if !capabilities.fork_before_message {
+                return Ok::<_, AppError>(None);
+            }
+            if capabilities.fork {
+                self.close_idle_external_agent(session).await;
+            }
+            let mut session_context = self
+                .external_agent_session_context(
+                    &agent,
+                    session,
+                    &executor,
+                    &state,
+                    &context,
+                    native_directories,
+                )
+                .await;
+            session_context
+                .selected_options
+                .clone_from(&configuration.external_agent_selection);
+            let new_id = client
+                .fork_native(
+                    &cwd,
+                    &link.native_id,
+                    cursor.cursor_id.as_deref(),
+                    &session_context,
+                    &cancel,
+                )
+                .await?;
+            if capabilities.close {
+                let _ = client.release_native(&new_id, false, &cancel).await;
+            }
+            Ok(Some(agena_storage::kernel::ExternalAgentRewind {
+                expected_membership,
+                expected_native: link,
+                before: cursor,
+                replacement_native_id: Some(new_id),
+            }))
+        }
+        .await;
+        self.record_external_agent_memo(&spec, &client);
+        self.retire_external_agent_client(client).await;
+        match outcome {
+            Ok(Some(rewind)) => {
+                let evict_process = !control_plane::supports_concurrent_control_plane(&spec);
+                self.invalidate_external_agent_control_plane(&agent, evict_process)
+                    .await;
+                Some(rewind)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::debug!(
+                    agent = agent.id(),
+                    %error,
+                    "native fork-backed rewind unavailable; falling back to local truncate"
+                );
+                None
+            }
+        }
     }
     pub(super) async fn external_agent_session_context(
         &self,

@@ -415,7 +415,20 @@ impl SessionManager {
             self.close_idle_external_agent(control.session).await;
             return Err(AppError::ExternalAgentPromptUncertain);
         }
-        if self.is_acp_scope() && opened.link.is_some() && native_resume.is_none() {
+        let is_stale_empty_prelink = !had_previous_agena_turn
+            && opened.pending.is_none()
+            && opened.link.as_ref().is_some_and(|link| {
+                link.incarnation.is_none()
+                    && matches!(
+                        link.resume_at,
+                        Some(ExternalAgentHistoryAnchor { tail: None })
+                    )
+            });
+        if self.is_acp_scope()
+            && opened.link.is_some()
+            && native_resume.is_none()
+            && !is_stale_empty_prelink
+        {
             self.close_idle_external_agent(control.session).await;
             return Err(AppError::ExternalAgentResumeUnavailable);
         }

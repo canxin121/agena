@@ -39,6 +39,13 @@ impl SessionManager {
         let expected = &configuration.external_agent_selection;
         let link = configuration.native_session_link();
         let native_linked = link.is_some();
+        let has_history = !read_with_busy_retry(session, "external_agent_options_history", || {
+            self.kernel().reader.history(session, None, 1)
+        })
+        .await?
+        .entries
+        .is_empty();
+        let can_prelink_empty = !has_history;
         let cached_options = &configuration.external_agent_state.options;
         let cached_ready = !cached_options.is_empty()
             && (agent != ExternalAgent::Antigravity || has_model_option(cached_options));
@@ -245,6 +252,7 @@ impl SessionManager {
                             model_changed,
                             preview,
                             native_linked,
+                            can_prelink_empty,
                             session_context,
                         },
                         &self.control_tasks,
@@ -417,7 +425,11 @@ impl SessionManager {
                 let mut new_link = None;
                 if opened.resumed {
                     client.close_native_session_if_supported(&opened.id).await;
-                } else if result.is_ok() && client.can_reopen_session() && previous.is_none() {
+                } else if result.is_ok()
+                    && client.can_reopen_session()
+                    && previous.is_none()
+                    && can_prelink_empty
+                {
                     client.close_native_session_if_supported(&opened.id).await;
                     new_link = Some(ExternalAgentLink {
                         native_id: opened.id.clone(),

@@ -3299,3 +3299,220 @@ for raw in sys.stdin:
         .await
 }
 
+#[tokio::test]
+async fn acp_antigravity_in_place_rewind_forks_natively_and_resumes_cleanly() -> TestResult {
+    let bin = tempfile::tempdir()?;
+    let log_path = bin.path().join("agy_events.jsonl");
+    let agy_path = bin.path().join("agy");
+    std::fs::write(
+        &agy_path,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+LOG = Path({log_path:?})
+MODELS = {{
+    "availableModels": [{{"modelId": "gemini-4-neon", "name": "Gemini Neon"}}],
+    "currentModelId": "gemini-4-neon",
+}}
+CONFIG = [
+    {{
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "gemini-4-neon",
+        "options": [{{"value": "gemini-4-neon", "name": "Gemini Neon"}}],
+    }},
+]
+
+def record(event):
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(event) + "\n")
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+turn_counter = 0
+session_counter = 0
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentCapabilities": {{
+                    "loadSession": True,
+                    "promptCapabilities": {{"image": True, "embeddedContext": True}},
+                    "sessionCapabilities": {{"resume": {{}}, "close": {{}}, "load": {{}}, "list": {{}}, "fork": {{}}}},
+                    "_meta": {{"antigravity": {{"systemPrompt": {{"append": True}}}}}},
+                }},
+                "agentInfo": {{"name": "Antigravity ACP Server", "version": "1.6.4"}},
+            }},
+        }})
+    elif method == "session/new":
+        session_counter += 1
+        sid = f"agy-conv-{{session_counter}}"
+        record({{"method": "session/new", "sessionId": sid}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": sid, "models": MODELS, "configOptions": CONFIG}}}})
+    elif method in ("session/resume", "session/load"):
+        record({{"method": method, "sessionId": params.get("sessionId")}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"models": MODELS, "configOptions": CONFIG}}}})
+    elif method == "session/fork":
+        fork_meta = params.get("_meta", {{}}).get("jetbrains", {{}}).get("air", {{}}).get("fork", {{}})
+        forked_id = "agy-conv-forked-1"
+        record({{
+            "method": "session/fork",
+            "sessionId": params.get("sessionId"),
+            "forkMessageId": fork_meta.get("messageId"),
+            "forkedSessionId": forked_id,
+        }})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": forked_id, "models": MODELS, "configOptions": CONFIG}}}})
+    elif method == "session/close":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "session/prompt":
+        turn_counter += 1
+        sid = params["sessionId"]
+        prompt_text = " ".join(
+            block.get("text", "") for block in params.get("prompt", []) if block.get("type") == "text"
+        )
+        msg_id = f"step-{{turn_counter}}"
+        record({{"method": "session/prompt", "sessionId": sid, "text": prompt_text, "messageId": msg_id}})
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": msg_id,
+                    "content": {{"type": "text", "text": f"REPLY[{{sid}}]:{{prompt_text}}"}},
+                }},
+            }},
+        }})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+    elif mid is not None:
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+"#,
+            log_path = log_path.to_string_lossy()
+        ),
+    )?;
+    std::fs::set_permissions(&agy_path, std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&path)),
+    )?;
+
+    fixture()
+        .configure_global(|config| config["sandbox"] = json!(false))
+        .env("PATH", path)
+        .run(|case| async move {
+            let ordinary = case.user().new_session().await?;
+            let client = ordinary.client();
+            let workspace_id = ordinary
+                .snapshot()
+                .await?
+                .session
+                .workspace_id
+                .context("workspace id")?;
+            let created = client
+                .create_session_configured(CreateSessionParams {
+                    workspace_id,
+                    external_agent: Some(ExternalAgent::Antigravity),
+                    title: "ACP agy rewind".into(),
+                    profile: None,
+                    parent_id: None,
+                    auto_title: false,
+                    prompts: None,
+                })
+                .await?;
+            let user = case.user().attach_session(created.id).await?;
+
+            // Turn 1 and Turn 2 on initial native conversation.
+            let first_run = user.send("first prompt").await?;
+            first_run.wait_settled().await?.assert_succeeded()?;
+            let first_msg_id = first_run.receipt().message_id;
+
+            let second_run = user.send("second prompt").await?;
+            second_run.wait_settled().await?.assert_succeeded()?;
+            let second_msg_id = second_run.receipt().message_id;
+
+            // In-place rewind of Turn 2 must fork Antigravity natively before Turn 2
+            // (using Turn 1's step messageId) so Turn 2 is removed on the native side too.
+            let rewound = client
+                .command(agena_api::commands::Command::RewindSession(
+                    agena_api::commands::RewindSessionParams {
+                        session_id: created.id,
+                        at_message_id: second_msg_id,
+                        expected_version: None,
+                        mode: agena_api::commands::RewindMode::InPlace,
+                    },
+                ))
+                .await?;
+            ensure!(matches!(
+                rewound,
+                agena_api::commands::CommandResult::Execution(_)
+            ));
+
+            // Refreshing options (as the Web composer chips do after rewind) must not
+            // clobber the forked link or cause external_agent.resume_unavailable.
+            let _ = client.external_agent_options(created.id, None).await?;
+
+            // Sending the replacement message must succeed and resume the forked
+            // native conversation (`agy-conv-forked-1`).
+            let third_run = user
+                .send("replacement second prompt")
+                .await?
+                .wait_settled()
+                .await?;
+            third_run.assert_succeeded()?;
+            third_run.assert_assistant_text("REPLY[agy-conv-forked-1]:replacement second prompt")?;
+
+            let events: Vec<Value> = std::fs::read_to_string(&log_path)?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<_, _>>()?;
+            let fork_event = events
+                .iter()
+                .find(|ev| ev["method"] == "session/fork")
+                .context("expected session/fork during in-place rewind of Turn 2")?;
+            ensure!(
+                fork_event["forkMessageId"].as_str() == Some("step-1"),
+                "expected fork at Turn 1 step-1, got {fork_event:?}"
+            );
+
+            // Rewinding Turn 1 empties history (no prior fork cursor). Refreshing options
+            // and sending a brand-new message must also succeed without resume_unavailable.
+            let rewound_all = client
+                .command(agena_api::commands::Command::RewindSession(
+                    agena_api::commands::RewindSessionParams {
+                        session_id: created.id,
+                        at_message_id: first_msg_id,
+                        expected_version: None,
+                        mode: agena_api::commands::RewindMode::InPlace,
+                    },
+                ))
+                .await?;
+            ensure!(matches!(
+                rewound_all,
+                agena_api::commands::CommandResult::Execution(_)
+            ));
+            let _ = client.external_agent_options(created.id, None).await?;
+            let fresh_run = user.send("fresh start").await?.wait_settled().await?;
+            fresh_run.assert_succeeded()?;
+
+            Ok(())
+        })
+        .await
+}
+

@@ -335,6 +335,8 @@ pub struct ExternalAgentRewind {
     pub expected_membership: MembershipGeneration,
     pub expected_native: ExternalAgentLink,
     pub before: ExternalAgentForkCursor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_native_id: Option<String>,
 }
 
 /// User-facing state published by the native session.
@@ -1200,8 +1202,9 @@ impl SessionCommands {
         request: RequestId,
         session: SessionId,
         rewind: ExternalAgentRewind,
-    ) -> Result<()> {
-        self.0
+    ) -> Result<CommitReceipt<RewindResult>> {
+        let r = self
+            .0
             .command(
                 request,
                 KernelCommand::Truncate {
@@ -1211,7 +1214,13 @@ impl SessionCommands {
                 },
             )
             .await?;
-        Ok(())
+        match r.value {
+            Mutation::Rewind(value) => Ok(CommitReceipt {
+                position: r.position,
+                value: *value,
+            }),
+            _ => Err(unexpected()),
+        }
     }
     /// Soft-delete only an idle, unchanged, human-confirmed target.
     pub async fn delete_checked(

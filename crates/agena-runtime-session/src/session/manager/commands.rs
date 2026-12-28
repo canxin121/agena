@@ -849,15 +849,41 @@ impl SessionManager {
                     }
                     after = page.next;
                 }
-                let truncated = self
-                    .kernel()
-                    .sessions
-                    .truncate(RequestId::new(), session, message)
+                let native_rewind = self
+                    .try_fork_external_agent_for_rewind(session, message)
                     .await;
+                let truncated = if let Some(native) = native_rewind {
+                    match self
+                        .kernel()
+                        .sessions
+                        .rewind_external_agent(RequestId::new(), session, native)
+                        .await
+                    {
+                        Ok(rewound) => Ok(rewound),
+                        Err(error) => {
+                            tracing::debug!(
+                                %error,
+                                "fork-backed native rewind commit failed; falling back to local truncate"
+                            );
+                            self.kernel()
+                                .sessions
+                                .truncate(RequestId::new(), session, message)
+                                .await
+                        }
+                    }
+                } else {
+                    self.kernel()
+                        .sessions
+                        .truncate(RequestId::new(), session, message)
+                        .await
+                };
                 if truncated.is_ok() {
-                    // Truncation resets external_agent_link/resume in SQLite; close
-                    // any idle warm peer bound to the retracted native session.
+                    // Close any idle warm peer bound to the retracted native session,
+                    // and sync permissions if a new forked native session was linked.
                     self.close_idle_external_agent(session).await;
+                    if self.is_acp_scope() {
+                        self.sync_persisted_acp_session_permissions(session).await;
+                    }
                 }
                 truncated
             }

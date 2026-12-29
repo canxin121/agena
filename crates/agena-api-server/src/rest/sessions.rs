@@ -16,7 +16,7 @@ pub struct RemoveWorkingDirectoryQuery {
 
 /// HTTP handler listing additional working directories registered for a session.
 pub async fn list_working_directories(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
     AxumQuery(query): AxumQuery<WorkingDirectoriesQuery>,
 ) -> Result<axum::response::Response, ServerError> {
@@ -35,7 +35,7 @@ pub async fn list_working_directories(
 
 /// HTTP handler registering an additional working directory for a session.
 pub async fn register_working_directory(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
     Json(request): Json<agena_domain::RegisterSessionWorkingDirectory>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -49,7 +49,7 @@ pub async fn register_working_directory(
 
 /// HTTP handler removing a registered working directory from a session.
 pub async fn remove_working_directory(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
     AxumQuery(query): AxumQuery<RemoveWorkingDirectoryQuery>,
     body: Option<Json<agena_domain::RemoveSessionWorkingDirectory>>,
@@ -71,7 +71,7 @@ pub async fn remove_working_directory(
 
 /// HTTP handler listing persisted checkpoints recorded for a session.
 pub async fn list_session_checkpoints(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
 ) -> Result<impl IntoResponse, ServerError> {
     Ok(Json(
@@ -147,7 +147,7 @@ pub async fn discard_session_team_worktree(
 
 /// HTTP handler computing the file diff between the workspace and a session checkpoint.
 pub async fn get_session_checkpoint_diff(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, entry_id)): Path<(i64, i64)>,
 ) -> Result<impl IntoResponse, ServerError> {
     Ok(Json(

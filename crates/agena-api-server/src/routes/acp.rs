@@ -210,6 +210,45 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/sessions/{session_id}/attachments",
             post(rest::upload_session_file).layer(DefaultBodyLimit::max(72 * 1024 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/storage",
+            get(rest::session_storage),
+        )
+        .route(
+            "/sessions/{session_id}/storage/operation",
+            get(rest::session_storage_operation),
+        )
+        .route(
+            "/sessions/{session_id}/storage/preview",
+            post(rest::preview_session_storage).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/storage/cleanup",
+            post(rest::confirm_session_storage).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/schedules",
+            get(rest::list_session_schedules),
+        )
+        .route(
+            "/sessions/{session_id}/schedules/{schedule_id}",
+            axum::routing::patch(rest::set_session_schedule_paused)
+                .delete(rest::delete_session_schedule),
+        )
+        .route(
+            "/sessions/{session_id}/working-directories",
+            get(rest::list_working_directories)
+                .post(rest::register_working_directory)
+                .delete(rest::remove_working_directory),
+        )
+        .route(
+            "/sessions/{session_id}/checkpoints",
+            get(rest::list_session_checkpoints),
+        )
+        .route(
+            "/sessions/{session_id}/checkpoints/{entry_id}/diff",
+            get(rest::get_session_checkpoint_diff),
         );
     #[cfg(feature = "sse")]
     let router = router.route("/changes/stream", get(crate::sse::handler));

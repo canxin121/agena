@@ -1,13 +1,9 @@
 use agena_api::resource::ScheduledJobResource;
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::StatusCode,
-};
+use axum::{Json, extract::Path, http::StatusCode};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{AppState, error::ServerError};
+use crate::error::ServerError;
 
 #[derive(Deserialize)]
 /// JSON request body for pausing or resuming a session schedule.
@@ -17,7 +13,7 @@ pub struct SchedulePauseRequest {
 
 /// HTTP handler listing scheduled jobs bound to a session.
 pub async fn list_session_schedules(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session_id): Path<i64>,
     headers: axum::http::HeaderMap,
 ) -> Result<impl axum::response::IntoResponse, ServerError> {
@@ -38,7 +34,7 @@ pub async fn list_session_schedules(
 
 /// HTTP handler pausing or resuming a session schedule.
 pub async fn set_session_schedule_paused(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, schedule_id)): Path<(i64, Uuid)>,
     Json(request): Json<SchedulePauseRequest>,
 ) -> Result<Json<ScheduledJobResource>, ServerError> {
@@ -52,7 +48,7 @@ pub async fn set_session_schedule_paused(
 
 /// HTTP handler deleting a session schedule.
 pub async fn delete_session_schedule(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, schedule_id)): Path<(i64, Uuid)>,
 ) -> Result<StatusCode, ServerError> {
     state

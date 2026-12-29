@@ -14,7 +14,7 @@ pub async fn list_session_storage(
 
 /// HTTP handler returning storage usage details for a single session.
 pub async fn session_storage(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session): Path<i64>,
     AxumQuery(query): AxumQuery<SessionStorageDetailQuery>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -23,7 +23,7 @@ pub async fn session_storage(
 
 /// HTTP handler fetching status for a session storage cleanup operation.
 pub async fn session_storage_operation(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session): Path<i64>,
 ) -> Result<impl IntoResponse, ServerError> {
     json_http(state.service().session_storage_operation(session)).await
@@ -31,7 +31,7 @@ pub async fn session_storage_operation(
 
 /// HTTP handler previewing a session storage cleanup operation without mutating data.
 pub async fn preview_session_storage(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session): Path<i64>,
     Json(selection): Json<StorageSelection>,
 ) -> Result<impl IntoResponse, ServerError> {
@@ -40,7 +40,7 @@ pub async fn preview_session_storage(
 
 /// HTTP handler confirming and executing a previewed session storage cleanup operation.
 pub async fn confirm_session_storage(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path(session): Path<i64>,
     Json(confirmation): Json<ConfirmStorageCleanup>,
 ) -> Result<impl IntoResponse, ServerError> {

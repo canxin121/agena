@@ -8,3 +8,7 @@ export function isAcpSessionId(id: string | number | null | undefined): boolean 
 export function sessionApiPath(id: string | number): string {
   return `/api/v1/${isAcpSessionId(id) ? 'acp/' : ''}sessions/${encodeURIComponent(String(id))}`
 }
+
+export function sessionRoutePath(id: string | number | null | undefined): '/acp' | '/chat' {
+  return isAcpSessionId(id) ? '/acp' : '/chat'
+}

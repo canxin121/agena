@@ -1,3 +1,4 @@
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson, apiResponse } from '@/lib/api'
 
 export type McpAppDocument = {
@@ -64,7 +65,7 @@ export type McpAppViewReply =
   | { status: 'input'; answer: string | null }
 
 function appPath(sessionId: string, partId: string) {
-  return `/api/v1/sessions/${encodeURIComponent(sessionId)}/parts/${encodeURIComponent(partId)}/mcp-app`
+  return `${sessionApiPath(sessionId)}/parts/${encodeURIComponent(partId)}/mcp-app`
 }
 
 export function readMcpApp(sessionId: string, partId: string, signal: AbortSignal) {

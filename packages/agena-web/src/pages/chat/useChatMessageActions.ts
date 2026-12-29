@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { patchSessionIdInQuery } from '@/app/navigation/sessionQuery'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import { isEmbeddedWorkspacePaneContext } from '@/app/windowScope'
-import { isAcpSessionId } from '@/lib/acpSession'
+import { isAcpSessionId, sessionRoutePath } from '@/lib/acpSession'
 import type { JsonValue } from '@/types/json'
 import type { MessageEntry, Session } from '@/types/chat'
 import { attachmentLabel, attachmentLabelFromUrl } from '../../lib/attachmentLabels'
@@ -159,10 +159,11 @@ export function useChatMessageActions(opts: {
       }
       return
     }
+    const fallbackPath = sessionRoutePath(newId)
     if (isEmbeddedWorkspacePane) {
-      await router.replace({ path: '/chat', query: patchSessionIdInQuery(route.query, newId) })
+      await router.replace({ path: fallbackPath, query: patchSessionIdInQuery(route.query, newId) })
     } else {
-      await router.replace({ path: '/chat' })
+      await router.replace({ path: fallbackPath })
     }
     await chat.selectSession(newId)
   }

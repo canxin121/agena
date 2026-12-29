@@ -3,6 +3,7 @@ import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { useUiStore } from '@/stores/ui'
 import { patchSessionIdInQuery } from '@/app/navigation/sessionQuery'
+import { isAcpSessionId, sessionRoutePath } from '@/lib/acpSession'
 import { i18n } from '@/i18n'
 import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import { pickComposerFocusTarget } from '@/app/runtime/composerFocus'
@@ -61,8 +62,10 @@ export function installKeyboardShortcuts(): () => void {
       else {
         const sessionId = String(chat.selectedSessionId || '').trim()
         if (sessionId) {
-          if (ui.isCompactLayout) await router.push({ path: '/chat', query: { sessionId } })
-          else await workspaceNavigation.openWorkspaceLocation('chat', { query: { sessionId }, reuseExisting: true })
+          const path = sessionRoutePath(sessionId)
+          const tab = isAcpSessionId(sessionId) ? 'acp' : 'chat'
+          if (ui.isCompactLayout) await router.push({ path, query: { sessionId } })
+          else await workspaceNavigation.openWorkspaceLocation(tab, { path, query: { sessionId }, reuseExisting: true })
         } else {
           // A composer needs a real session. Preserve the workspace and enter the
           // session chooser, where both selecting and creating have native controls.

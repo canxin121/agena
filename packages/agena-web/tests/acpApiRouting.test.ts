@@ -10,6 +10,8 @@ import {
   readSessionStorage,
   readStorageOperation,
 } from '../src/features/sessionStorage/api'
+import { callMcpApp, openMcpAppView, readMcpApp } from '../src/features/mcpApps/api'
+import { sessionRoutePath } from '../src/lib/acpSession'
 
 const originalFetch = globalThis.fetch
 const NATIVE_SESSION_ID = '42'
@@ -94,6 +96,68 @@ describe('ACP session API routing', () => {
       ['GET', `/api/v1/acp/sessions/${ACP_SESSION_ID}/storage/operation`],
       ['POST', `/api/v1/acp/sessions/${ACP_SESSION_ID}/storage/preview`],
       ['POST', `/api/v1/acp/sessions/${ACP_SESSION_ID}/storage/cleanup`],
+    ])
+  })
+
+  test('sessionRoutePath maps native/invalid IDs to /chat and ACP IDs to /acp', () => {
+    expect(sessionRoutePath(NATIVE_SESSION_ID)).toBe('/chat')
+    expect(sessionRoutePath(42)).toBe('/chat')
+    expect(sessionRoutePath(null)).toBe('/chat')
+    expect(sessionRoutePath(undefined)).toBe('/chat')
+    expect(sessionRoutePath('not-a-number')).toBe('/chat')
+    expect(sessionRoutePath(ACP_SESSION_ID)).toBe('/acp')
+    expect(sessionRoutePath(Number(ACP_SESSION_ID))).toBe('/acp')
+  })
+
+  test('mcpApps api routes native session IDs to /api/v1/sessions/.../parts/.../mcp-app', async () => {
+    const requests = recordFetch({ view: 'v1' })
+    const controller = new AbortController()
+
+    await readMcpApp(NATIVE_SESSION_ID, 'part-1', controller.signal)
+    await callMcpApp(
+      NATIVE_SESSION_ID,
+      'part-1',
+      'rev-1',
+      { method: 'tools/list', params: {} },
+      controller.signal,
+    )
+    await openMcpAppView(
+      { sessionId: NATIVE_SESSION_ID, partId: 'part-1', revision: 'rev-1' },
+      [],
+      false,
+      controller.signal,
+    )
+
+    expect(requests.map((r) => [r.method, new URL(r.url, 'http://localhost').pathname])).toEqual([
+      ['GET', '/api/v1/sessions/42/parts/part-1/mcp-app'],
+      ['POST', '/api/v1/sessions/42/parts/part-1/mcp-app'],
+      ['POST', '/api/v1/sessions/42/parts/part-1/mcp-app/views'],
+    ])
+  })
+
+  test('mcpApps api routes ACP session IDs to /api/v1/acp/sessions/.../parts/.../mcp-app', async () => {
+    const requests = recordFetch({ view: 'v1' })
+    const controller = new AbortController()
+
+    await readMcpApp(ACP_SESSION_ID, 'part-1', controller.signal)
+    await callMcpApp(
+      ACP_SESSION_ID,
+      'part-1',
+      'rev-1',
+      { method: 'tools/list', params: {} },
+      controller.signal,
+    )
+    await openMcpAppView(
+      { sessionId: ACP_SESSION_ID, partId: 'part-1', revision: 'rev-1' },
+      [],
+      false,
+      controller.signal,
+    )
+
+    expect(requests.map((r) => [r.method, new URL(r.url, 'http://localhost').pathname])).toEqual([
+      ['GET', `/api/v1/acp/sessions/${ACP_SESSION_ID}/parts/part-1/mcp-app`],
+      ['POST', `/api/v1/acp/sessions/${ACP_SESSION_ID}/parts/part-1/mcp-app`],
+      ['POST', `/api/v1/acp/sessions/${ACP_SESSION_ID}/parts/part-1/mcp-app/views`],
     ])
   })
 })

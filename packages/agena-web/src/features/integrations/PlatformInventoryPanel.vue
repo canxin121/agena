@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { sessionRoutePath } from '@/lib/acpSession'
 import { useChatStore } from '@/stores/chat'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
 import { integrationApi, type PlatformInventory } from '@/lib/integrationApi'
@@ -179,7 +180,7 @@ defineExpose({ reload: load })
               </div>
               <ul v-if="room.sessions.length" class="mt-1 space-y-1 text-xs text-muted-foreground">
                 <li v-for="conversation in room.sessions" :key="conversation.session_id" class="flex flex-wrap gap-2">
-                  <RouterLink :to="`/chat?sessionId=${conversation.session_id}`" class="underline">
+                  <RouterLink :to="`${sessionRoutePath(conversation.session_id)}?sessionId=${conversation.session_id}`" class="underline">
                     {{ conversation.title || t('platforms.untitled') }}
                   </RouterLink>
                   <span v-if="conversation.thread">{{ t('platforms.thread', { thread: conversation.thread }) }}</span>

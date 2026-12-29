@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { sessionRoutePath } from '@/lib/acpSession'
 import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
 import AssistantPanel from '@/features/assistant/AssistantPanel.vue'
@@ -17,7 +18,7 @@ const source = computed(() => {
 async function openChat(id: number) {
   try {
     await chat.selectSession(String(id))
-    await router.push({ path: '/chat', query: { sessionId: String(id) } })
+    await router.push({ path: sessionRoutePath(id), query: { sessionId: String(id) } })
   } catch (e) {
     toasts.push('error', e instanceof Error ? e.message : String(e))
   }

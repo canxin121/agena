@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { sessionRoutePath } from '@/lib/acpSession'
 import { useChatStore } from '@/stores/chat'
 import { usePaneVisibility } from '@/composables/usePaneVisibility'
 import Button from '@/components/ui/Button.vue'
@@ -131,7 +132,7 @@ async function apply() {
 async function openSession(id: number) {
   try {
     await chat.selectSession(String(id))
-    await router.push({ path: '/chat', query: { sessionId: String(id) } })
+    await router.push({ path: sessionRoutePath(id), query: { sessionId: String(id) } })
   } catch (e) {
     fail(e)
   }
@@ -316,7 +317,7 @@ onBeforeUnmount(() => {
             <RouterLink
               v-if="event.session_id"
               class="mt-2 text-xs underline"
-              :to="{ path: '/chat', query: { sessionId: String(event.session_id) } }"
+              :to="{ path: sessionRoutePath(event.session_id), query: { sessionId: String(event.session_id) } }"
               data-testid="integration-event-session"
             >
               {{ t('assistant.openChat') }}

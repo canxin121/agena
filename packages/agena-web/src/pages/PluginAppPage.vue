@@ -10,6 +10,7 @@ import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import { useUiStore } from '@/stores/ui'
 import { useChatStore } from '@/stores/chat'
 import { useToastsStore } from '@/stores/toasts'
+import { isAcpSessionId, sessionApiPath, sessionRoutePath } from '@/lib/acpSession'
 import { apiJson, apiUrl } from '@/lib/api'
 import { usePluginWebCatalog } from '@/features/pluginWeb/catalog'
 import { TELEGRAM_PAGE_ID, TELEGRAM_PLUGIN_ID } from '@/features/pluginWeb/hub'
@@ -142,7 +143,7 @@ async function updateTelegramQuery(patch: Record<string, string>) {
 }
 async function openTelegramSession(id: number) {
   try {
-    const session = await apiJson<{ owner_bot_id?: string | null }>('/api/v1/sessions/' + id)
+    const session = await apiJson<{ owner_bot_id?: string | null }>(sessionApiPath(id))
     if (session.owner_bot_id) {
       await navigation.openWorkspaceLocation('bot', {
         path: '/bot',
@@ -150,8 +151,8 @@ async function openTelegramSession(id: number) {
         matchKeys: ['botId', 'sessionId'],
       })
     } else {
-      await navigation.openWorkspaceLocation('chat', {
-        path: '/chat',
+      await navigation.openWorkspaceLocation(isAcpSessionId(id) ? 'acp' : 'chat', {
+        path: sessionRoutePath(id),
         query: { sessionId: String(id) },
         matchKeys: ['sessionId'],
       })

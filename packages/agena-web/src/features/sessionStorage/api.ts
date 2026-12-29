@@ -1,3 +1,4 @@
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson, apiUrl } from '@/lib/api'
 
 export type StorageScope = 'project' | 'bot' | 'deleted'
@@ -106,7 +107,7 @@ export interface StoragePreview {
 }
 
 function sessionUrl(id: string, action = '') {
-  return apiUrl(`/api/v1/sessions/${encodeURIComponent(id)}/storage${action}`)
+  return apiUrl(`${sessionApiPath(id)}/storage${action}`)
 }
 
 function post(body: object, signal?: AbortSignal): RequestInit {

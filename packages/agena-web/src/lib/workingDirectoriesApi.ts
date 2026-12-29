@@ -1,3 +1,4 @@
+import { sessionApiPath } from './acpSession'
 import { apiJson } from './api'
 
 export type SessionWorkingDirectoryAccess = 'inherit' | 'readonly' | 'readwrite'
@@ -189,7 +190,7 @@ export async function fetchSessionWorkingDirectories(
   signal?: AbortSignal,
 ): Promise<SessionWorkingDirectoriesView> {
   const payload = await apiJson<unknown>(
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/working-directories?detailed=true`,
+    `${sessionApiPath(sessionId)}/working-directories?detailed=true`,
     signal ? { signal } : undefined,
   )
   return normalizeWorkingDirectoriesView(payload)
@@ -201,7 +202,7 @@ export async function registerSessionWorkingDirectory(
   access: SessionWorkingDirectoryAccess = 'inherit',
 ): Promise<SessionWorkingDirectoryRegistration> {
   const payload = await apiJson<Record<string, unknown>>(
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/working-directories`,
+    `${sessionApiPath(sessionId)}/working-directories`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -224,7 +225,7 @@ export async function removeSessionWorkingDirectory(
   path: string,
 ): Promise<SessionWorkingDirectoryRemoval> {
   const payload = await apiJson<Record<string, unknown>>(
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/working-directories`,
+    `${sessionApiPath(sessionId)}/working-directories`,
     {
       method: 'DELETE',
       headers: { 'content-type': 'application/json' },

@@ -108,5 +108,5 @@ watch(tabsOpen, (open) => {
       @open="openPage"
     />
   </SessionChip>
-  <SessionSchedules v-if="!isAcpSessionId(sessionId)" v-model:open="schedulesOpen" :session-id="sessionId" />
+  <SessionSchedules v-model:open="schedulesOpen" :session-id="sessionId" />
 </template>

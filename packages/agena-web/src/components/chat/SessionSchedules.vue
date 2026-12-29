@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { RiCalendarScheduleLine } from '@remixicon/vue'
 import Button from '@/components/ui/Button.vue'
 import SessionChip from './SessionChip.vue'
+import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson, apiResponse } from '@/lib/api'
 import { conditionalJson } from '@/lib/conditionalJson'
 import {
@@ -39,8 +40,8 @@ const pending = ref('')
 const limit = ref(20)
 const visibility = useDocumentVisibility()
 const enabled = computed(() => visibility.value !== 'hidden' && (pane?.isVisible.value ?? true))
-const endpoint = `/api/v1/sessions/${encodeURIComponent(props.sessionId)}/schedules`
-const resource = `session:${props.sessionId}:schedules`
+const endpoint = computed(() => `${sessionApiPath(props.sessionId)}/schedules`)
+const resource = computed(() => `session:${props.sessionId}:schedules`)
 const lifecycle = new AbortController()
 let mutation = 0
 
@@ -64,13 +65,15 @@ const caption = computed(() => {
 
 const reader = createRevalidator(
   async () => {
-    const scope = captureResourceObservation(resource).scope
+    const activeResource = resource.value
+    const activeEndpoint = endpoint.value
+    const scope = captureResourceObservation(activeResource).scope
     const revision = mutation
     try {
       const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)])
-      if (schedules.value) await checkResourceVersions([resource], signal)
-      const rows = await conditionalJson<Schedule[]>(resource, endpoint, { signal })
-      if (!signal.aborted && scope === captureResourceObservation(resource).scope && revision === mutation) {
+      if (schedules.value) await checkResourceVersions([activeResource], signal)
+      const rows = await conditionalJson<Schedule[]>(activeResource, activeEndpoint, { signal })
+      if (!signal.aborted && scope === captureResourceObservation(activeResource).scope && revision === mutation) {
         schedules.value = rows
         error.value = ''
       }
@@ -82,10 +85,14 @@ const reader = createRevalidator(
   { intervalMs: 500, retryMs: 5000, enabled: () => enabled.value && !pending.value },
 )
 watch(
-  enabled,
-  (value, _, cleanup) => {
+  [enabled, resource],
+  ([value, activeResource], [, previousResource], cleanup) => {
+    if (previousResource && previousResource !== activeResource) {
+      schedules.value = undefined
+      error.value = ''
+    }
     if (!value) return
-    cleanup(subscribeResource(resource, () => reader.invalidate(100)))
+    cleanup(subscribeResource(activeResource, () => reader.invalidate(100)))
     reader.invalidate(0)
   },
   { immediate: true },
@@ -99,13 +106,15 @@ async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete')
   pending.value = schedule.id
   error.value = ''
   ++mutation
-  const scope = captureResourceObservation(resource).scope
+  const activeResource = resource.value
+  const activeEndpoint = endpoint.value
+  const scope = captureResourceObservation(activeResource).scope
   try {
-    const url = `${endpoint}/${encodeURIComponent(schedule.id)}`
+    const url = `${activeEndpoint}/${encodeURIComponent(schedule.id)}`
     const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)])
     if (action === 'delete') {
       await apiResponse(url, { method: 'DELETE', signal })
-      if (!signal.aborted && scope === captureResourceObservation(resource).scope) {
+      if (!signal.aborted && scope === captureResourceObservation(activeResource).scope) {
         schedules.value = schedules.value?.filter((item) => item.id !== schedule.id)
         if (!schedules.value?.length) open.value = false
       }
@@ -116,11 +125,11 @@ async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete')
         headers: { 'Content-Type': 'application/json' },
         signal,
       })
-      if (!signal.aborted && scope === captureResourceObservation(resource).scope) {
+      if (!signal.aborted && scope === captureResourceObservation(activeResource).scope) {
         schedules.value = schedules.value?.map((item) => (item.id === updated.id ? updated : item))
       }
     }
-    if (scope === captureResourceObservation(resource).scope) invalidateResources([resource], 'mutation')
+    if (scope === captureResourceObservation(activeResource).scope) invalidateResources([activeResource], 'mutation')
   } catch (cause) {
     if (!lifecycle.signal.aborted) error.value = cause instanceof Error ? cause.message : String(cause)
   } finally {

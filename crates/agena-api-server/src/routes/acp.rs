@@ -249,6 +249,38 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/sessions/{session_id}/checkpoints/{entry_id}/diff",
             get(rest::get_session_checkpoint_diff),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app",
+            get(rest::get_mcp_app_document)
+                .post(rest::request_mcp_app)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/{catalog}/changes",
+            get(rest::watch_mcp_app_catalog),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/views",
+            post(rest::open_mcp_app_view).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}",
+            axum::routing::put(rest::update_mcp_app_view)
+                .delete(rest::close_mcp_app_view)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls",
+            get(rest::poll_mcp_app_view_calls),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/calls/{call}",
+            post(rest::reply_mcp_app_view_call).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/parts/{part_id}/mcp-app/views/{view}/server",
+            post(rest::request_mcp_app_server).layer(DefaultBodyLimit::max(128 * 1024)),
         );
     #[cfg(feature = "sse")]
     let router = router.route("/changes/stream", get(crate::sse::handler));

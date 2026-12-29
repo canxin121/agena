@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 /// HTTP handler returning the authenticated HTML document and initial payload for an MCP App.
 pub async fn get_mcp_app_document(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id)): Path<(i64, i64)>,
 ) -> Result<impl IntoResponse, ServerError> {
     let document = state
@@ -20,7 +20,7 @@ pub async fn get_mcp_app_document(
 
 /// HTTP handler executing a guest-initiated MCP App request.
 pub async fn request_mcp_app(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id)): Path<(i64, i64)>,
     headers: HeaderMap,
     Json(request): Json<McpAppRequest>,
@@ -35,7 +35,7 @@ pub async fn request_mcp_app(
 
 /// HTTP handler executing a server-scoped MCP App request (tool call, resource, sampling, or task).
 pub async fn request_mcp_app_server(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
     headers: HeaderMap,
     Json(request): Json<McpAppServerRequest>,
@@ -57,7 +57,7 @@ pub struct McpAppCatalogQuery {
 
 /// HTTP handler awaiting an MCP App tool or resource catalog revision change.
 pub async fn watch_mcp_app_catalog(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, catalog)): Path<(i64, i64, McpAppCatalog)>,
     AxumQuery(query): AxumQuery<McpAppCatalogQuery>,
     headers: HeaderMap,
@@ -77,7 +77,7 @@ pub async fn watch_mcp_app_catalog(
 
 /// HTTP handler opening a new authenticated MCP App view.
 pub async fn open_mcp_app_view(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id)): Path<(i64, i64)>,
     headers: HeaderMap,
     Json(publication): Json<McpAppViewPublication>,
@@ -92,7 +92,7 @@ pub async fn open_mcp_app_view(
 
 /// HTTP handler updating tools or metadata published by an open MCP App view.
 pub async fn update_mcp_app_view(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
     headers: HeaderMap,
     Json(publication): Json<McpAppViewPublication>,
@@ -109,7 +109,7 @@ pub async fn update_mcp_app_view(
 
 /// HTTP handler closing an open MCP App view.
 pub async fn close_mcp_app_view(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ServerError> {
@@ -127,7 +127,7 @@ pub struct McpAppViewCallsQuery {
 
 /// HTTP handler polling pending host-to-guest tool calls for an MCP App view.
 pub async fn poll_mcp_app_view_calls(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, view)): Path<(i64, i64, Uuid)>,
     AxumQuery(query): AxumQuery<McpAppViewCallsQuery>,
     headers: HeaderMap,
@@ -144,7 +144,7 @@ pub async fn poll_mcp_app_view_calls(
 
 /// HTTP handler submitting a guest response for a polled MCP App view call.
 pub async fn reply_mcp_app_view_call(
-    State(state): State<AppState>,
+    crate::state::SessionScope(state): crate::state::SessionScope,
     Path((session_id, part_id, view, call)): Path<(i64, i64, Uuid, Uuid)>,
     headers: HeaderMap,
     Json(reply): Json<McpAppToolReply>,

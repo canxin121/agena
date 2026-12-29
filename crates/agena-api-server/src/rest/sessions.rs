@@ -1264,3 +1264,21 @@ pub async fn take_queued_message(
             .await?,
     ))
 }
+
+/// HTTP handler removing a queued user message and steering the active run with it immediately.
+pub async fn steer_queued_message(
+    crate::state::SessionScope(state): crate::state::SessionScope,
+    Path((session_id, execution_id)): Path<(i64, uuid::Uuid)>,
+    Json(request): Json<TakeQueuedMessageRequest>,
+) -> Result<impl IntoResponse, ServerError> {
+    Ok(Json(
+        state
+            .application()
+            .steer_queued_message(
+                request.request_id,
+                session_id,
+                agena_domain::ExecutionId(execution_id),
+            )
+            .await?,
+    ))
+}

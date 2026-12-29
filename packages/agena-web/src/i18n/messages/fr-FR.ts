@@ -1447,6 +1447,7 @@ export default {
         resume: 'Reprendre',
         pause: 'Mettre en pause',
         clear: 'Vider la file',
+        steerNow: 'Intervenir maintenant',
         recall: 'Rappeler dans l’éditeur',
         edit: 'Modifier le message en attente',
         editHint: 'Modifiez le texte et les pièces jointes. L’enregistrement conserve sa place dans la file.',

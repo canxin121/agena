@@ -280,6 +280,8 @@ const {
   queueBusy,
   queueStopChoiceOpen,
   queueAction,
+  canSteerQueuedMessage,
+  steerQueuedMessage,
   recallQueuedMessage,
   keepQueueStopped,
   sessionUsage,
@@ -1129,6 +1131,8 @@ const mobileHeaderSubtitle = computed(() => {
                     :paused="queuePaused"
                     :busy="queueBusy"
                     :stop-choice-open="queueStopChoiceOpen"
+                    :can-steer-first="canSteerQueuedMessage"
+                    @steer="steerQueuedMessage($event)"
                     @recall="recallQueuedMessage($event)"
                     @remove="queueAction('remove', $event)"
                     @clear="queueAction('clear')"

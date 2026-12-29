@@ -1458,6 +1458,21 @@ export async function deleteQueuedMessage(sessionId: string, executionId: string
   return state
 }
 
+/** POST /api/v1/{acp/}sessions/{id}/queue/{execution_id}/steer — steer active run immediately with a queued message. */
+export async function steerQueuedMessage(sessionId: string, executionId: string): Promise<AgenaExecutionState> {
+  const scope = sessionRoutingScope()
+  const state = await apiJson<AgenaExecutionState>(
+    `${sessionApiPath(sessionId)}/queue/${encodeURIComponent(executionId)}/steer`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ request_id: crypto.randomUUID() }),
+    },
+  )
+  reconcileSessionMutation(sessionId, 'execution', scope)
+  return state
+}
+
 /** Conditional backend queue mutations; clients never dispatch pending items. */
 
 export async function updateMessageQueue(

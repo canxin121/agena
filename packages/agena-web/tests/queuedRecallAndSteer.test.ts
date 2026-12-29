@@ -307,6 +307,50 @@ describe('chat.steerMessage with multimodal ComposerDocument parts', () => {
     expect(requests[0]?.url.endsWith('/api/v1/sessions/7/steer')).toBe(true)
     expect(requests[0]?.body).toEqual({ document: [{ type: 'text', text: 'change direction' }] })
   })
+
+  test('steers the first queued message immediately for both native and ACP sessions', async () => {
+    const requests: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+    const acpSessionId = String(2 ** 52 + 19)
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/queue/') && url.endsWith('/steer')) {
+        requests.push({
+          url,
+          method: init?.method ?? 'GET',
+          body: typeof init?.body === 'string' ? JSON.parse(init.body) : {},
+        })
+      }
+      const isAcp = url.includes('/api/v1/acp/')
+      const executionState: AgenaExecutionState = {
+        session: {
+          id: isAcp ? Number(acpSessionId) : 42,
+          version: 2,
+          workspace_id: 1,
+          state: { kind: 'running', data: {} },
+        },
+        control_version: 9,
+        queued_messages: [],
+        pending_interactions: [],
+      }
+      return new Response(JSON.stringify(executionState), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const chat = useChatStore()
+    await chat.steerQueuedMessage('42', 'exec-native-1')
+    await chat.steerQueuedMessage(acpSessionId, 'exec-acp-1')
+
+    expect(requests).toHaveLength(2)
+    expect(requests[0]?.url.endsWith('/api/v1/sessions/42/queue/exec-native-1/steer')).toBe(true)
+    expect(requests[0]?.method).toBe('POST')
+    expect(typeof requests[0]?.body.request_id).toBe('string')
+    expect(requests[1]?.url.endsWith(`/api/v1/acp/sessions/${acpSessionId}/queue/exec-acp-1/steer`)).toBe(true)
+    expect(requests[1]?.method).toBe('POST')
+    expect(typeof requests[1]?.body.request_id).toBe('string')
+  })
 })
 
 describe('queue chip i18n coverage', () => {
@@ -334,6 +378,7 @@ describe('queue chip i18n coverage', () => {
       expect(i18n.global.t('chat.page.queue.chipLabelPaused', { count: 3 })).toContain('3')
       expect(i18n.global.t('chat.page.queue.pausedStatus')).not.toBe('chat.page.queue.pausedStatus')
       expect(i18n.global.t('chat.page.queue.recall')).not.toBe('chat.page.queue.recall')
+      expect(i18n.global.t('chat.page.queue.steerNow')).not.toBe('chat.page.queue.steerNow')
     }
   })
 })

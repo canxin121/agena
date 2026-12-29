@@ -1009,6 +1009,19 @@ impl AgenaClient {
         .await
     }
 
+    /// Removes a queued user message and immediately steers the active run with it.
+    pub async fn steer_queued_message(
+        &self,
+        session_id: i64,
+        execution_id: agena_domain::ExecutionId,
+    ) -> Result<SessionExecutionResource, ClientError> {
+        self.post_json(
+            &Self::session_path(session_id, &format!("/queue/{execution_id}/steer")),
+            serde_json::json!({"request_id": agena_domain::CommandId::new()}),
+        )
+        .await
+    }
+
     /// Fetches a queued message payload for editing.
     pub async fn queued_message_for_edit(
         &self,

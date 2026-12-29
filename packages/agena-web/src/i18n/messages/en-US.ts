@@ -2522,6 +2522,7 @@ export default {
         resume: 'Resume queue',
         pause: 'Pause queue',
         clear: 'Clear queue',
+        steerNow: 'Steer now',
         recall: 'Recall to composer',
         edit: 'Edit queued message',
         editHint: 'Edit text and attachments. Saving keeps this message in the same queue position.',

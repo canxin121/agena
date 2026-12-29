@@ -307,6 +307,10 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::take_queued_message),
         )
         .route(
+            "/api/v1/sessions/{session_id}/queue/{execution_id}/steer",
+            post(rest::steer_queued_message),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/queue/pause",
             post(rest::set_message_queue_paused),
         )

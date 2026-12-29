@@ -272,6 +272,8 @@ export type ChatPageViewContext = {
   queueBusy: MaybeRef<boolean>
   queueStopChoiceOpen: MaybeRef<boolean>
   queueAction: (action: 'pause' | 'resume' | 'clear' | 'remove', executionId?: string) => Promise<void>
+  canSteerQueuedMessage: ComputedRef<boolean>
+  steerQueuedMessage: (executionId: string) => Promise<void>
   recallQueuedMessage: (executionId: string) => Promise<void>
   keepQueueStopped: () => void
   showComposerStopAction: MaybeRef<boolean>

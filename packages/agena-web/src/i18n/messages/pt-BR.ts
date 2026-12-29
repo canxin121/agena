@@ -1428,6 +1428,7 @@ export default {
         resume: 'Retomar fila',
         pause: 'Pausar fila',
         clear: 'Limpar fila',
+        steerNow: 'Intervir agora',
         recall: 'Trazer de volta ao compositor',
         edit: 'Editar mensagem na fila',
         editHint: 'Edite o texto e os anexos. Ao salvar, a posição na fila é mantida.',

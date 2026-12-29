@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RiArrowGoBackLine, RiDeleteBinLine, RiListOrdered2 } from '@remixicon/vue'
+import { RiArrowGoBackLine, RiCornerDownRightLine, RiDeleteBinLine, RiListOrdered2 } from '@remixicon/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
@@ -13,8 +13,10 @@ const props = defineProps<{
   paused?: boolean
   busy?: boolean
   stopChoiceOpen?: boolean
+  canSteerFirst?: boolean
 }>()
 const emit = defineEmits<{
+  steer: [executionId: string]
   recall: [executionId: string]
   remove: [executionId: string]
   clear: []
@@ -58,6 +60,12 @@ watch(
 function handleOpenChange(value: boolean) {
   open.value = value
   if (!value && props.stopChoiceOpen) emit('keepStopped')
+}
+
+function handleSteer(executionId: string) {
+  if (!executionId) return
+  open.value = false
+  emit('steer', executionId)
 }
 
 function handleRecall(executionId: string) {
@@ -153,6 +161,17 @@ function handleKeepStopped() {
             {{ message.preview || t('chat.page.queue.loading') }}
           </p>
           <div class="flex shrink-0 items-center gap-0.5">
+            <IconButton
+              v-if="index === 0 && canSteerFirst"
+              data-steer-queued-first
+              class="h-6 w-6 text-primary hover:text-primary"
+              :tooltip="t('chat.page.queue.steerNow')"
+              :aria-label="t('chat.page.queue.steerNow')"
+              :disabled="busy || !message.executionId || !sessionId"
+              @click="handleSteer(message.executionId)"
+            >
+              <RiCornerDownRightLine class="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
             <IconButton
               class="h-6 w-6"
               :tooltip="t('chat.page.queue.recall')"

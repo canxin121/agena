@@ -1795,6 +1795,20 @@ async function queueAction(action: 'pause' | 'resume' | 'clear' | 'remove', exec
   }
 }
 
+async function steerQueuedMessage(executionId: string) {
+  const sid = chat.selectedSessionId
+  if (!sid || !executionId || queueBusy.value || !canSteerQueuedMessage.value) return
+  queueBusy.value = true
+  try {
+    await chat.steerQueuedMessage(sid, executionId)
+    stoppedQueueSessionId.value = null
+  } catch (error) {
+    toasts.push('error', error instanceof Error ? error.message : String(error))
+  } finally {
+    queueBusy.value = false
+  }
+}
+
 async function recallQueuedMessage(executionId: string) {
   const sid = chat.selectedSessionId
   if (!sid || !executionId || queueBusy.value) return
@@ -2078,6 +2092,10 @@ const canSteerActiveRun = computed(
     showComposerStopAction.value &&
     Boolean(draft.value.trim() || attachedFiles.value.length > 0 || pendingAttachments.value.length > 0) &&
     !sending.value,
+)
+
+const canSteerQueuedMessage = computed(
+  () => !acpSessionStatus.isReadOnly.value && showComposerStopAction.value && !sending.value,
 )
 
 const externalAgentSuggestions = computed(
@@ -3556,6 +3574,8 @@ const viewCtx = {
   queueBusy,
   queueStopChoiceOpen,
   queueAction,
+  canSteerQueuedMessage,
+  steerQueuedMessage,
   recallQueuedMessage,
   keepQueueStopped,
   sessionUsage,

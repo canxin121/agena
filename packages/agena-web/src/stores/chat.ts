@@ -2397,6 +2397,16 @@ const useChatStoreDefinition = defineStore('chat', () => {
     }
   }
 
+  async function steerQueuedMessage(sid: string, executionId: string) {
+    const generation = transcriptCacheGeneration
+    try {
+      const state = await chatApi.steerQueuedMessage(sid, executionId)
+      if (applyExecutionResource(state, generation)) await reconcileExecutionParts(sid)
+    } finally {
+      reconcileExecutionAfterWrite(sid)
+    }
+  }
+
   async function updateMessageQueue(sid: string, action: 'pause' | 'resume' | 'clear') {
     const generation = transcriptCacheGeneration
     try {
@@ -2885,6 +2895,7 @@ const useChatStoreDefinition = defineStore('chat', () => {
     sessionIsBusy,
     editQueuedMessage,
     deleteQueuedMessage,
+    steerQueuedMessage,
     updateMessageQueue,
     sendText,
     sendMessage,

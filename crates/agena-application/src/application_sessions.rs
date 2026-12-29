@@ -809,6 +809,48 @@ impl Application {
         Ok(document.clone())
     }
 
+    /// Atomically removes an unclaimed queued user message and immediately
+    /// delivers it as mid-run steering input (for both native and external-agent
+    /// sessions), falling back to a normal turn if the active run finished in
+    /// the meantime.
+    pub async fn steer_queued_message(
+        &self,
+        request: agena_domain::CommandId,
+        session_id: i64,
+        execution: ExecutionId,
+    ) -> Result<SessionExecutionResource, ApplicationError> {
+        let session = crate::kernel_session_id(session_id)?;
+        let kernel = self.session_kernel()?;
+        let view = kernel
+            .reader
+            .execution(session, execution)
+            .await
+            .map_err(crate::kernel_error)?;
+        let entry = kernel
+            .reader
+            .entry(session, view.message_id)
+            .await
+            .map_err(crate::kernel_error)?;
+        let agena_storage::kernel::EntryPayload::User { document, .. } = &entry.payload else {
+            return Err(ApplicationError::bad_request(
+                "The queued input is not a user message.",
+            ));
+        };
+        let document = document.clone();
+        crate::session::validate_input_document(&document)?;
+        let commands = self.session_execution_services()?.commands.clone();
+        kernel
+            .sessions
+            .cancel_queued(request, session, execution)
+            .await
+            .map_err(crate::kernel_error)?;
+        commands
+            .steer_input(session_id, document)
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
+        self.session_execution_resource(session_id).await
+    }
+
     /// Pauses or resumes automatic draining of a session's message queue.
     pub async fn set_message_queue_paused(
         &self,

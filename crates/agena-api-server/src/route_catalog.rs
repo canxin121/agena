@@ -333,6 +333,7 @@
 //! | POST | `/api/v1/sessions/{session_id}/btw` | `ask_btw()` |
 //! | GET,PUT,DELETE | `/api/v1/sessions/{session_id}/queue/{execution_id}` | `queued_message_for_edit()`, `edit_queued_message()`, `delete_queued_message()` |
 //! | POST | `/api/v1/sessions/{session_id}/queue/{execution_id}/take` | `take_queued_message()` |
+//! | POST | `/api/v1/sessions/{session_id}/queue/{execution_id}/steer` | `steer_queued_message()` |
 //! | POST | `/api/v1/sessions/{session_id}/queue/pause` | `set_message_queue_paused()` |
 //! | POST | `/api/v1/sessions/{session_id}/queue/clear` | `clear_message_queue()` |
 //! | POST | `/api/v1/sessions/{session_id}/cancel` | `cancel_run()` |
@@ -431,6 +432,7 @@
 //! | POST | `/sessions/{session_id}/cancel` | `cancel_run()` |
 //! | GET,PUT,DELETE | `/sessions/{session_id}/queue/{execution_id}` | `queued_message_for_edit()`, `edit_queued_message()`, `delete_queued_message()` |
 //! | POST | `/sessions/{session_id}/queue/{execution_id}/take` | `take_queued_message()` |
+//! | POST | `/sessions/{session_id}/queue/{execution_id}/steer` | `steer_queued_message()` |
 //! | POST | `/sessions/{session_id}/queue/pause` | `set_message_queue_paused()` |
 //! | POST | `/sessions/{session_id}/queue/clear` | `clear_message_queue()` |
 //! | POST | `/sessions/{session_id}/user-input-replies` | `reply_user_input()` |

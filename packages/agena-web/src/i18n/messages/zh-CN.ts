@@ -2468,6 +2468,7 @@ export default {
         resume: '恢复发送',
         pause: '暂停队列',
         clear: '清空队列',
+        steerNow: '立即插话',
         recall: '撤回到输入框',
         edit: '编辑待发消息',
         editHint: '可修改文字和附件。保存后仍保留这条消息原来的排队位置。',

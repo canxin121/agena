@@ -2259,6 +2259,7 @@ export default {
         resume: 'Reanudar cola',
         pause: 'Pausar cola',
         clear: 'Vaciar cola',
+        steerNow: 'Intervenir ahora',
         recall: 'Devolver al compositor',
         edit: 'Editar mensaje en cola',
         editHint: 'Edita el texto y los adjuntos. Al guardar se conserva su posición en la cola.',

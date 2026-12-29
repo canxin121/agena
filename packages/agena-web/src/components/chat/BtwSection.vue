@@ -29,7 +29,10 @@ import { useToastsStore } from '@/stores/toasts'
 import { useUiStore } from '@/stores/ui'
 import type { MessageEntry, MessageFold } from '@/types/chat'
 
-const props = defineProps<{ sessionId: string }>()
+const props = defineProps<{
+  sessionId: string
+  portalTarget?: HTMLElement | null
+}>()
 const { t } = useI18n()
 const btw = useBtwStore()
 const chat = useChatStoreUnscoped()
@@ -230,11 +233,16 @@ function handleComposerKeydown(event: KeyboardEvent) {
   }
 }
 
+const dialogRef = ref<HTMLElement | null>(null)
+
 function handleWindowKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && state.value?.expanded) {
-    event.preventDefault()
-    btw.minimize(props.sessionId)
-  }
+  if (event.key !== 'Escape' || !state.value?.expanded) return
+  const container = dialogRef.value || props.portalTarget
+  const target = event.target instanceof Node ? event.target : null
+  const active = document.activeElement instanceof Node ? document.activeElement : null
+  if (container && !container.contains(target) && !container.contains(active)) return
+  event.preventDefault()
+  btw.minimize(props.sessionId)
 }
 
 onMounted(() => {
@@ -273,17 +281,19 @@ onBeforeUnmount(() => {
     </span>
   </button>
 
-  <Teleport to="body">
+  <Teleport v-if="portalTarget" :to="portalTarget">
     <div
       v-if="state && state.expanded"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-background/50 p-2 backdrop-blur-[2px] sm:p-6"
+      ref="dialogRef"
+      tabindex="-1"
+      class="absolute inset-0 z-30 flex items-center justify-center bg-background/50 p-2 backdrop-blur-[2px] outline-none sm:p-4"
       role="dialog"
-      aria-modal="true"
+      aria-modal="false"
       :aria-label="t('chat.btw.title')"
       @mousedown.self="btw.minimize(sessionId)"
     >
       <section
-        class="flex h-[min(82vh,780px)] w-[min(880px,calc(100vw-1rem))] max-w-full flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl"
+        class="flex h-[min(86%,780px)] w-full max-w-[880px] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl"
       >
         <!-- Header -->
         <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-3.5 py-2.5 sm:px-4">

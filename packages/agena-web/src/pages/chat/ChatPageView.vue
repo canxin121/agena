@@ -1177,6 +1177,7 @@ const mobileHeaderSubtitle = computed(() => {
                     v-if="chat.selectedSessionId && btw.sessions.has(chat.selectedSessionId)"
                     :key="chat.selectedSessionId + ':btw'"
                     :session-id="chat.selectedSessionId"
+                    :portal-target="pageRef"
                   />
                 </template>
                 <template #overlay>

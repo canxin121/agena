@@ -211,3 +211,17 @@ describe('Session-backed /btw support (native + ACP)', () => {
     expect(answers).toEqual([{ text: 'answer', done: true }])
   })
 })
+
+test('BtwSection renders inside tab portalTarget instead of global body overlay', () => {
+  const { readFileSync } = require('node:fs')
+  const btwSrc = readFileSync(new URL('../src/components/chat/BtwSection.vue', import.meta.url), 'utf8')
+  const chatViewSrc = readFileSync(new URL('../src/pages/chat/ChatPageView.vue', import.meta.url), 'utf8')
+
+  expect(btwSrc).not.toContain('<Teleport to="body">')
+  expect(btwSrc).toContain('<Teleport v-if="portalTarget" :to="portalTarget">')
+  expect(btwSrc).toContain('absolute inset-0 z-30')
+  expect(btwSrc).not.toContain('fixed inset-0 z-50')
+  expect(btwSrc).not.toContain('100vw')
+  expect(btwSrc).toContain('!container.contains(target) && !container.contains(active)')
+  expect(chatViewSrc).toContain(':portal-target="pageRef"')
+})

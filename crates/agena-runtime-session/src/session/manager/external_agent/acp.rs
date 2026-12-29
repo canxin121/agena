@@ -2298,16 +2298,65 @@ impl AcpClient {
         // in-flight prompt steers separately from immediate-ack steering RPCs so
         // callers are released on dispatch instead of blocking/timing out.
         let mut antigravity_prompt_steers: HashMap<u64, super::RequestId> = HashMap::new();
+        let mut pending_antigravity_preempt_steers: VecDeque<(u64, super::RequestId, Value)> =
+            VecDeque::new();
+        let mut antigravity_preempting = false;
+        let mut active_root_tool_calls: HashSet<String> = HashSet::new();
+        let mut antigravity_active_subagents = false;
         const MAX_ALIVE_SUBAGENT_SILENCE: Duration = Duration::from_secs(1800);
         // Requests and updates share the transcript mutex. Let request tasks
         // make progress while the stream loop records updates.
         loop {
-            let steering_pending =
-                !steering_requests.is_empty() || !antigravity_prompt_steers.is_empty();
             let original_prompt_awaiting = self
                 .active_request
                 .as_ref()
                 .is_some_and(|request| request.awaiting_reply);
+            if antigravity_preempting
+                && !original_prompt_awaiting
+                && antigravity_prompt_steers.is_empty()
+            {
+                antigravity_preempting = false;
+                v1_result = None;
+                if let Some((turn, _root)) = turn {
+                    while let Some((request_id, steer_id, params)) =
+                        pending_antigravity_preempt_steers.pop_front()
+                    {
+                        if let Err(error) = self
+                            .write(
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request_id,
+                                    "method": "session/prompt",
+                                    "params": params,
+                                }),
+                                cancel,
+                            )
+                            .await
+                        {
+                            record_steer_error_notice(
+                                turn,
+                                super::RequestId::new(),
+                                error.to_string(),
+                            )
+                            .await?;
+                            if self.incomplete_write {
+                                return Err(error);
+                            }
+                            continue;
+                        }
+                        steer_boundary.on_steer_dispatched();
+                        prompt_started_at = std::time::SystemTime::now();
+                        antigravity_last_real_progress = Instant::now();
+                        if let Some(inactivity) = &mut inactivity {
+                            inactivity.record();
+                        }
+                        antigravity_prompt_steers.insert(request_id, steer_id);
+                    }
+                }
+            }
+            let steering_pending = !steering_requests.is_empty()
+                || !antigravity_prompt_steers.is_empty()
+                || !pending_antigravity_preempt_steers.is_empty();
             if v2
                 && let Some(result) = prompt
                     .as_mut()
@@ -2367,6 +2416,9 @@ impl AcpClient {
                             "toolCallId": tool_call_id,
                             "status": "completed",
                         });
+                        if read_session == root {
+                            update_active_root_tool_calls(&mut active_root_tool_calls, &synthetic);
+                        }
                         if let Some(inactivity) = &mut inactivity {
                             inactivity.observe_update(read_session == root, &synthetic);
                         }
@@ -2387,8 +2439,13 @@ impl AcpClient {
                         Some((_, receiver)) => receiver.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if steering_requests.len() + antigravity_prompt_steers.len() < 8
-                    && (v1_result.is_none() || !antigravity_prompt_steers.is_empty()) =>
+                }, if steering_requests.len()
+                    + antigravity_prompt_steers.len()
+                    + pending_antigravity_preempt_steers.len()
+                    < 8
+                    && (v1_result.is_none()
+                        || !antigravity_prompt_steers.is_empty()
+                        || !pending_antigravity_preempt_steers.is_empty()) =>
                 {
                     if request.answer.is_closed() {
                         continue;
@@ -2444,6 +2501,57 @@ impl AcpClient {
                         params["idempotencyKey"] = json!(request.id.to_string());
                     } else if steer_method == "_session/steering" {
                         params["_meta"] = json!({"steering":{"idleBehavior":"promptRequired"}});
+                    }
+                    let mcp_busy = self
+                        .mcp_activity
+                        .as_ref()
+                        .is_some_and(|progress| progress.activity.borrow().active > 0);
+                    let can_preempt_stream = should_preempt_antigravity_stream_for_steer(
+                        antigravity_prompt_steer,
+                        original_prompt_awaiting || !antigravity_prompt_steers.is_empty(),
+                        !active_root_tool_calls.is_empty(),
+                        !self.pending.is_empty(),
+                        mcp_busy,
+                        antigravity_active_subagents,
+                    );
+                    if can_preempt_stream {
+                        if !antigravity_preempting {
+                            if let Err(error) = self
+                                .write(
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "session/cancel",
+                                        "params": {"sessionId": root},
+                                    }),
+                                    cancel,
+                                )
+                                .await
+                            {
+                                let stream_broken = self.incomplete_write;
+                                let _ = request
+                                    .answer
+                                    .send(Err(AppError::Internal(error.to_string())));
+                                if stream_broken {
+                                    return Err(error);
+                                }
+                                continue;
+                            }
+                            antigravity_preempting = true;
+                        }
+                        finalize_steer_segment(turn).await?;
+                        record_steer_notice(turn, request.id, request.summary_text()).await?;
+                        prompt_started_at = std::time::SystemTime::now();
+                        antigravity_last_real_progress = Instant::now();
+                        if let Some(inactivity) = &mut inactivity {
+                            inactivity.record();
+                        }
+                        pending_antigravity_preempt_steers.push_back((
+                            request_id,
+                            request.id,
+                            params,
+                        ));
+                        let _ = request.answer.send(Ok(steering::SteerAttempt::Delivered));
+                        continue;
                     }
                     let send = self.write(
                         &json!({"jsonrpc":"2.0", "id": request_id, "method": steer_method, "params": params}),
@@ -2562,6 +2670,8 @@ impl AcpClient {
                 }, if antigravity_poll.is_some() => {
                     if let (Some(bridge), Some((turn, root))) = (antigravity_bridge.as_mut(), turn) {
                         let polled = bridge.poll();
+                        antigravity_active_subagents =
+                            polled.has_alive_subagents || !polled.active_children.is_empty();
                         turn.update_antigravity_children(polled.active_children);
                         let has_updates = !polled.updates.is_empty();
                         if polled.disk_progress || has_updates {
@@ -2845,6 +2955,9 @@ impl AcpClient {
                             session: root,
                             ..
                         } => {
+                            if session == *root {
+                                update_active_root_tool_calls(&mut active_root_tool_calls, &update);
+                            }
                             if session == *root
                                 && matches!(
                                     update["sessionUpdate"].as_str(),
@@ -2853,6 +2966,8 @@ impl AcpClient {
                                 && let Some(bridge) = antigravity_bridge.as_mut()
                             {
                                 let polled = bridge.poll();
+                                antigravity_active_subagents =
+                                    polled.has_alive_subagents || !polled.active_children.is_empty();
                                 turn.update_antigravity_children(polled.active_children);
                                 if polled.disk_progress || !polled.updates.is_empty() {
                                     antigravity_last_real_progress = Instant::now();
@@ -2972,11 +3087,15 @@ impl AcpClient {
                     unreachable!("steering reply without prompt")
                 };
                 if let Some(error) = message.get("error") {
+                    if antigravity_preempting && error["code"].as_i64() == Some(-32800) {
+                        continue;
+                    }
                     let err = self.peer_error("steering", error);
                     record_steer_error_notice(turn, super::RequestId::new(), err.to_string())
                         .await?;
                     if !original_prompt_awaiting
                         && antigravity_prompt_steers.is_empty()
+                        && pending_antigravity_preempt_steers.is_empty()
                         && v1_result.is_none()
                     {
                         return Err(err);
@@ -3030,6 +3149,13 @@ impl AcpClient {
                 inactivity.record();
             }
             if let Some(error) = message.get("error") {
+                if antigravity_preempting
+                    && method == "session/prompt"
+                    && error["code"].as_i64() == Some(-32800)
+                {
+                    v1_result = None;
+                    continue;
+                }
                 self.finish_interactions(replies, cancel).await?;
                 if let Some((turn, _)) = turn
                     && method == "session/prompt"
@@ -4067,6 +4193,42 @@ async fn apply_native_session_update(
     }
 }
 
+fn should_preempt_antigravity_stream_for_steer(
+    antigravity_prompt_steer: bool,
+    has_in_flight_prompt: bool,
+    has_active_root_tool_calls: bool,
+    has_pending_interactions: bool,
+    mcp_busy: bool,
+    has_active_subagents: bool,
+) -> bool {
+    antigravity_prompt_steer
+        && has_in_flight_prompt
+        && !has_active_root_tool_calls
+        && !has_pending_interactions
+        && !mcp_busy
+        && !has_active_subagents
+}
+
+fn update_active_root_tool_calls(active: &mut HashSet<String>, update: &Value) {
+    if !matches!(
+        update["sessionUpdate"].as_str(),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return;
+    }
+    let Some(tool_call_id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if matches!(
+        update["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    ) {
+        active.remove(tool_call_id);
+    } else {
+        active.insert(tool_call_id.to_owned());
+    }
+}
+
 async fn finalize_steer_segment(turn: &ExternalTurn) -> Result<(), AppError> {
     let mut transcript = turn.transcript.lock().await;
     transcript.flush_messages(turn).await?;
@@ -4672,5 +4834,55 @@ mod path_tests {
         // Busy/409 is never retryable even on v2 or before side effects.
         assert!(!should_retry_prompt(true, false, &busy, 1, 2, false));
         assert!(!should_retry_prompt(false, false, &busy, 1, 2, false));
+    }
+    #[test]
+    fn antigravity_steer_preempts_only_during_idle_tool_model_stream() {
+        assert!(should_preempt_antigravity_stream_for_steer(
+            true, true, false, false, false, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            false, true, false, false, false, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            true, false, false, false, false, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            true, true, true, false, false, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            true, true, false, true, false, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            true, true, false, false, true, false,
+        ));
+        assert!(!should_preempt_antigravity_stream_for_steer(
+            true, true, false, false, false, true,
+        ));
+    }
+
+    #[test]
+    fn active_root_tool_calls_tracks_lifecycle_updates() {
+        let mut active = HashSet::new();
+        update_active_root_tool_calls(
+            &mut active,
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "in_progress"}),
+        );
+        assert!(active.contains("call_1"));
+        update_active_root_tool_calls(
+            &mut active,
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"}),
+        );
+        assert!(active.is_empty());
+
+        update_active_root_tool_calls(
+            &mut active,
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "call_2"}),
+        );
+        assert!(active.contains("call_2"));
+        update_active_root_tool_calls(
+            &mut active,
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_2", "status": "failed"}),
+        );
+        assert!(active.is_empty());
     }
 }

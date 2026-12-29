@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import { validateMarkdownLink } from '../../lib/markdown'
-import { protectFileLinkDestinations } from '../../lib/markdownPlugins'
+import { protectFileLinkDestinations, repairNestedCodeFences } from '../../lib/markdownPlugins'
 import { parseInlineDocument, inlineDocumentMarkdown, type InlineDocument } from './model'
 
 export type InlineUiReferences = Record<string, InlineDocument>
@@ -25,17 +25,18 @@ export function validInlineReference(value: unknown): value is string {
  * Only this syntax is active; other spellings remain ordinary text. */
 export function splitInlineReferences(content: string, streaming = false): InlineTextSegment[] {
   if (!content.includes('inline-ui')) return [{ kind: 'markdown', key: 'text:0', content }]
-  const lines = content.split('\n'),
+  const normalized = repairNestedCodeFences(content, { streaming })
+  const lines = normalized.split('\n'),
     offsets = [0]
   for (const line of lines) offsets.push(offsets[offsets.length - 1]! + line.length + 1)
   const segments: InlineTextSegment[] = []
   let previous = 0,
     count = 0
-  for (const token of parser.parse(content, {})) {
+  for (const token of parser.parse(normalized, {})) {
     if (token.level !== 0 || !token.map) continue
     const [from, to] = token.map
     const start = offsets[from]!,
-      end = Math.min(offsets[to]!, content.length)
+      end = Math.min(offsets[to]!, normalized.length)
     let next: InlineTextSegment | null = null
     if (token.type === 'fence' && token.info.trim() === 'inline-ui' && token.markup.startsWith('`')) {
       const closing = /^ {0,3}(`{3,})[ \t]*\r?$/.exec(lines[to - 1] || '')
@@ -47,20 +48,20 @@ export function splitInlineReferences(content: string, streaming = false): Inlin
       else if (
         !closed &&
         streaming &&
-        end === content.length &&
+        end === normalized.length &&
         new TextEncoder().encode(token.content).byteLength <= 512
       )
         next = { kind: 'pending-reference', key: `pending:${start}` }
     }
     if (!next) continue
     if (start > previous)
-      segments.push({ kind: 'markdown', key: `text:${previous}`, content: content.slice(previous, start) })
+      segments.push({ kind: 'markdown', key: `text:${previous}`, content: normalized.slice(previous, start) })
     segments.push(next)
     previous = end
     if (++count >= MAX_INLINE_REFERENCES) break
   }
-  if (previous < content.length || !segments.length)
-    segments.push({ kind: 'markdown', key: `text:${previous}`, content: content.slice(previous) })
+  if (previous < normalized.length || !segments.length)
+    segments.push({ kind: 'markdown', key: `text:${previous}`, content: normalized.slice(previous) })
   return segments
 }
 
@@ -105,6 +106,6 @@ export function expandInlineReferences(
  * synthetic definitions (which could leak into an unfinished code block). */
 export function inlineMarkdownReferences(content: string): Record<string, { href: string; title: string }> {
   const environment: { references?: Record<string, { href: string; title: string }> } = {}
-  parser.parse(protectFileLinkDestinations(content), environment)
+  parser.parse(protectFileLinkDestinations(repairNestedCodeFences(content)), environment)
   return environment.references || {}
 }

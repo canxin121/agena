@@ -1324,7 +1324,7 @@ onBeforeUnmount(() => {
           :class="[
             showToc
               ? 'opacity-100'
-              : 'opacity-60 hover:opacity-100 focus-within:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100',
+              : 'oc-hover-actions opacity-60 hover:opacity-100 focus-within:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100',
           ]"
           ref="tocMenuRef"
           @keydown="onTocKeydown"

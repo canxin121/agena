@@ -969,4 +969,104 @@ describe('useChatTranscriptVim regression fixes', () => {
 
     app.unmount()
   })
+
+  it('does not jump back to historical messages when continuing to wheel at the bottom or top edge', async () => {
+    const { doc } = setupMockDom()
+    const dom = buildTranscriptDom(doc)
+
+    // Simulate a tall scrollable transcript where part-1 is far up in history
+    // and part-2 is visible at the bottom.
+    dom.scroll.scrollHeight = 5000
+    dom.scroll.clientHeight = 460
+    dom.scroll.scrollTop = 4540
+    dom.part1.rect = makeRect(10, -4000, 760, 24)
+    dom.part2.rect = makeRect(10, 440, 760, 24)
+
+    const enabled = ref(true)
+    const pageRef = ref<HTMLElement | null>(dom.page as unknown as HTMLElement)
+    const scrollEl = ref<HTMLElement | null>(dom.scroll as unknown as HTMLElement)
+    const composerRef = ref<ComposerExpose | null>(dom.composerExpose)
+    const searchInputRef = ref<HTMLInputElement | null>(null)
+
+    let vim!: ReturnType<typeof useChatTranscriptVim>
+    const app = noopRenderer.createApp(
+      defineComponent({
+        setup() {
+          vim = useChatTranscriptVim({
+            enabled,
+            pageRef,
+            scrollEl,
+            composerRef,
+            searchInputRef,
+            selectedSessionId: computed(() => 's1'),
+            renderBlocks: computed<RenderBlock[]>(() => []),
+            draft: ref(''),
+            clearComposer: () => {},
+            canAbort: computed(() => false),
+            abortRun: () => {},
+            toggleHelp: () => {},
+            openPlan: () => {},
+            togglePart: () => {},
+            isPartExpanded: () => false,
+            toasts: { push() {} },
+          })
+          return () => null
+        },
+      }),
+    )
+
+    app.mount({})
+    await nextTick()
+    await nextTick()
+
+    // Leave the logical cursor on an offscreen historical message (e.g. after
+    // continuous scrolling before scroll-follow rAF flushes, or after INSERT-mode scrolling).
+    vim.selectNode('part-1')
+    expect(vim.activeNodeKey.value).toBe('part-1')
+
+    // Queue a scroll event without flushing rAF, then continue wheeling down at the bottom edge.
+    dom.scroll.dispatch('scroll', {}, false)
+    let downPrevented = false
+    dom.scroll.dispatch(
+      'wheel',
+      {
+        deltaY: 120,
+        preventDefault() {
+          downPrevented = true
+        },
+      },
+      false,
+    )
+
+    expect(downPrevented).toBe(true)
+    expect(dom.scroll.scrollTop).toBe(4540)
+    expect(vim.activeNodeKey.value).toBe('part-2')
+
+    // Mirror case: at the top edge with cursor stuck far below, wheeling up must
+    // stay at the top and snap the cursor to the first visible entry instead of jumping down.
+    dom.scroll.scrollTop = 0
+    dom.part1.rect = makeRect(10, 50, 760, 24)
+    dom.part2.rect = makeRect(10, 4500, 760, 24)
+    vim.selectNode('part-2')
+    expect(vim.activeNodeKey.value).toBe('part-2')
+
+    dom.scroll.dispatch('scroll', {}, false)
+    let upPrevented = false
+    dom.scroll.dispatch(
+      'wheel',
+      {
+        deltaY: -120,
+        preventDefault() {
+          upPrevented = true
+        },
+      },
+      false,
+    )
+
+    expect(upPrevented).toBe(true)
+    expect(dom.scroll.scrollTop).toBe(0)
+    expect(vim.activeNodeKey.value).toBe('part-1')
+
+    app.unmount()
+  })
 })

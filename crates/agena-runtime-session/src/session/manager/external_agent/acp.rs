@@ -470,10 +470,11 @@ pub(super) enum OpenPurpose {
     RetryPrompt,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ResumeRejection {
     Missing,
     Unsupported,
+    PeerError,
 }
 
 impl OpeningMessages {
@@ -1590,11 +1591,22 @@ impl AcpClient {
                             return Err(error);
                         }
                         Err(error) => {
-                            tracing::debug!(%error, %method, "could not reopen external agent session");
+                            tracing::warn!(
+                                agent = self.agent.id(),
+                                session_id = previous,
+                                %method,
+                                rejection = ?replacements.resume_rejection,
+                                %error,
+                                "could not reopen external agent session"
+                            );
                             match replacements.resume_rejection {
                                 Some(ResumeRejection::Missing) => missing_previous = true,
                                 Some(ResumeRejection::Unsupported) => {}
-                                None => return Err(AppError::ExternalAgentResumeUnavailable),
+                                Some(ResumeRejection::PeerError)
+                                    if method == "session/resume" && capabilities.load => {}
+                                Some(ResumeRejection::PeerError) | None => {
+                                    return Err(AppError::ExternalAgentResumeUnavailable);
+                                }
                             }
                         }
                     }
@@ -3051,7 +3063,7 @@ impl AcpClient {
                             Some(ResumeRejection::Missing)
                         }
                         Some(-32601) => Some(ResumeRejection::Unsupported),
-                        _ => None,
+                        _ => Some(ResumeRejection::PeerError),
                     };
                 }
                 if matches!(method, "session/close" | "session/delete")

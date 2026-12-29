@@ -889,3 +889,46 @@ mark[data-agena-search-active='true'] {
   background: oklch(var(--ring) / 0.52);
   outline: 1px solid oklch(var(--ring) / 0.78);
 }
+
+/*
+  Unlayered touch/mobile action visibility overrides.
+  In Tailwind CSS v4, @layer utilities (such as opacity-0, max-w-0, pointer-events-none,
+  and lg:opacity-0) always override @layer components regardless of selector specificity.
+  Keeping these rules unlayered guarantees hover-revealed actions remain visible and
+  tappable on touchscreens and mobile devices.
+*/
+:root.touch-pointer [data-oc-list-item-frame] .oc-list-item-actions,
+:root.device-mobile [data-oc-list-item-frame] .oc-list-item-actions,
+:root.mobile-pointer [data-oc-list-item-frame] .oc-list-item-actions {
+  max-width: 100%;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:root.touch-pointer .oc-vscode-row-actions,
+:root.device-mobile .oc-vscode-row-actions,
+:root.mobile-pointer .oc-vscode-row-actions,
+:root.touch-pointer .oc-hover-actions,
+:root.device-mobile .oc-hover-actions,
+:root.mobile-pointer .oc-hover-actions,
+:root.touch-pointer .oc-git-branch-actions > *,
+:root.device-mobile .oc-git-branch-actions > *,
+:root.mobile-pointer .oc-git-branch-actions > * {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  [data-oc-list-item-frame] .oc-list-item-actions {
+    max-width: 100%;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .oc-vscode-row-actions,
+  .oc-hover-actions,
+  .oc-git-branch-actions > * {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

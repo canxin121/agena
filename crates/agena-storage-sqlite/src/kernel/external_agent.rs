@@ -730,6 +730,7 @@ const CONTINUITY_SELECT_COLS: &str = "e.id,e.kind,e.generation,e.round_id,
     COALESCE(e.message_id,e.id) AS message_id,
     COALESCE((SELECT p.purpose FROM agena_execution_purposes p WHERE p.execution_id=e.execution_id),'message') AS execution_purpose,
     COALESCE(f.execution_phase,CASE WHEN e.kind='user' THEN latest.phase END,orig_a.phase) AS execution_phase,
+    orig_a.phase AS orig_execution_phase,
     CASE WHEN f.entry_id IS NOT NULL THEN f.execution_started
          ELSE EXISTS(SELECT 1 FROM agena_attempts prior WHERE prior.execution_id=e.execution_id AND prior.started_at_ms IS NOT NULL)
     END AS ever_started,
@@ -803,6 +804,9 @@ pub(super) async fn scan_round_continuity(
         last_non_notice_id: Option<EntryId>,
         hash_unstructured: Sha256,
         hash_structured: Sha256,
+        msg_sig_unstructured: Option<[u8; 32]>,
+        msg_sig_structured: Option<[u8; 32]>,
+        last_own_round_output: Option<EntryId>,
         hash_pending_current: Sha256,
         hash_pending_prior: Option<Sha256>,
         prev_seen: bool,
@@ -868,7 +872,12 @@ pub(super) async fn scan_round_continuity(
             let msg_id = EntryId::try_from(msg_id_raw).map_err(storage)?;
             let execution_phase: ExecutionPhase = decode(&encode(&execution_phase_str)?)?;
 
-            if id == self.message || self.unobserved_deliveries.contains(&id_raw) {
+            if id == self.message {
+                self.round_inputs.push(id);
+            } else if self.unobserved_deliveries.contains(&id_raw) {
+                if let Some(output_id) = self.last_own_round_output.take() {
+                    self.round_inputs.push(output_id);
+                }
                 self.round_inputs.push(id);
             }
 
@@ -911,7 +920,13 @@ pub(super) async fn scan_round_continuity(
             let revision =
                 EntryRevision::try_from(row.try_get::<i64, _>("revision").map_err(storage)?)
                     .map_err(storage)?;
-            let is_structured: bool = row.try_get::<i64, _>("is_structured").map_err(storage)? != 0;
+            if self.saw_message
+                && id != self.message
+                && msg_id == self.message
+                && round_id.is_some()
+            {
+                self.last_own_round_output = Some(id);
+            }
 
             let payload = match kind {
                 "user" => {
@@ -964,8 +979,11 @@ pub(super) async fn scan_round_continuity(
                 _ => Some(revision),
             };
             let rev_structured = match payload {
-                EntryPayload::User { .. } => None,
-                EntryPayload::Text { .. } | EntryPayload::Reasoning { .. } if is_structured => None,
+                EntryPayload::User { .. }
+                | EntryPayload::Text { .. }
+                | EntryPayload::Reasoning { .. }
+                | EntryPayload::Tool { .. }
+                | EntryPayload::Interaction { .. } => None,
                 _ => Some(revision),
             };
             Self::update_hash(
@@ -984,6 +1002,10 @@ pub(super) async fn scan_round_continuity(
                 rev_structured,
                 &payload,
             )?;
+            if id == self.message {
+                self.msg_sig_unstructured = Some(self.hash_unstructured.clone().finalize().into());
+                self.msg_sig_structured = Some(self.hash_structured.clone().finalize().into());
+            }
             Self::update_hash(
                 &mut self.hash_pending_current,
                 id,
@@ -1008,7 +1030,11 @@ pub(super) async fn scan_round_continuity(
             {
                 if id == prior.message {
                     self.prev_seen = true;
-                    self.prev_phase_ok = execution_phase == ExecutionPhase::Succeeded;
+                    let orig_execution_phase: Option<&str> = row
+                        .try_get("orig_execution_phase")
+                        .map_err(storage)?;
+                    self.prev_phase_ok = execution_phase == ExecutionPhase::Succeeded
+                        || orig_execution_phase == Some("succeeded");
                     let sig: [u8; 32] = if prior.incarnation.is_some() {
                         self.hash_structured.clone().finalize().into()
                     } else {
@@ -1018,13 +1044,12 @@ pub(super) async fn scan_round_continuity(
                 } else if self.prev_seen && id != self.message {
                     let follows = round_id == Some(prior.round)
                         || (msg_id == prior.message && round_id.is_some())
-                        || (kind == "user"
-                            && matches!(
-                                execution_phase,
-                                ExecutionPhase::Failed
-                                    | ExecutionPhase::Cancelled
-                                    | ExecutionPhase::Interrupted
-                            ));
+                        || matches!(
+                            execution_phase,
+                            ExecutionPhase::Failed
+                                | ExecutionPhase::Cancelled
+                                | ExecutionPhase::Interrupted
+                        );
                     if !follows {
                         self.prev_after_ok = false;
                     }
@@ -1042,13 +1067,12 @@ pub(super) async fn scan_round_continuity(
                     }
                 } else if self.pend_seen && id != self.message {
                     let follows = round_id == Some(prior.round)
-                        || (kind == "user"
-                            && matches!(
-                                execution_phase,
-                                ExecutionPhase::Failed
-                                    | ExecutionPhase::Cancelled
-                                    | ExecutionPhase::Interrupted
-                            ));
+                        || matches!(
+                            execution_phase,
+                            ExecutionPhase::Failed
+                                | ExecutionPhase::Cancelled
+                                | ExecutionPhase::Interrupted
+                        );
                     if !follows {
                         self.pend_after_ok = false;
                     }
@@ -1073,6 +1097,9 @@ pub(super) async fn scan_round_continuity(
         last_non_notice_id: None,
         hash_unstructured: Sha256::new(),
         hash_structured: Sha256::new(),
+        msg_sig_unstructured: None,
+        msg_sig_structured: None,
+        last_own_round_output: None,
         hash_pending_current: Sha256::new(),
         hash_pending_prior: pending
             .filter(|prior| prior.message != message)
@@ -1140,8 +1167,12 @@ pub(super) async fn scan_round_continuity(
         }
     }
 
-    let resume_signature_unstructured: [u8; 32] = state.hash_unstructured.finalize().into();
-    let resume_signature_structured: [u8; 32] = state.hash_structured.finalize().into();
+    let resume_signature_unstructured: [u8; 32] = state
+        .msg_sig_unstructured
+        .unwrap_or_else(|| state.hash_unstructured.finalize().into());
+    let resume_signature_structured: [u8; 32] = state
+        .msg_sig_structured
+        .unwrap_or_else(|| state.hash_structured.finalize().into());
     let pending_signature: [u8; 32] = state.hash_pending_current.finalize().into();
     let is_last = state.last_non_notice_id == Some(message);
     let can_resume_previous = is_last
@@ -1152,6 +1183,23 @@ pub(super) async fn scan_round_continuity(
                 && state.prev_sig_ok
                 && state.prev_after_ok
         });
+    if let Some(prior) = state.previous
+        && !can_resume_previous
+        && prior.message != message
+    {
+        tracing::warn!(
+            session_id = session.get(),
+            message_id = message.get(),
+            prior_message = prior.message.get(),
+            is_last,
+            prev_seen = state.prev_seen,
+            prev_phase_ok = state.prev_phase_ok,
+            prev_sig_ok = state.prev_sig_ok,
+            prev_after_ok = state.prev_after_ok,
+            has_incarnation = prior.incarnation.is_some(),
+            "external agent round continuity rejected previous resume"
+        );
+    }
     let can_resume_pending = is_last
         && state.pending.is_some_and(|prior| {
             if prior.message == message {

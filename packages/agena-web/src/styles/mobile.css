@@ -49,6 +49,14 @@
   :root.device-mobile[data-oc-keyboard-open='true'] .oc-bottom-nav {
     display: none !important;
   }
+
+  :root.device-mobile[data-oc-keyboard-open='true'] main {
+    padding-bottom: 0px !important;
+  }
+
+  :root.device-mobile[data-oc-keyboard-open='true'] .ios-keyboard-safe-area {
+    padding-bottom: 0px !important;
+  }
 }
 
 /* Standard safe-area env() wiring (iOS Safari + Android Chromium/PWA). */

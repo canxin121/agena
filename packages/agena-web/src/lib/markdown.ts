@@ -19,6 +19,7 @@ import {
   applyMathTablePipeProtection,
   applyTaskLists,
   protectFileLinkDestinations,
+  repairNestedCodeFences,
 } from '@/lib/markdownPlugins'
 import { mediaKindFromHref } from '@/lib/workspaceLinks'
 
@@ -343,18 +344,27 @@ md.core.ruler.push('add_heading_ids', (state) => {
 
 export type MarkdownReferences = Record<string, { href: string; title: string }>
 
+function renderMarkdownWithOptions(
+  content: string,
+  labels?: Partial<MarkdownUiLabels>,
+  references?: MarkdownReferences,
+  streaming = false,
+): string {
+  currentLabels = { ...DEFAULT_LABELS, ...(labels || {}) }
+  try {
+    const normalized = protectFileLinkDestinations(repairNestedCodeFences(String(content ?? ''), { streaming }))
+    return md.render(normalized, references ? { references: { ...references } } : {})
+  } finally {
+    currentLabels = DEFAULT_LABELS
+  }
+}
+
 export function renderMarkdown(
   content: string,
   labels?: Partial<MarkdownUiLabels>,
   references?: MarkdownReferences,
 ): string {
-  currentLabels = { ...DEFAULT_LABELS, ...(labels || {}) }
-  try {
-    const normalized = protectFileLinkDestinations(String(content ?? ''))
-    return md.render(normalized, references ? { references: { ...references } } : {})
-  } finally {
-    currentLabels = DEFAULT_LABELS
-  }
+  return renderMarkdownWithOptions(content, labels, references, false)
 }
 
 /** Cache complete top-level blocks while reparsing the last two blocks.
@@ -387,14 +397,15 @@ export class MarkdownStreamRenderer {
       this.committedOffset = 0
       this.stable = []
       this.parsedBytes += content.length
-      return [renderMarkdown(content, labels)]
+      return [renderMarkdownWithOptions(content, labels, undefined, true)]
     }
     const tail = content.slice(this.committedOffset)
     this.parsedBytes += tail.length
     currentLabels = { ...DEFAULT_LABELS, ...(labels || {}) }
     try {
       const environment = {}
-      const tokens = md.parse(tail, environment)
+      const normalizedTail = protectFileLinkDestinations(repairNestedCodeFences(tail, { streaming: true }))
+      const tokens = md.parse(normalizedTail, environment)
       const blocks = tokens.flatMap((token, index) =>
         token.level === 0 && token.nesting >= 0 && token.map ? [{ token, index }] : [],
       )
@@ -421,7 +432,7 @@ export class MarkdownStreamRenderer {
 // Convert markdown into plain text for reasoning parts.
 // We intentionally drop fenced/code blocks and images to avoid noisy UI.
 export function stripMarkdownToText(content: string): string {
-  const src = protectFileLinkDestinations(String(content ?? ''))
+  const src = protectFileLinkDestinations(repairNestedCodeFences(String(content ?? '')))
   if (!src.trim()) return ''
 
   const tokens = md.parse(src, {})

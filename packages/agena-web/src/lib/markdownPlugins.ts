@@ -73,6 +73,186 @@ function isClosingFence(line: string, fence: { marker: string; len: number }): b
   return len >= fence.len && rest.slice(indent + len).trim() === ''
 }
 
+const NESTABLE_FENCE_LANGS = new Set([
+  '',
+  'markdown',
+  'md',
+  'mkd',
+  'mdown',
+  'mdx',
+  'text',
+  'txt',
+  'plain',
+  'prompt',
+])
+
+const STREAMING_NESTABLE_FENCE_LANGS = new Set(['markdown', 'md', 'mkd', 'mdown', 'mdx'])
+
+type ParsedFenceLine = {
+  blockquotePrefix: string
+  prefix: string
+  marker: '`' | '~'
+  len: number
+  info: string
+  lang: string
+  isClosing: boolean
+  rawRest: string
+}
+
+function parseFenceLine(line: string): ParsedFenceLine | null {
+  const rest = stripBlockquotePrefix(line)
+  const blockquotePrefix = line.slice(0, line.length - rest.length)
+  let indent = 0
+  while (indent < rest.length && rest.charCodeAt(indent) === 0x20) indent++
+  if (indent > 3) return null
+  const marker = rest[indent]
+  if (marker !== '`' && marker !== '~') return null
+  let len = 0
+  while (indent + len < rest.length && rest[indent + len] === marker) len++
+  if (len < 3) return null
+  const rawRest = rest.slice(indent + len)
+  const info = rawRest.trim()
+  if (marker === '`' && info.includes('`')) return null
+  const lang = (info.split(/\s+/, 1)[0] || '').toLowerCase()
+  return {
+    blockquotePrefix,
+    prefix: line.slice(0, blockquotePrefix.length + indent),
+    marker,
+    len,
+    info,
+    lang,
+    isClosing: info === '',
+    rawRest,
+  }
+}
+
+function hasUnclosedCommonMarkFence(lines: string[], startIndex: number): boolean {
+  let open: { blockquotePrefix: string; marker: '`' | '~'; len: number } | null = null
+  for (let i = startIndex; i < lines.length; i++) {
+    const parsed = parseFenceLine(lines[i]!)
+    if (!parsed) continue
+    if (open) {
+      if (
+        parsed.isClosing &&
+        parsed.blockquotePrefix === open.blockquotePrefix &&
+        parsed.marker === open.marker &&
+        parsed.len >= open.len
+      ) {
+        open = null
+      }
+      continue
+    }
+    open = {
+      blockquotePrefix: parsed.blockquotePrefix,
+      marker: parsed.marker,
+      len: parsed.len,
+    }
+  }
+  return open !== null
+}
+
+/** Upgrade outer container fences (e.g. ```markdown) to a longer delimiter when
+ * they wrap nested same-length language-tagged fences (e.g. ```bash ... ```),
+ * preventing CommonMark from prematurely closing the outer block on the first
+ * inner closing fence and leaving a dangling empty code block at the end. */
+export function repairNestedCodeFences(markdown: string, options?: { streaming?: boolean }): string {
+  if (!markdown || (!markdown.includes('```') && !markdown.includes('~~~'))) return markdown
+
+  const lines = markdown.split('\n')
+  const streaming = options?.streaming === true
+  let changed = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const outer = parseFenceLine(lines[i]!)
+    if (!outer) continue
+
+    if (!NESTABLE_FENCE_LANGS.has(outer.lang)) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const candidate = parseFenceLine(lines[j]!)
+        if (
+          candidate &&
+          candidate.isClosing &&
+          candidate.blockquotePrefix === outer.blockquotePrefix &&
+          candidate.marker === outer.marker &&
+          candidate.len >= outer.len
+        ) {
+          i = j
+          break
+        }
+        if (j === lines.length - 1) i = j
+      }
+      continue
+    }
+
+    const innerStack: number[] = []
+    let matchedInnerCount = 0
+    let maxInnerLen = 0
+    let outerCloseIdx = -1
+    let firstCommonMarkCloseIdx = -1
+
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = parseFenceLine(lines[j]!)
+      if (
+        !candidate ||
+        candidate.blockquotePrefix !== outer.blockquotePrefix ||
+        candidate.marker !== outer.marker
+      ) {
+        continue
+      }
+
+      if (candidate.isClosing) {
+        if (firstCommonMarkCloseIdx === -1 && candidate.len >= outer.len) {
+          firstCommonMarkCloseIdx = j
+        }
+        if (innerStack.length > 0) {
+          if (candidate.len >= innerStack[innerStack.length - 1]!) {
+            innerStack.pop()
+            matchedInnerCount++
+            if (candidate.len > maxInnerLen) maxInnerLen = candidate.len
+          }
+        } else if (candidate.len >= outer.len) {
+          outerCloseIdx = j
+          break
+        }
+      } else if (candidate.len >= outer.len) {
+        innerStack.push(candidate.len)
+        if (candidate.len > maxInnerLen) maxInnerLen = candidate.len
+      }
+    }
+
+    if (outerCloseIdx !== -1 && matchedInnerCount > 0) {
+      const bareGuardTriggered =
+        outer.lang === '' &&
+        !hasUnclosedCommonMarkFence(lines, i) &&
+        hasUnclosedCommonMarkFence(lines, outerCloseIdx + 1)
+
+      if (!bareGuardTriggered) {
+        const targetLen = Math.max(outer.len, maxInnerLen) + 1
+        const closing = parseFenceLine(lines[outerCloseIdx]!)!
+        lines[i] = outer.prefix + outer.marker.repeat(targetLen) + outer.rawRest
+        lines[outerCloseIdx] = closing.prefix + closing.marker.repeat(targetLen) + closing.rawRest
+        changed = true
+        i = outerCloseIdx
+        continue
+      }
+    } else if (
+      outerCloseIdx === -1 &&
+      matchedInnerCount > 0 &&
+      streaming &&
+      STREAMING_NESTABLE_FENCE_LANGS.has(outer.lang)
+    ) {
+      const targetLen = Math.max(outer.len, maxInnerLen) + 1
+      lines[i] = outer.prefix + outer.marker.repeat(targetLen) + outer.rawRest
+      changed = true
+      break
+    }
+
+    i = firstCommonMarkCloseIdx !== -1 ? firstCommonMarkCloseIdx : lines.length - 1
+  }
+
+  return changed ? lines.join('\n') : markdown
+}
+
 function wrapBareFileDestination(rawInner: string): string | null {
   const trimmed = rawInner.trim()
   if (!FILE_SCHEME_RE.test(trimmed)) return null

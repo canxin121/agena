@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { repairNestedCodeFences } from '@/lib/markdownPlugins'
 import { apiFetch, apiJson, apiUrl } from '@/lib/api'
 import { fsPathStartsWith, normalizeFsPath, trimTrailingFsSlashes } from '@/lib/path'
 
@@ -489,7 +490,8 @@ export function splitHtmlPreviewSegments(
     return [{ kind: 'markdown', key: 'text:0', content }]
   }
 
-  const lines = content.split('\n')
+  const normalized = repairNestedCodeFences(content, { streaming })
+  const lines = normalized.split('\n')
   const offsets = [0]
   for (const line of lines) {
     offsets.push(offsets[offsets.length - 1]! + line.length + 1)
@@ -499,11 +501,11 @@ export function splitHtmlPreviewSegments(
   let previous = 0
   let count = 0
 
-  for (const token of markdownParser.parse(content, {})) {
+  for (const token of markdownParser.parse(normalized, {})) {
     if (token.level !== 0 || !token.map || token.type !== 'fence') continue
     const [from, to] = token.map
     const start = offsets[from]!
-    const end = Math.min(offsets[to]!, content.length)
+    const end = Math.min(offsets[to]!, normalized.length)
 
     const lang = (token.info.trim().split(/\s+/)[0] || '').toLowerCase()
     if (lang !== 'html' && lang !== 'htm' && lang !== 'agena-preview' && lang !== 'html-preview') {
@@ -514,7 +516,7 @@ export function splitHtmlPreviewSegments(
     // Streaming guard: never preview an unclosed fence; also when streaming,
     // wait until the fence is explicitly closed before mounting an iframe.
     if (!closed) {
-      if (streaming && end === content.length) continue
+      if (streaming && end === normalized.length) continue
       continue
     }
 
@@ -546,7 +548,7 @@ export function splitHtmlPreviewSegments(
       segments.push({
         kind: 'markdown',
         key: `text:${previous}`,
-        content: content.slice(previous, start),
+        content: normalized.slice(previous, start),
       })
     }
     segments.push(next)
@@ -558,7 +560,7 @@ export function splitHtmlPreviewSegments(
     segments.push({
       kind: 'markdown',
       key: `text:${previous}`,
-      content: content.slice(previous),
+      content: normalized.slice(previous),
     })
   }
 

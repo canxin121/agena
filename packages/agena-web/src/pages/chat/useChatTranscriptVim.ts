@@ -513,7 +513,7 @@ export function useChatTranscriptVim(opts: {
     setCursorPoint({ key: entry.key, offset })
   }
 
-  function moveVisualLines(direction: 'up' | 'down', count = takeCount()) {
+  function moveVisualLines(direction: 'up' | 'down', count = takeCount(), options?: { reveal?: boolean }) {
     const point = cursorPoint()
     const rect = point ? cursorRectForPoint(point) : null
     const rows = visualRowsForMove(direction, count)
@@ -525,7 +525,11 @@ export function useChatTranscriptVim(opts: {
     const targetX = preferredViewportX.value ?? rect.left
     const target = rows[targetIndex] ? pointForVisualRow(rows[targetIndex], targetX) : null
     if (!target) return
-    setCursorPoint(target, { preserveX: true })
+    if (options?.reveal === false) {
+      installCursorWithoutReveal(target, { updatePreferredX: false })
+    } else {
+      setCursorPoint(target, { preserveX: true })
+    }
     preferredViewportX.value = targetX
   }
 
@@ -1298,6 +1302,24 @@ export function useChatTranscriptVim(opts: {
     syncNativeSelection(options)
   }
 
+  function isCursorVisibleInViewport(scroll: HTMLElement): boolean {
+    const point = cursorPoint()
+    if (!point) return false
+    const rect = cursorRectForPoint(point)
+    if (!rect) return false
+    const viewport = scroll.getBoundingClientRect()
+    return rectIntersects(rect, viewport) && cursorRectIsVisible(point, rect)
+  }
+
+  function landCursorAtBoundary(boundary: 'top' | 'bottom'): boolean {
+    const model = textEntries()
+    const entry = boundary === 'bottom' ? model.entries.at(-1) : model.entries[0]
+    if (!entry) return false
+    const offset = boundary === 'bottom' ? transcriptLineRange(entry.text, entry.text.length).start : 0
+    installCursorWithoutReveal({ key: entry.key, offset }, { updatePreferredX: false })
+    return true
+  }
+
   function followCursorAfterScroll() {
     scrollFollowFrame = 0
     if (!vimActive()) return
@@ -1327,18 +1349,19 @@ export function useChatTranscriptVim(opts: {
       clientHeight: scroll.clientHeight,
       scrollHeight: scroll.scrollHeight,
     })
-    if (boundary) {
-      const model = textEntries()
-      const entry = boundary === 'bottom' ? model.entries.at(-1) : model.entries[0]
-      if (entry) {
-        const offset = boundary === 'bottom' ? transcriptLineRange(entry.text, entry.text.length).start : 0
-        installCursorWithoutReveal({ key: entry.key, offset }, { updatePreferredX: false })
-        return
-      }
+    if (boundary && landCursorAtBoundary(boundary)) {
+      return
     }
 
     if (!cursorScreenAnchor) {
       ensureActive(true)
+      if (!isCursorVisibleInViewport(scroll)) {
+        const fallback = pointAtViewportRatio(0.5)
+        if (fallback) {
+          installCursorWithoutReveal(fallback)
+          return
+        }
+      }
       syncNativeSelection()
       return
     }
@@ -1351,7 +1374,7 @@ export function useChatTranscriptVim(opts: {
   }
 
   function onTranscriptScroll() {
-    if (scrollFollowFrame) window.cancelAnimationFrame(scrollFollowFrame)
+    if (scrollFollowFrame) return
     scrollFollowFrame = window.requestAnimationFrame(followCursorAfterScroll)
   }
 
@@ -1374,7 +1397,22 @@ export function useChatTranscriptVim(opts: {
     if (maxScroll > 1 && !atEdge) return
 
     event.preventDefault()
-    moveVisualLines(direction, WHEEL_CURSOR_LINES)
+
+    // A continuous wheel/trackpad scroll that just hit the boundary can fire
+    // another wheel event before the queued scroll-follow rAF runs (or after
+    // INSERT-mode scrolling left the cursor offscreen). Sync the cursor to the
+    // visible boundary and never let an edge wheel gesture scroll the viewport
+    // back toward a stale offscreen cursor.
+    if (scrollFollowFrame) {
+      window.cancelAnimationFrame(scrollFollowFrame)
+      scrollFollowFrame = 0
+    }
+    if (maxScroll > 1 && atEdge && !isCursorVisibleInViewport(scroll)) {
+      landCursorAtBoundary(direction === 'down' ? 'bottom' : 'top')
+      return
+    }
+
+    moveVisualLines(direction, WHEEL_CURSOR_LINES, { reveal: false })
   }
 
   function samePoint(left: CursorPoint, right: CursorPoint): boolean {

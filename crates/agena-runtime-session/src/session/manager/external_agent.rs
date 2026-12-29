@@ -371,6 +371,14 @@ impl SessionManager {
         let facts =
             read_with_busy_retry(control.session, "external_agent_prompt", || round.prompt())
                 .await?;
+        let continuity_can_resume_previous = opened
+            .continuity
+            .as_ref()
+            .map(|c| c.can_resume_previous);
+        let continuity_can_resume_pending = opened
+            .continuity
+            .as_ref()
+            .map(|c| c.can_resume_pending);
         let input = prompt::TurnInput::new(&facts, execution, &configuration, opened.continuity)?;
         let retry = opened
             .pending
@@ -429,6 +437,17 @@ impl SessionManager {
             && native_resume.is_none()
             && !is_stale_empty_prelink
         {
+            tracing::warn!(
+                session_id = control.session.get(),
+                cwd = %cwd.display(),
+                link_cwd = ?opened.link.as_ref().map(|link| &link.cwd),
+                has_previous = had_previous_agena_turn,
+                has_pending = opened.pending.is_some(),
+                has_resume_at = opened.link.as_ref().is_some_and(|link| link.resume_at.is_some()),
+                continuity_can_resume_previous,
+                continuity_can_resume_pending,
+                "refusing ACP turn because linked native conversation cannot be resumed"
+            );
             self.close_idle_external_agent(control.session).await;
             return Err(AppError::ExternalAgentResumeUnavailable);
         }

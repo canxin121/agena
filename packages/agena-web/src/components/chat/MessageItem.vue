@@ -484,7 +484,7 @@ function handlePartControlsKeydown(event: KeyboardEvent) {
 
       <div
         v-if="role === 'user' || role === 'assistant'"
-        class="flex h-6 shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
+        class="oc-hover-actions flex h-6 shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
         data-transcript-chrome="true"
       >
         <template v-if="actionsMounted">

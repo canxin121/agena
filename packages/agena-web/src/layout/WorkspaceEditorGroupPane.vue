@@ -721,7 +721,7 @@ async function handleTabStripDrop(event: DragEvent) {
             :class="
               isWindowActive(windowTab.id)
                 ? 'opacity-100'
-                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                : 'oc-hover-actions opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
             "
             :title="String(t('header.windowTabs.closeCurrent'))"
             :aria-label="String(t('header.windowTabs.closeCurrent'))"

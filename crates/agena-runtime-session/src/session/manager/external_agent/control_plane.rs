@@ -69,6 +69,7 @@ struct SlotKey {
 struct SnapshotKey {
     spec: AgentSpecFingerprint,
     filter: u8,
+    scoped_cwd: Option<PathBuf>,
 }
 
 fn archive_filter_key(filter: ExternalAgentArchiveFilter) -> u8 {
@@ -431,30 +432,37 @@ impl ControlPlane {
         Vec<ExternalAgentIndexedSession>,
         ExternalAgentIndexCapabilities,
     )> {
-        let key = SnapshotKey {
-            spec: spec_fp.clone(),
-            filter: archive_filter_key(filter),
-        };
+        let filter_key = archive_filter_key(filter);
         let mut snapshots = self
             .inner
             .snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let entry = snapshots.get(&key)?;
-        if entry.recorded_at.elapsed() >= LIST_SNAPSHOT_TTL {
-            snapshots.remove(&key);
-            return None;
+        for scoped_cwd in [Some(cwd.to_path_buf()), None] {
+            let key = SnapshotKey {
+                spec: spec_fp.clone(),
+                filter: filter_key,
+                scoped_cwd,
+            };
+            let Some(entry) = snapshots.get(&key) else {
+                continue;
+            };
+            if entry.recorded_at.elapsed() >= LIST_SNAPSHOT_TTL {
+                snapshots.remove(&key);
+                continue;
+            }
+            if !entry.cross_workspace && entry.source_cwd != cwd {
+                continue;
+            }
+            let sessions = entry
+                .rows
+                .iter()
+                .filter(|row| row.session.cwd == cwd)
+                .cloned()
+                .collect();
+            return Some((sessions, entry.capabilities));
         }
-        if !entry.cross_workspace && entry.source_cwd != cwd {
-            return None;
-        }
-        let sessions = entry
-            .rows
-            .iter()
-            .filter(|row| row.session.cwd == cwd)
-            .cloned()
-            .collect();
-        Some((sessions, entry.capabilities))
+        None
     }
 
     fn lookup_cached_record(
@@ -472,26 +480,30 @@ impl ControlPlane {
             ExternalAgentArchiveFilter::All,
             ExternalAgentArchiveFilter::Unarchived,
         ] {
-            let key = SnapshotKey {
-                spec: spec_fp.clone(),
-                filter: archive_filter_key(filter),
-            };
-            let Some(entry) = snapshots.get(&key) else {
-                continue;
-            };
-            if entry.recorded_at.elapsed() >= LIST_SNAPSHOT_TTL {
-                snapshots.remove(&key);
-                continue;
-            }
-            if !entry.cross_workspace && entry.source_cwd != cwd {
-                continue;
-            }
-            if let Some(row) = entry
-                .rows
-                .iter()
-                .find(|row| row.session.cwd == cwd && row.session.native_id == native_id)
-            {
-                return Some(row.session.clone());
+            let filter_key = archive_filter_key(filter);
+            for scoped_cwd in [Some(cwd.to_path_buf()), None] {
+                let key = SnapshotKey {
+                    spec: spec_fp.clone(),
+                    filter: filter_key,
+                    scoped_cwd,
+                };
+                let Some(entry) = snapshots.get(&key) else {
+                    continue;
+                };
+                if entry.recorded_at.elapsed() >= LIST_SNAPSHOT_TTL {
+                    snapshots.remove(&key);
+                    continue;
+                }
+                if !entry.cross_workspace && entry.source_cwd != cwd {
+                    continue;
+                }
+                if let Some(row) = entry
+                    .rows
+                    .iter()
+                    .find(|row| row.session.cwd == cwd && row.session.native_id == native_id)
+                {
+                    return Some(row.session.clone());
+                }
             }
         }
         None
@@ -514,9 +526,11 @@ impl ControlPlane {
         rows: Vec<ExternalAgentIndexedSession>,
         capabilities: ExternalAgentIndexCapabilities,
     ) {
+        let filter_key = archive_filter_key(filter);
         let key = SnapshotKey {
-            spec: spec_fp,
-            filter: archive_filter_key(filter),
+            spec: spec_fp.clone(),
+            filter: filter_key,
+            scoped_cwd: (!cross_workspace).then(|| source_cwd.clone()),
         };
         let mut snapshots = self
             .inner
@@ -524,6 +538,15 @@ impl ControlPlane {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         snapshots.retain(|_, entry| entry.recorded_at.elapsed() < LIST_SNAPSHOT_TTL);
+        if cross_workspace {
+            // A fresh cross-workspace snapshot supersedes any older cwd-scoped
+            // snapshots for the same agent and filter.
+            snapshots.retain(|existing_key, _| {
+                !(existing_key.spec == spec_fp
+                    && existing_key.filter == filter_key
+                    && existing_key.scoped_cwd.is_some())
+            });
+        }
         if snapshots.len() >= MAX_SNAPSHOT_ENTRIES
             && !snapshots.contains_key(&key)
             && let Some(oldest) = snapshots
@@ -896,13 +919,15 @@ impl ControlPlane {
                     ..Default::default()
                 };
                 if cursor.is_none() && page.next_cursor.is_none() {
-                    let cross_workspace =
-                        page.cross_workspace || spec.id == ExternalAgent::Antigravity;
+                    // Only share a snapshot across workspaces when the agent actually
+                    // returned rows from other workspaces. Antigravity filters
+                    // `session/list` server-side by `cwd`, so forcing `cross_workspace`
+                    // would poison other workspaces with an empty cached list.
                     self.store_snapshot(
                         control_fp.clone(),
                         archived,
                         cwd.to_path_buf(),
-                        cross_workspace,
+                        page.cross_workspace,
                         page.all_sessions,
                         index_caps,
                     );
@@ -2461,6 +2486,94 @@ mod tests {
             plane
                 .lookup_cached_record(&fp, Path::new("/ws/b"), "s1")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn cwd_scoped_snapshots_coexist_across_workspaces_without_clobbering() {
+        let plane = ControlPlane::default();
+        let spec = sample_spec(ExternalAgent::Antigravity, &["acp"]);
+        let fp = spec_fingerprint(&spec);
+        let caps = ExternalAgentIndexCapabilities::default();
+
+        let rows_a = vec![ExternalAgentIndexedSession::from(
+            agena_domain::ExternalAgentSessionInfo {
+                native_id: "agy-a".into(),
+                cwd: PathBuf::from("/ws/a"),
+                title: Some("Workspace A".into()),
+                updated_at: None,
+                additional_directories: Vec::new(),
+            },
+        )];
+        let rows_b = vec![ExternalAgentIndexedSession::from(
+            agena_domain::ExternalAgentSessionInfo {
+                native_id: "agy-b".into(),
+                cwd: PathBuf::from("/ws/b"),
+                title: Some("Workspace B".into()),
+                updated_at: None,
+                additional_directories: Vec::new(),
+            },
+        )];
+
+        plane.store_snapshot(
+            fp.clone(),
+            ExternalAgentArchiveFilter::Unarchived,
+            PathBuf::from("/ws/a"),
+            false,
+            rows_a,
+            caps,
+        );
+        // Uncached workspace must miss instead of receiving an empty list from /ws/a.
+        assert!(
+            plane
+                .lookup_snapshot(
+                    &fp,
+                    ExternalAgentArchiveFilter::Unarchived,
+                    Path::new("/ws/b"),
+                )
+                .is_none()
+        );
+
+        plane.store_snapshot(
+            fp.clone(),
+            ExternalAgentArchiveFilter::Unarchived,
+            PathBuf::from("/ws/b"),
+            false,
+            rows_b,
+            caps,
+        );
+
+        let (ws_a, _) = plane
+            .lookup_snapshot(
+                &fp,
+                ExternalAgentArchiveFilter::Unarchived,
+                Path::new("/ws/a"),
+            )
+            .expect("/ws/a snapshot should remain cached after /ws/b is stored");
+        assert_eq!(ws_a.len(), 1);
+        assert_eq!(ws_a[0].session.native_id, "agy-a");
+
+        let (ws_b, _) = plane
+            .lookup_snapshot(
+                &fp,
+                ExternalAgentArchiveFilter::Unarchived,
+                Path::new("/ws/b"),
+            )
+            .expect("/ws/b snapshot should be cached");
+        assert_eq!(ws_b.len(), 1);
+        assert_eq!(ws_b[0].session.native_id, "agy-b");
+
+        assert_eq!(
+            plane
+                .lookup_cached_record(&fp, Path::new("/ws/a"), "agy-a")
+                .map(|row| row.native_id),
+            Some("agy-a".to_owned())
+        );
+        assert_eq!(
+            plane
+                .lookup_cached_record(&fp, Path::new("/ws/b"), "agy-b")
+                .map(|row| row.native_id),
+            Some("agy-b".to_owned())
         );
     }
 

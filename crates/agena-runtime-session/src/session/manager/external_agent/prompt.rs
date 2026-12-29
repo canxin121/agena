@@ -219,7 +219,13 @@ impl<'a> TurnInput<'a> {
         round: RoundId,
         link: ExternalAgentLink,
     ) -> Result<ExternalAgentResume, AppError> {
-        let input = if self.background_wakeup.is_some() {
+        let input = if let Some(continuity) = &self.continuity {
+            if link.incarnation.is_some() {
+                continuity.resume_signature_structured
+            } else {
+                continuity.resume_signature_unstructured
+            }
+        } else if self.background_wakeup.is_some() {
             let end = self
                 .entries
                 .iter()
@@ -230,12 +236,6 @@ impl<'a> TurnInput<'a> {
                 link.incarnation.map(|_| &self.structured),
                 None,
             )?
-        } else if let Some(continuity) = &self.continuity {
-            if link.incarnation.is_some() {
-                continuity.resume_signature_structured
-            } else {
-                continuity.resume_signature_unstructured
-            }
         } else {
             signature(
                 &self.entries,
@@ -804,10 +804,10 @@ fn extract_background_wakeup(
 fn follows_native_round(entry: &PromptEntry, prior_message: EntryId, round: RoundId) -> bool {
     entry.round_id == Some(round)
         || (entry.entry.message_id == prior_message && entry.round_id.is_some())
-        || (matches!(
+        || matches!(
             entry.entry.execution_phase,
             ExecutionPhase::Failed | ExecutionPhase::Cancelled | ExecutionPhase::Interrupted
-        ) && matches!(entry.entry.payload, EntryPayload::User { .. }))
+        )
 }
 
 fn signature(
@@ -823,9 +823,13 @@ fn signature(
         let revision = match entry.entry.payload {
             EntryPayload::User { .. } => None,
             // The native conversation is authoritative for these documents.
-            // A late replacement keeps the same entry and content identity.
-            EntryPayload::Text { content_id } | EntryPayload::Reasoning { content_id }
-                if structured.is_some_and(|sources| sources.contains(&content_id)) =>
+            // Late replacements, background activity completions, and retention
+            // pruning keep the same entry and content/tool identity.
+            EntryPayload::Text { .. }
+            | EntryPayload::Reasoning { .. }
+            | EntryPayload::Tool { .. }
+            | EntryPayload::Interaction { .. }
+                if structured.is_some() =>
             {
                 None
             }
@@ -1250,5 +1254,103 @@ mod tests {
         )
         .unwrap();
         assert!(turn_gen1.background_wakeup.is_none());
+    }
+
+    #[test]
+    fn background_wakeup_with_continuity_preserves_full_history_resume_signature() {
+        let exec1_id = ExecutionId::new();
+        let shell_notice = agena_runtime_contracts::part_content::system_notification_notice_text(
+            &agena_runtime_contracts::part_content::SystemNotificationContent {
+                operation_kind: "shell".into(),
+                operation_id: "sh-99".into(),
+                status: "completed".into(),
+                summary: "experiment finished".into(),
+                ..Default::default()
+            },
+        )
+        .expect("encode shell notification");
+
+        // Under scan_round_continuity, wakeup round_inputs only contains the
+        // current message, its prior round output, and the delivery notice
+        // (omitting earlier turns). The full-history signature lives in `continuity`.
+        let wakeup_facts = make_prompt_view(
+            2,
+            exec1_id,
+            2,
+            vec![
+                make_entry(
+                    10,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    make_user_payload("Start long experiment"),
+                ),
+                make_entry(
+                    11,
+                    10,
+                    exec1_id,
+                    1,
+                    ExecutionPhase::Succeeded,
+                    Some(1),
+                    EntryPayload::Text {
+                        content_id: ContentId::new(),
+                    },
+                ),
+                make_entry(
+                    12,
+                    10,
+                    exec1_id,
+                    2,
+                    ExecutionPhase::Running,
+                    None,
+                    EntryPayload::Notice { text: shell_notice },
+                ),
+            ],
+        );
+        let wakeup_exec = ExecutionView {
+            id: exec1_id,
+            session_id: sid(1),
+            message_id: eid(10),
+            generation: attempt_gen(2),
+            phase: ExecutionPhase::Running,
+            purpose: ExecutionPurpose::default(),
+        };
+        let full_history_sig = [0xABu8; 32];
+        let continuity = agena_storage::kernel::ExternalAgentRoundContinuity {
+            has_prior_turns: true,
+            can_resume_previous: true,
+            can_resume_pending: false,
+            resume_anchor: None,
+            resume_signature_unstructured: [0x11u8; 32],
+            resume_signature_structured: full_history_sig,
+            pending_signature: [0x22u8; 32],
+        };
+        let wakeup_turn = TurnInput::new(
+            &wakeup_facts,
+            &wakeup_exec,
+            &agena_storage::kernel::SessionConfiguration::default(),
+            Some(continuity),
+        )
+        .unwrap();
+        assert!(wakeup_turn.background_wakeup.is_some());
+
+        let saved = wakeup_turn
+            .resume_state(
+                sid(1),
+                rid(2),
+                ExternalAgentLink {
+                    cwd: std::path::PathBuf::from("/tmp/ws"),
+                    native_id: "agy-sess-1".into(),
+                    incarnation: Some(rid(1)),
+                    resume_at: None,
+                },
+            )
+            .expect("resume state");
+        assert_eq!(
+            saved.input, full_history_sig,
+            "background wakeup must persist continuity's full-history signature instead of hashing truncated wakeup entries"
+        );
     }
 }

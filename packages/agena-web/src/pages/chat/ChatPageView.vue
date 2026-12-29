@@ -944,7 +944,7 @@ const mobileHeaderSubtitle = computed(() => {
         >
           <div
             class="chat-column flex flex-1 flex-col min-h-0"
-            :class="ui.isCompactLayout ? 'pt-2 pb-4' : 'pt-2.5 pb-4'"
+            :class="ui.isCompactLayout ? 'pt-2 pb-2' : 'pt-2.5 pb-4'"
           >
             <div class="relative flex flex-1 flex-col min-h-0">
               <div v-if="failedAttachmentDraft" role="status" class="mb-2 rounded border border-border p-2 text-sm">

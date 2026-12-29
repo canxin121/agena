@@ -94,6 +94,7 @@ export function installKeyboardInsets(options: Options) {
     const threshold = isTextTarget ? 120 : 180
     const measured = rawInset >= threshold ? rawInset : 0
 
+    const prevKeyboardInset = keyboardInset
     keyboardInset = isTextTarget ? measured : 0
     root.style.setProperty('--oc-keyboard-inset', `${keyboardInset}px`)
 
@@ -101,9 +102,9 @@ export function installKeyboardInsets(options: Options) {
     if (keyboardInset > 0) root.setAttribute('data-oc-keyboard-open', 'true')
     else root.removeAttribute('data-oc-keyboard-open')
 
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
-    const homeIndicator = isIOS && keyboardInset > 0 ? 34 : 0
-    root.style.setProperty('--oc-keyboard-home-indicator', `${homeIndicator}px`)
+    // When the soft keyboard is open, the physical home indicator sits beneath
+    // the keyboard rather than between the keyboard and the composer.
+    root.style.setProperty('--oc-keyboard-home-indicator', '0px')
 
     const avoidTarget = isTextTarget ? resolveAvoidTarget(active) : null
     if (!avoidTarget || !active) {
@@ -129,27 +130,70 @@ export function installKeyboardInsets(options: Options) {
     const clearance = 8
     const avoidOffset = overlap > clearance && keyboardInset > 0 ? Math.min(overlap, keyboardInset) : 0
 
+    const prevAvoidOffset = keyboardAvoidOffset
     keyboardAvoidOffset = avoidOffset
-    keyboardAvoidTarget.style.setProperty('--oc-keyboard-avoid-offset', `${avoidOffset}px`)
-    keyboardAvoidTarget.setAttribute('data-keyboard-avoid-active', 'true')
+    if (avoidOffset > 0) {
+      keyboardAvoidTarget.style.setProperty('--oc-keyboard-avoid-offset', `${avoidOffset}px`)
+      keyboardAvoidTarget.setAttribute('data-keyboard-avoid-active', 'true')
+    } else {
+      keyboardAvoidTarget.style.setProperty('--oc-keyboard-avoid-offset', '0px')
+      keyboardAvoidTarget.removeAttribute('data-keyboard-avoid-active')
+    }
+
+    // Mobile browsers (especially Android Chrome with 100dvh) can settle layout
+    // height 1-2 frames after visualViewport.resize / focusin without emitting
+    // another viewport event. Re-check on the next animation frame so a transient
+    // shift offset never leaves the composer floating above the keyboard.
+    if (
+      (avoidOffset !== prevAvoidOffset || keyboardInset !== prevKeyboardInset) &&
+      (avoidOffset > 0 || keyboardInset > 0) &&
+      settleRaf === null
+    ) {
+      settleRaf = window.requestAnimationFrame(() => {
+        settleRaf = null
+        update()
+      })
+    }
+  }
+
+  let settleRaf: number | null = null
+  const scheduleUpdate = () => {
+    update()
+  }
+
+  let layoutObserver: ResizeObserver | null = null
+  if (typeof ResizeObserver !== 'undefined') {
+    layoutObserver = new ResizeObserver(() => {
+      if (keyboardAvoidOffset > 0 || keyboardInset > 0) {
+        update()
+      }
+    })
+    layoutObserver.observe(root)
+    if (document.body) layoutObserver.observe(document.body)
   }
 
   update()
   const viewport = window.visualViewport
-  viewport?.addEventListener('resize', update)
-  viewport?.addEventListener('scroll', update)
-  window.addEventListener('resize', update)
-  window.addEventListener('orientationchange', update)
-  document.addEventListener('focusin', update, true)
-  document.addEventListener('focusout', update, true)
+  viewport?.addEventListener('resize', scheduleUpdate)
+  viewport?.addEventListener('scroll', scheduleUpdate)
+  window.addEventListener('resize', scheduleUpdate)
+  window.addEventListener('orientationchange', scheduleUpdate)
+  document.addEventListener('focusin', scheduleUpdate, true)
+  document.addEventListener('focusout', scheduleUpdate, true)
 
   return () => {
-    viewport?.removeEventListener('resize', update)
-    viewport?.removeEventListener('scroll', update)
-    window.removeEventListener('resize', update)
-    window.removeEventListener('orientationchange', update)
-    document.removeEventListener('focusin', update, true)
-    document.removeEventListener('focusout', update, true)
+    if (settleRaf !== null) {
+      window.cancelAnimationFrame(settleRaf)
+      settleRaf = null
+    }
+    layoutObserver?.disconnect()
+    layoutObserver = null
+    viewport?.removeEventListener('resize', scheduleUpdate)
+    viewport?.removeEventListener('scroll', scheduleUpdate)
+    window.removeEventListener('resize', scheduleUpdate)
+    window.removeEventListener('orientationchange', scheduleUpdate)
+    document.removeEventListener('focusin', scheduleUpdate, true)
+    document.removeEventListener('focusout', scheduleUpdate, true)
     clearKeyboardAvoid()
   }
 }

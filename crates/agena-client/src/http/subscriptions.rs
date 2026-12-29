@@ -337,7 +337,7 @@ impl AgenaClient {
         let response = self
             .send_request(
                 reqwest::Method::POST,
-                self.endpoint(&format!("/api/v1/sessions/{session_id}/btw")),
+                self.endpoint(&Self::session_path(session_id, "/btw")),
                 Some(&body),
                 Some("text/event-stream"),
             )

@@ -19,7 +19,7 @@ impl AgenaClient {
     ) -> Result<agena_api::resource::PluginToolInvokeResponse, ClientError> {
         self.conditional_json(
             &format!("session:{session_id}:plan"),
-            self.endpoint(&format!("/api/v1/sessions/{session_id}/plan")),
+            self.endpoint(&Self::session_path(session_id, "/plan")),
             force,
         )
         .await
@@ -30,7 +30,7 @@ impl AgenaClient {
         &self,
         session: i64,
     ) -> Result<agena_domain::session_checkpoints::SessionCheckpointListResponse, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session}/checkpoints"))
+        self.get_json(&Self::session_path(session, "/checkpoints"))
             .await
     }
 
@@ -105,9 +105,7 @@ impl AgenaClient {
         session: i64,
         entry_id: i64,
     ) -> Result<agena_domain::session_checkpoints::SessionCheckpointDiffResponse, ClientError> {
-        self.get_json(&format!(
-            "/api/v1/sessions/{session}/checkpoints/{entry_id}/diff"
-        ))
+        self.get_json(&Self::session_path(session, &format!("/checkpoints/{entry_id}/diff")))
         .await
     }
 
@@ -120,7 +118,7 @@ impl AgenaClient {
         restore_files: bool,
     ) -> Result<serde_json::Value, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session}/rewind"),
+            &Self::session_path(session, "/rewind"),
             serde_json::json!({
                 "at_message_id": at_message_id,
                 "mode": mode,
@@ -192,7 +190,7 @@ impl AgenaClient {
         profile: Option<String>,
     ) -> Result<SessionResource, ClientError> {
         self.put_json(
-            &format!("/api/v1/sessions/{session_id}"),
+            &Self::session_path(session_id, ""),
             serde_json::json!({ "profile": profile.unwrap_or_default() }),
         )
         .await
@@ -206,7 +204,7 @@ impl AgenaClient {
         favorite: bool,
     ) -> Result<SessionResource, ClientError> {
         self.put_json(
-            &format!("/api/v1/sessions/{session_id}"),
+            &Self::session_path(session_id, ""),
             serde_json::json!({ "favorite": favorite }),
         )
         .await
@@ -219,7 +217,7 @@ impl AgenaClient {
         prompts: Option<agena_prompt_layers::PromptLayer>,
     ) -> Result<SessionResource, ClientError> {
         self.put_json(
-            &format!("/api/v1/sessions/{session_id}"),
+            &Self::session_path(session_id, ""),
             serde_json::json!({ "prompts": prompts }),
         )
         .await
@@ -288,7 +286,7 @@ impl AgenaClient {
         params: agena_api::commands::ExternalAgentOptionsParams,
     ) -> Result<agena_domain::ExternalAgentOptions, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/agent-options"),
+            &Self::session_path(session_id, "/agent-options"),
             serde_json::to_value(params)?,
         )
         .await
@@ -301,7 +299,7 @@ impl AgenaClient {
         action: agena_domain::ExternalAgentAuthAction,
     ) -> Result<agena_domain::ExternalAgentAuth, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/agent-auth"),
+            &Self::session_path(session_id, "/agent-auth"),
             serde_json::to_value(action)?,
         )
         .await
@@ -312,7 +310,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<Option<agena_domain::ExternalAgentAuthStatus>, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/agent-auth"))
+        self.get_json(&Self::session_path(session_id, "/agent-auth"))
             .await
     }
 
@@ -321,7 +319,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<agena_domain::ExternalAgentProviders, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/agent-providers"))
+        self.get_json(&Self::session_path(session_id, "/agent-providers"))
             .await
     }
 
@@ -346,7 +344,7 @@ impl AgenaClient {
         document: agena_domain::ComposerDocument,
     ) -> Result<SessionExecutionResource, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/steer"),
+            &Self::session_path(session_id, "/steer"),
             serde_json::json!({"document": document}),
         )
         .await
@@ -359,7 +357,7 @@ impl AgenaClient {
         text: &str,
     ) -> Result<(), ClientError> {
         self.post_json::<serde_json::Value>(
-            &format!("/api/v1/sessions/{session_id}/agent-steer"),
+            &Self::session_path(session_id, "/agent-steer"),
             serde_json::json!({"text": text}),
         )
         .await?;
@@ -372,7 +370,7 @@ impl AgenaClient {
         session_id: i64,
         cancel_id: Option<uuid::Uuid>,
     ) -> Result<Vec<agena_domain::ExternalAgentWorkItem>, ClientError> {
-        let path = format!("/api/v1/sessions/{session_id}/agent-work");
+        let path = Self::session_path(session_id, "/agent-work");
         match cancel_id {
             Some(cancel_id) => {
                 self.post_json(&path, serde_json::json!({"cancel_id": cancel_id}))
@@ -389,7 +387,7 @@ impl AgenaClient {
         action: agena_domain::ExternalAgentSessionAction,
     ) -> Result<agena_domain::ExternalAgentSessionResult, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/agent-session"),
+            &Self::session_path(session_id, "/agent-session"),
             serde_json::to_value(action)?,
         )
         .await
@@ -400,7 +398,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<agena_prompt_layers::PromptResolution, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/prompts/preview"))
+        self.get_json(&Self::session_path(session_id, "/prompts/preview"))
             .await
     }
 
@@ -426,7 +424,7 @@ impl AgenaClient {
         pinned: bool,
     ) -> Result<SessionResource, ClientError> {
         self.put_json(
-            &format!("/api/v1/sessions/{session_id}"),
+            &Self::session_path(session_id, ""),
             serde_json::json!({ "pinned": pinned }),
         )
         .await
@@ -445,7 +443,7 @@ impl AgenaClient {
             );
         }
         self.post_json(
-            &format!("/api/v1/sessions/{}/messages", params.session_id),
+            &Self::session_path(params.session_id, "/messages"),
             body,
         )
         .await
@@ -462,7 +460,7 @@ impl AgenaClient {
             session_id,
             options,
         };
-        self.post_json(&format!("/api/v1/sessions/{session_id}/continue"), body)
+        self.post_json(&Self::session_path(session_id, "/continue"), body)
             .await
     }
 
@@ -471,7 +469,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<Vec<agena_api::resource::ScheduledJobResource>, ClientError> {
-        let endpoint = self.endpoint(&format!("/api/v1/sessions/{session_id}/schedules"));
+        let endpoint = self.endpoint(&Self::session_path(session_id, "/schedules"));
         self.conditional_json(&format!("session:{session_id}:schedules"), endpoint, false)
             .await
     }
@@ -483,9 +481,7 @@ impl AgenaClient {
         schedule_id: uuid::Uuid,
         paused: bool,
     ) -> Result<agena_api::resource::ScheduledJobResource, ClientError> {
-        let endpoint = self.endpoint(&format!(
-            "/api/v1/sessions/{session_id}/schedules/{schedule_id}"
-        ));
+        let endpoint = self.endpoint(&Self::session_path(session_id, &format!("/schedules/{schedule_id}")));
         let body = serde_json::json!({ "paused": paused });
         let response = self
             .send_request(reqwest::Method::PATCH, endpoint, Some(&body), None)
@@ -499,9 +495,7 @@ impl AgenaClient {
         session_id: i64,
         schedule_id: uuid::Uuid,
     ) -> Result<(), ClientError> {
-        let endpoint = self.endpoint(&format!(
-            "/api/v1/sessions/{session_id}/schedules/{schedule_id}"
-        ));
+        let endpoint = self.endpoint(&Self::session_path(session_id, &format!("/schedules/{schedule_id}")));
         self.delete_no_content(endpoint).await
     }
 
@@ -514,7 +508,7 @@ impl AgenaClient {
         path: Option<&str>,
         max_bytes: usize,
     ) -> Result<agena_api::resource::SessionFileChangesResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/file-changes"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/file-changes"));
         url.query_pairs_mut()
             .append_pair("offset", &offset.to_string())
             .append_pair("limit", "40")
@@ -535,7 +529,7 @@ impl AgenaClient {
         permission: agena_api::resource::PermissionConfigResource,
     ) -> Result<SessionExecutionResource, ClientError> {
         self.put_json(
-            &format!("/api/v1/sessions/{session_id}/permission"),
+            &Self::session_path(session_id, "/permission"),
             serde_json::json!({ "permission": permission }),
         )
         .await
@@ -584,7 +578,7 @@ impl AgenaClient {
         context_only: bool,
     ) -> Result<SessionResource, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/clear"),
+            &Self::session_path(session_id, "/clear"),
             serde_json::json!({
                 "mode": if context_only { "context_only" } else { "history" },
             }),
@@ -613,9 +607,7 @@ impl AgenaClient {
         execution_id: uuid::Uuid,
         attempt_generation: i64,
     ) -> Result<agena_api::resource::ExecutionAttemptResource, ClientError> {
-        self.get_json(&format!(
-            "/api/v1/sessions/{session_id}/executions/{execution_id}/attempts/{attempt_generation}"
-        ))
+        self.get_json(&Self::session_path(session_id, &format!("/executions/{execution_id}/attempts/{attempt_generation}")))
         .await
     }
 
@@ -628,9 +620,7 @@ impl AgenaClient {
         execution_id: uuid::Uuid,
         attempt_generation: i64,
     ) -> Result<agena_domain::CancellationOutcome, ClientError> {
-        let url = self.endpoint(&format!(
-            "/api/v1/sessions/{session_id}/executions/{execution_id}/attempts/{attempt_generation}"
-        ));
+        let url = self.endpoint(&Self::session_path(session_id, &format!("/executions/{execution_id}/attempts/{attempt_generation}")));
         let response = self
             .send_request(reqwest::Method::DELETE, url, None, None)
             .await?;
@@ -715,7 +705,7 @@ impl AgenaClient {
     ) -> Result<SessionExecutionResource, ClientError> {
         self.conditional_json(
             &format!("session:{session_id}:state"),
-            self.endpoint(&format!("/api/v1/sessions/{session_id}/state")),
+            self.endpoint(&Self::session_path(session_id, "/state")),
             force,
         )
         .await
@@ -726,7 +716,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<agena_domain::SessionCostSummary, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/cost"))
+        self.get_json(&Self::session_path(session_id, "/cost"))
             .await
     }
 
@@ -818,9 +808,9 @@ impl AgenaClient {
         };
         self.conditional_json(
             &resource,
-            self.endpoint(&format!(
-                "/api/v1/sessions/{session_id}/parts/{part_id}/tool-sections/{}",
-                section.as_str()
+            self.endpoint(&Self::session_path(
+                session_id,
+                &format!("/parts/{part_id}/tool-sections/{}", section.as_str()),
             )),
             false,
         )
@@ -837,7 +827,7 @@ impl AgenaClient {
         limit: u64,
         cursor: Option<&str>,
     ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/parts"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/parts"));
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("limit", &limit.to_string());
@@ -858,7 +848,7 @@ impl AgenaClient {
         session_id: i64,
         ids: &[i64],
     ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/parts"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/parts"));
         url.query_pairs_mut().append_pair(
             "ids",
             &ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
@@ -927,7 +917,7 @@ impl AgenaClient {
         until_part_id: Option<i64>,
         until_user_message_ordinal: Option<u64>,
     ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/runs"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/runs"));
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("limit", &limit.to_string());
@@ -954,7 +944,7 @@ impl AgenaClient {
         &self,
         session_id: i64,
     ) -> Result<agena_api::live::SessionMessageIndexResource, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/message-index"))
+        self.get_json(&Self::session_path(session_id, "/message-index"))
             .await
     }
 
@@ -967,7 +957,7 @@ impl AgenaClient {
         limit: u64,
         cursor: Option<&str>,
     ) -> Result<agena_api::live::SessionPartsResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/parts"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/parts"));
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("limit", &limit.to_string());
@@ -1013,7 +1003,7 @@ impl AgenaClient {
         execution_id: agena_domain::ExecutionId,
     ) -> Result<agena_domain::ComposerDocument, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/queue/{execution_id}/take"),
+            &Self::session_path(session_id, &format!("/queue/{execution_id}/take")),
             serde_json::json!({"request_id": agena_domain::CommandId::new()}),
         )
         .await
@@ -1025,7 +1015,7 @@ impl AgenaClient {
         session_id: i64,
         execution: agena_domain::ExecutionId,
     ) -> Result<agena_api::resource::QueuedMessageEditResource, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session_id}/queue/{execution}"))
+        self.get_json(&Self::session_path(session_id, &format!("/queue/{execution}")))
             .await
     }
 
@@ -1037,7 +1027,7 @@ impl AgenaClient {
         expected_revision: i64,
         document: agena_domain::ComposerDocument,
     ) -> Result<SessionExecutionResource, ClientError> {
-        self.put_json(&format!("/api/v1/sessions/{session_id}/queue/{execution}"),
+        self.put_json(&Self::session_path(session_id, &format!("/queue/{execution}")),
             serde_json::json!({"request_id": agena_domain::CommandId::new(), "expected_revision":expected_revision,"document":document}),
         ).await
     }
@@ -1052,7 +1042,7 @@ impl AgenaClient {
         let response = self
             .send_request(
                 reqwest::Method::DELETE,
-                self.endpoint(&format!("/api/v1/sessions/{session_id}/queue/{execution}")),
+                self.endpoint(&Self::session_path(session_id, &format!("/queue/{execution}"))),
                 Some(&body),
                 None,
             )
@@ -1067,7 +1057,7 @@ impl AgenaClient {
         paused: bool,
     ) -> Result<SessionExecutionResource, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/queue/pause"),
+            &Self::session_path(session_id, "/queue/pause"),
             serde_json::json!({"paused": paused}),
         )
         .await
@@ -1079,7 +1069,7 @@ impl AgenaClient {
         session_id: i64,
     ) -> Result<SessionExecutionResource, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/queue/clear"),
+            &Self::session_path(session_id, "/queue/clear"),
             serde_json::json!({"request_id": agena_domain::CommandId::new()}),
         )
         .await
@@ -1092,7 +1082,7 @@ impl AgenaClient {
         execution_id: Option<agena_domain::ExecutionId>,
     ) -> Result<agena_domain::CancellationOutcome, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/cancel"),
+            &Self::session_path(session_id, "/cancel"),
             serde_json::json!({ "execution_id": execution_id }),
         )
         .await
@@ -1108,7 +1098,7 @@ impl AgenaClient {
             object.insert("reply".to_string(), serde_json::to_value(params.reply)?);
         }
         self.post_json(
-            &format!("/api/v1/sessions/{}/permission-replies", params.session_id),
+            &Self::session_path(params.session_id, "/permission-replies"),
             body,
         )
         .await
@@ -1124,7 +1114,7 @@ impl AgenaClient {
             object.insert("reply".to_string(), serde_json::to_value(params.reply)?);
         }
         self.post_json(
-            &format!("/api/v1/sessions/{}/user-input-replies", params.session_id),
+            &Self::session_path(params.session_id, "/user-input-replies"),
             body,
         )
         .await
@@ -1136,7 +1126,7 @@ impl AgenaClient {
         session_id: i64,
         request_id: &str,
     ) -> Result<SessionExecutionResource, ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/interactive"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/interactive"));
         url.path_segments_mut()
             .map_err(|()| ClientError::Protocol("server URL cannot carry path segments".into()))?
             .push(request_id)

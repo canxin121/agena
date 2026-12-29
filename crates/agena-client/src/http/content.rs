@@ -525,8 +525,9 @@ impl AgenaClient {
         max_bytes: usize,
     ) -> url::Url {
         let suffix = if stream { "/stream" } else { "" };
-        let mut url = self.endpoint(&format!(
-            "/api/v1/sessions/{session_id}/content/{id}{suffix}"
+        let mut url = self.endpoint(&Self::session_path(
+            session_id,
+            &format!("/content/{id}{suffix}"),
         ));
         let mut query = url.query_pairs_mut();
         query.append_pair("max_bytes", &max_bytes.clamp(1, 1024 * 1024).to_string());
@@ -562,9 +563,9 @@ impl AgenaClient {
         &self,
         params: agena_api::content::ReadContentTextParams,
     ) -> Result<agena_domain::ContentTextPage, ClientError> {
-        let mut url = self.endpoint(&format!(
-            "/api/v1/sessions/{}/content/{}/text",
-            params.session_id, params.resource_id
+        let mut url = self.endpoint(&Self::session_path(
+            params.session_id,
+            &format!("/content/{}/text", params.resource_id),
         ));
         {
             let mut query = url.query_pairs_mut();

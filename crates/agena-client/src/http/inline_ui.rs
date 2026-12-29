@@ -30,8 +30,9 @@ impl AgenaClient {
             return Err(ClientError::Protocol("invalid inline UI reference".into()));
         }
         let snapshot: InlineSnapshot = self
-            .get_json(&format!(
-                "/api/v1/sessions/{session}/inline-ui/{reference}/live"
+            .get_json(&Self::session_path(
+                session,
+                &format!("/inline-ui/{reference}/live"),
             ))
             .await?;
         if snapshot.reference != reference {
@@ -53,8 +54,9 @@ impl AgenaClient {
             Duration::from_secs(15),
             self.send_request(
                 reqwest::Method::GET,
-                self.endpoint(&format!(
-                    "/api/v1/sessions/{session}/inline-ui/{reference}/stream"
+                self.endpoint(&Self::session_path(
+                    session,
+                    &format!("/inline-ui/{reference}/stream"),
                 )),
                 None,
                 Some("text/event-stream"),

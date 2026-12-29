@@ -324,8 +324,24 @@ impl AgenaClient {
         }
     }
 
+    fn session_path(session_id: i64, suffix: &str) -> String {
+        if agena_domain::is_acp_session_id(session_id) {
+            format!("/api/v1/acp/sessions/{session_id}{suffix}")
+        } else {
+            format!("/api/v1/sessions/{session_id}{suffix}")
+        }
+    }
+
     fn changes_stream_url(&self, scope: &agena_api::Scope) -> url::Url {
-        let mut url = self.endpoint("/api/v1/changes/stream");
+        let path = match scope {
+            agena_api::Scope::Session { session_id }
+                if agena_domain::is_acp_session_id(*session_id) =>
+            {
+                "/api/v1/acp/changes/stream"
+            }
+            _ => "/api/v1/changes/stream",
+        };
+        let mut url = self.endpoint(path);
         Self::append_live_scope(&mut url, scope);
         url
     }

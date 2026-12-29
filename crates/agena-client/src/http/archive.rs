@@ -81,7 +81,7 @@ impl AgenaClient {
         let response = self
             .send_request(
                 reqwest::Method::GET,
-                self.endpoint(&format!("/api/v1/sessions/{session_id}/export")),
+                self.endpoint(&Self::session_path(session_id, "/export")),
                 None,
                 Some(MEDIA_TYPE),
             )

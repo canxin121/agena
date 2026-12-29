@@ -1576,3 +1576,86 @@ async fn memory_delete_sends_the_observed_revision() {
         format!("DELETE /api/v1/memories/report-style?expected_sha256={revision} HTTP/1.1")
     );
 }
+
+#[test]
+fn acp_session_path_and_changes_stream_url_select_acp_prefix() {
+    let client = AgenaClient::new("http://127.0.0.1:3210").unwrap();
+    let acp_id = agena_domain::ACP_SESSION_ID_START + 7;
+
+    assert_eq!(AgenaClient::session_path(7, "/state"), "/api/v1/sessions/7/state");
+    assert_eq!(
+        AgenaClient::session_path(acp_id, "/state"),
+        format!("/api/v1/acp/sessions/{acp_id}/state")
+    );
+    assert_eq!(
+        AgenaClient::session_path(acp_id, ""),
+        format!("/api/v1/acp/sessions/{acp_id}")
+    );
+
+    assert_eq!(
+        client.changes_stream_url(&agena_api::Scope::Global).path(),
+        "/api/v1/changes/stream"
+    );
+    assert_eq!(
+        client
+            .changes_stream_url(&agena_api::Scope::Workspace { workspace_id: 3 })
+            .path(),
+        "/api/v1/changes/stream"
+    );
+    assert_eq!(
+        client
+            .changes_stream_url(&agena_api::Scope::Session { session_id: 7 })
+            .path(),
+        "/api/v1/changes/stream"
+    );
+    let acp_stream = client.changes_stream_url(&agena_api::Scope::Session { session_id: acp_id });
+    assert_eq!(acp_stream.path(), "/api/v1/acp/changes/stream");
+    assert_eq!(
+        acp_stream.query(),
+        Some(format!("scope_kind=session&session_id={acp_id}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn acp_session_endpoints_route_under_acp_prefix() {
+    let server = Fixture::new("127.0.0.1:0", "acp-routes", Some("{}")).await;
+    let client = AgenaClient::new(&server.url).unwrap();
+    let acp_id = agena_domain::ACP_SESSION_ID_START + 7;
+
+    let _ = client
+        .ask_btw(
+            acp_id,
+            agena_api::resource::BtwRequest {
+                question: "ping".into(),
+                options: agena_api::resource::RunOptions::default(),
+            },
+        )
+        .await;
+    let _ = client
+        .upload_session_file(acp_id, "note.txt", "aGVsbG8=", Some("text/plain"))
+        .await;
+    let _ = client.list_working_directories(acp_id).await;
+    let _ = client.list_session_checkpoints(acp_id).await;
+    let _ = client.session_schedules(acp_id).await;
+    let _ = client
+        .mark_interactive_request_presented(acp_id, "req-1")
+        .await;
+
+    let requests = server.requests.lock().unwrap();
+    let expected = [
+        format!("POST /api/v1/acp/sessions/{acp_id}/btw "),
+        format!("POST /api/v1/acp/sessions/{acp_id}/attachments "),
+        format!("GET /api/v1/acp/sessions/{acp_id}/working-directories "),
+        format!("GET /api/v1/acp/sessions/{acp_id}/checkpoints "),
+        format!("GET /api/v1/acp/sessions/{acp_id}/schedules "),
+        format!("POST /api/v1/acp/sessions/{acp_id}/interactive/req-1/present "),
+    ];
+    assert_eq!(requests.len(), expected.len());
+    for (request, prefix) in requests.iter().zip(expected.iter()) {
+        assert!(
+            request.starts_with(prefix),
+            "expected request starting with {prefix:?}, got {:?}",
+            request.lines().next()
+        );
+    }
+}

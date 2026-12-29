@@ -9,7 +9,7 @@ impl AgenaClient {
         &self,
         session: i64,
     ) -> Result<Vec<std::path::PathBuf>, ClientError> {
-        self.get_json(&format!("/api/v1/sessions/{session}/working-directories"))
+        self.get_json(&Self::session_path(session, "/working-directories"))
             .await
     }
 
@@ -18,8 +18,9 @@ impl AgenaClient {
         &self,
         session: i64,
     ) -> Result<agena_domain::SessionWorkingDirectoriesView, ClientError> {
-        self.get_json(&format!(
-            "/api/v1/sessions/{session}/working-directories?detailed=true"
+        self.get_json(&Self::session_path(
+            session,
+            "/working-directories?detailed=true",
         ))
         .await
     }
@@ -46,7 +47,7 @@ impl AgenaClient {
         access: agena_domain::SessionWorkingDirectoryAccess,
     ) -> Result<agena_domain::SessionWorkingDirectoryRegistration, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session}/working-directories"),
+            &Self::session_path(session, "/working-directories"),
             agena_domain::RegisterSessionWorkingDirectory { path, access },
         )
         .await
@@ -58,7 +59,7 @@ impl AgenaClient {
         session: i64,
         path: std::path::PathBuf,
     ) -> Result<agena_domain::SessionWorkingDirectoryRemoval, ClientError> {
-        let endpoint = self.endpoint(&format!("/api/v1/sessions/{session}/working-directories"));
+        let endpoint = self.endpoint(&Self::session_path(session, "/working-directories"));
         let body = serde_json::to_value(agena_domain::RemoveSessionWorkingDirectory { path })?;
         let response = self
             .send_request(reqwest::Method::DELETE, endpoint, Some(&body), None)
@@ -123,7 +124,7 @@ impl AgenaClient {
         mime: Option<&str>,
     ) -> Result<agena_api::resource::WorkspaceFileUploadResource, ClientError> {
         self.post_json(
-            &format!("/api/v1/sessions/{session_id}/attachments"),
+            &Self::session_path(session_id, "/attachments"),
             serde_json::json!({
                 "filename": filename,
                 "data_base64": data_base64,
@@ -169,7 +170,7 @@ impl AgenaClient {
         path: &str,
         max_bytes: usize,
     ) -> Result<(String, Vec<u8>), ClientError> {
-        let mut url = self.endpoint(&format!("/api/v1/sessions/{session_id}/media"));
+        let mut url = self.endpoint(&Self::session_path(session_id, "/media"));
         url.query_pairs_mut().append_pair("path", path);
         self.download_binary_file_with_limit(url, max_bytes).await
     }

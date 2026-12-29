@@ -13,6 +13,7 @@ type OpenWorkspaceLocationOptions = {
   title?: string
   matchKeys?: string[]
   reuseExisting?: boolean
+  reuseAcrossGroups?: boolean
   replace?: boolean
 }
 
@@ -96,6 +97,7 @@ export function useWorkspaceNavigation() {
       title: opts?.title,
       matchKeys: query.directory && opts?.matchKeys ? [...new Set(['directory', ...opts.matchKeys])] : opts?.matchKeys,
       reuseExisting: opts?.reuseExisting,
+      reuseAcrossGroups: opts?.reuseAcrossGroups,
     })
     if (query.directory) directoryStore.setDirectoryForWindow(windowId, String(query.directory))
     await navigateToWorkspaceWindow(windowId, opts?.replace === true)

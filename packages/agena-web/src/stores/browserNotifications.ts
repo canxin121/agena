@@ -1,6 +1,8 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
+import { isWorkspaceMainTabPath, mainTabFromPath } from '@/app/navigation/mainTabs'
+import { useWorkspaceNavigation } from '@/app/navigation/useWorkspaceNavigation'
 import { i18n } from '@/i18n'
 import { isAcpSessionId } from '@/lib/acpSession'
 import { router } from '@/router'
@@ -14,12 +16,15 @@ import {
 } from '@/lib/browserNotifications'
 import { useSettingsStore } from './settings'
 import { useToastsStore } from './toasts'
+import { useUiStore } from './ui'
 import { ApiError, apiJson, apiUrl } from '@/lib/api'
 import { browserNotificationPlatformHint, subscribeBrowserPush, supportsBrowserPush } from '@/lib/browserPush'
 
 export const useBrowserNotificationsStore = defineStore('browserNotifications', () => {
   const settings = useSettingsStore()
   const toasts = useToastsStore()
+  const ui = useUiStore()
+  const workspaceNavigation = useWorkspaceNavigation()
   const permission = ref(browserNotificationPermission())
   const requesting = ref(false)
   const pushReady = ref(false)
@@ -75,6 +80,62 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     if (typeof window === 'undefined') return
     const nextPath = resolveNotificationNavigationTarget(target, window.location.href)
     if (!nextPath) return
+    if (!ui.isCompactLayout) {
+      let parsed: URL | null = null
+      try {
+        parsed = new URL(nextPath, window.location.origin)
+      } catch {
+        parsed = null
+      }
+      if (parsed && isWorkspaceMainTabPath(parsed.pathname)) {
+        const tab = mainTabFromPath(parsed.pathname)
+        const query: Record<string, string> = {}
+        for (const [key, value] of parsed.searchParams.entries()) {
+          if (key === 'windowId') continue
+          query[key] = value
+        }
+        const hash = parsed.hash || ''
+        if (tab === 'chat' || tab === 'acp') {
+          const sessionId = String(query.sessionId || '').trim()
+          if (sessionId) {
+            const activeGroupIds = ui.activeWorkspaceGroup?.tabIds
+            const existing =
+              (activeGroupIds
+                ? ui.findWorkspaceWindowByTabAndQuery(tab, { sessionId }, {
+                    path: parsed.pathname,
+                    keys: ['sessionId'],
+                    windowIds: activeGroupIds,
+                  })
+                : null) ||
+              ui.findWorkspaceWindowByTabAndQuery(tab, { sessionId }, {
+                path: parsed.pathname,
+                keys: ['sessionId'],
+              })
+            if (existing) {
+              void workspaceNavigation.navigateToWorkspaceWindow(existing.id)
+              return
+            }
+            void workspaceNavigation.openWorkspaceLocation(tab, {
+              path: parsed.pathname,
+              query,
+              hash,
+              reuseExisting: true,
+              reuseAcrossGroups: true,
+            })
+            return
+          }
+        } else {
+          void workspaceNavigation.openWorkspaceLocation(tab, {
+            path: parsed.pathname,
+            query,
+            hash,
+            reuseExisting: true,
+            reuseAcrossGroups: true,
+          })
+          return
+        }
+      }
+    }
     void router.push(nextPath).catch(() => {})
   }
 

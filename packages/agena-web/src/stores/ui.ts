@@ -1537,6 +1537,7 @@ export const useUiStore = defineStore('ui', () => {
       hash?: string
       matchKeys?: string[]
       reuseExisting?: boolean
+      reuseAcrossGroups?: boolean
     },
   ): string {
     const shouldActivate = opts?.activate !== false
@@ -1562,7 +1563,13 @@ export const useUiStore = defineStore('ui', () => {
           path,
           keys: effectiveKeys,
           windowIds: scopeWindowIds,
-        })
+        }) ||
+        (opts?.reuseAcrossGroups
+          ? findWorkspaceWindowByTabAndQuery(tab, query, {
+              path,
+              keys: effectiveKeys,
+            })
+          : null)
       : null
     if (existing) {
       const targetId = existing.id
@@ -1575,19 +1582,8 @@ export const useUiStore = defineStore('ui', () => {
         setWorkspaceWindowTitle(targetId, opts.title)
       }
 
-      if (selectedGroup && shouldActivate) {
-        setWorkspaceGroupTabs(selectedGroup.id, selectedGroup.tabIds, { activeWindowId: targetId })
-        activeWorkspaceGroupId.value = selectedGroup.id
-        activeWorkspaceWindowId.value = targetId
-      } else if (!selectedGroup && shouldActivate) {
-        const nextGroup = createWorkspaceWindowGroup({ tabIds: [targetId], activeWindowId: targetId })
-        workspaceGroups.value = [...workspaceGroups.value, nextGroup]
-        activeWorkspaceGroupId.value = nextGroup.id
-        activeWorkspaceWindowId.value = targetId
-      }
-
       if (shouldActivate) {
-        syncWorkspaceSelectionState()
+        activateWorkspaceWindow(targetId)
       }
       return targetId
     }
@@ -1887,7 +1883,13 @@ export const useUiStore = defineStore('ui', () => {
     }
 
     if (tab === 'acp') {
-      openWorkspaceWindow(tab, { activate: true, path: routePath, query: normalizedQuery, hash: routeHash })
+      openWorkspaceWindow(tab, {
+        activate: true,
+        path: routePath,
+        query: normalizedQuery,
+        hash: routeHash,
+        reuseAcrossGroups: true,
+      })
       return
     }
 

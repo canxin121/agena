@@ -905,8 +905,11 @@ async fn fork(
     let mut config = configuration(connection, session).await?;
     let mut native_link = None;
     if let Some(native) = external_agent {
-        let is_btw = conversation_mode == Some(agena_domain::ConversationMode::Btw);
-        if !is_btw {
+        let is_secondary = matches!(
+            conversation_mode,
+            Some(agena_domain::ConversationMode::Btw | agena_domain::ConversationMode::Side)
+        );
+        if !is_secondary {
             super::external_agent::require_idle(connection, session).await?;
         }
         let latest: Option<i64> = sqlx::query_scalar(
@@ -921,9 +924,9 @@ async fn fork(
         .map_err(sql_error)?;
         if rewind
             || management.is_some()
-            || (conversation_mode.is_some() && !is_btw)
-            || (!is_btw && metadata.membership_generation != native.expected_membership)
-            || (!is_btw && latest != Some(native.expected_head.get()))
+            || (conversation_mode.is_some() && !is_secondary)
+            || (!is_secondary && metadata.membership_generation != native.expected_membership)
+            || (!is_secondary && latest != Some(native.expected_head.get()))
             || config.external_agent.as_ref() != Some(&native.expected_agent)
             || config.native_session_link().as_ref() != Some(&native.expected_native)
         {
@@ -964,7 +967,7 @@ async fn fork(
                 .transpose()
                 .map_err(storage)?
         } else {
-            if !is_btw && (native.expected_head != through || cut != through) {
+            if !is_secondary && (native.expected_head != through || cut != through) {
                 return Err(KernelError::Conflict("native fork source changed".into()));
             }
             Some(cut)

@@ -1307,14 +1307,19 @@ impl SessionManager {
     /// native fork cursor exists (e.g. rewinding the first turn) or when native
     /// forking is unavailable, allowing the caller to fall back to local
     /// truncation + unlink.
-    /// Forks a linked external-agent conversation into a temporary, hidden
-    /// `ConversationMode::Btw` child session via ACP `session/fork` so `/btw`
-    /// side questions can run independently without disturbing the parent turn.
-    pub(in crate::session::manager) async fn fork_external_agent_for_btw(
+    /// Forks a linked external-agent conversation into a `ConversationMode::Btw`
+    /// or `ConversationMode::Side` child session via ACP `session/fork` so
+    /// secondary conversations can run independently without disturbing the parent turn.
+    pub(in crate::session::manager) async fn fork_external_agent_conversation(
         &self,
         session: SessionId,
         title: Option<String>,
+        conversation_mode: agena_domain::ConversationMode,
     ) -> Result<Session, AppError> {
+        let command_label = match conversation_mode {
+            agena_domain::ConversationMode::Btw => "/btw",
+            agena_domain::ConversationMode::Side => "/side",
+        };
         let title = title.map(validated_title).transpose()?;
         let snapshot = self
             .kernel()
@@ -1327,9 +1332,9 @@ impl SessionManager {
             AppError::Config("This session is not linked to an external agent.".into())
         })?;
         let link = configuration.native_session_link().ok_or_else(|| {
-            AppError::Config(
-                "Send a message in this conversation before asking a /btw question.".into(),
-            )
+            AppError::Config(format!(
+                "Send a message in this conversation before starting a {command_label} conversation."
+            ))
         })?;
         let history = self
             .kernel()
@@ -1342,9 +1347,9 @@ impl SessionManager {
             .first()
             .map(|entry| entry.id)
             .ok_or_else(|| {
-                AppError::Config(
-                    "Send a message in this conversation before asking a /btw question.".into(),
-                )
+                AppError::Config(format!(
+                    "Send a message in this conversation before starting a {command_label} conversation."
+                ))
             })?;
         let spec = self.resolve_external_agent(&agent)?;
         let state = self.state_for_session(session).await?;
@@ -1354,9 +1359,9 @@ impl SessionManager {
         let executor = state.executor.for_session_context_async(&context).await;
         let cwd = self.session_external_agent_cwd(&executor).await?;
         if link.cwd != cwd {
-            return Err(AppError::Config(
-                "This session's workspace directory changed; /btw cannot fork the linked native conversation.".into(),
-            ));
+            return Err(AppError::Config(format!(
+                "This session's workspace directory changed; {command_label} cannot fork the linked native conversation."
+            )));
         }
         let native_directories =
             directories_for_agent(&executor, &cwd, &configuration.external_agent_directories)
@@ -1399,9 +1404,9 @@ impl SessionManager {
             let forked = async {
                 let capabilities = client.lifecycle_capabilities(&cancel).await?;
                 if !capabilities.fork {
-                    return Err(AppError::Config(
-                        "The installed agent does not support /btw over ACP (session/fork unavailable).".into(),
-                    ));
+                    return Err(AppError::Config(format!(
+                        "The installed agent does not support {command_label} over ACP (session/fork unavailable)."
+                    )));
                 }
                 let new_id = client
                     .fork_native(&cwd, &link.native_id, None, &fork_ctx, &cancel)
@@ -1423,7 +1428,7 @@ impl SessionManager {
             before: None,
             new_native_id: new_id.clone(),
             title,
-            conversation_mode: Some(agena_domain::ConversationMode::Btw),
+            conversation_mode: Some(conversation_mode),
         };
         let result = persist(|| {
             self.kernel()

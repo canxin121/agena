@@ -1888,3 +1888,170 @@ async fn fork_external_agent_btw_succeeds_while_parent_is_running() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn fork_external_agent_side_succeeds_while_parent_is_running() {
+    let runtime = open_acp_kernel().await.unwrap();
+    let cwd = PathBuf::from("/external-agent-side-fork");
+    let workspace = runtime
+        .workspaces
+        .ensure_id(cwd.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let session = runtime
+        .ports
+        .sessions
+        .import_external_agent(
+            RequestId::new(),
+            ExternalAgentImport {
+                workspace_id: workspace,
+                agent: ExternalAgent::Antigravity,
+                title: "side fork while running".into(),
+                link: ExternalAgentLink {
+                    native_id: "agy-parent-running-side".into(),
+                    cwd: cwd.clone(),
+                    incarnation: None,
+                    resume_at: None,
+                },
+                turns: Arc::from(vec![ExternalAgentHistoryTurn {
+                    user: user_doc("Seed turn"),
+                    cursor: None,
+                    blobs: Vec::new(),
+                    prelude: Vec::new(),
+                    response: vec![ExternalAgentHistoryPart::Text {
+                        text: "Seed reply".into(),
+                        reasoning: false,
+                    }],
+                }]),
+                state: ExternalAgentState::default(),
+                replace_view: None,
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+
+    let parent_history_before = runtime
+        .ports
+        .reader
+        .history(session, None, 10)
+        .await
+        .unwrap();
+    let seed_entry_count = parent_history_before.entries.len();
+    assert!(seed_entry_count >= 2);
+
+    // Turn 1 starts and stays actively running.
+    let exec1 = runtime
+        .ports
+        .sessions
+        .send(RequestId::new(), session, user_doc("Long running parent turn"))
+        .await
+        .unwrap()
+        .value;
+    let attempt1 = runtime
+        .ports
+        .executor
+        .claim_next(RequestId::new(), session, exec1.id)
+        .await
+        .unwrap()
+        .value;
+    let opened1 = attempt1
+        .begin_external_agent_round(RequestId::new())
+        .await
+        .unwrap()
+        .value;
+
+    let snapshot = runtime
+        .ports
+        .reader
+        .control_snapshot(session, 0)
+        .await
+        .unwrap();
+    let link = snapshot.configuration.native_session_link().unwrap();
+    let fork = ExternalAgentFork {
+        expected_membership: snapshot.metadata.membership_generation,
+        expected_head: exec1.message_id,
+        expected_agent: ExternalAgent::Antigravity,
+        expected_native: link,
+        before: None,
+        new_native_id: "agy-side-child".into(),
+        title: Some("side: follow-up".into()),
+        conversation_mode: Some(agena_domain::ConversationMode::Side),
+    };
+    let forked = runtime
+        .ports
+        .sessions
+        .fork_external_agent(RequestId::new(), session, exec1.message_id, fork)
+        .await
+        .expect("Side external agent fork must succeed while parent is running")
+        .value;
+
+    let child_snap = runtime
+        .ports
+        .reader
+        .control_snapshot(forked.id, 0)
+        .await
+        .unwrap();
+    assert_eq!(child_snap.metadata.title, "side: follow-up");
+    assert_eq!(
+        child_snap
+            .configuration
+            .conversation
+            .as_ref()
+            .map(|c| c.mode),
+        Some(agena_domain::ConversationMode::Side)
+    );
+    assert_eq!(
+        child_snap
+            .configuration
+            .conversation
+            .as_ref()
+            .map(|c| c.parent_session_id),
+        Some(session.get())
+    );
+    assert_eq!(
+        child_snap
+            .configuration
+            .external_agent_link
+            .as_ref()
+            .map(|l| l.native_id.as_str()),
+        Some("agy-side-child")
+    );
+
+    // Side sessions must be non-temporary and visible in workspace listings and parent child counts.
+    let visible = runtime
+        .ports
+        .reader
+        .summaries(workspace, None, 20)
+        .await
+        .unwrap();
+    assert!(
+        visible.sessions.iter().any(|item| item.id == forked.id),
+        "Side child session must appear in visible non-temporary session listings"
+    );
+    let parent_summary = runtime.ports.reader.summary(session).await.unwrap();
+    assert_eq!(parent_summary.child_session_count, 1);
+
+    // Child inherits the parent history at the fork cut without losing seed turns.
+    let child_history = runtime
+        .ports
+        .reader
+        .history(forked.id, None, 10)
+        .await
+        .unwrap();
+    assert!(child_history.entries.len() >= seed_entry_count);
+    assert!(
+        child_history
+            .entries
+            .iter()
+            .any(|entry| entry.id == exec1.message_id)
+    );
+
+    opened1
+        .round
+        .finish(RequestId::new(), None, true)
+        .await
+        .unwrap();
+}

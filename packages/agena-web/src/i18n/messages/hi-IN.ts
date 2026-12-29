@@ -3062,6 +3062,10 @@ export default {
       sideDescription: 'मौजूदा संदर्भ के साथ एक अलग शाखा खोलें',
       sectionTitle: 'BTW',
       sideChip: 'साइड',
+      showContext: 'मुख्य संदर्भ दिखाएं',
+      hideContext: 'मुख्य संदर्भ छिपाएं',
+      reset: 'नया BTW सत्र शुरू करें',
+      minimize: 'BTW विंडो छोटा करें',
     },
     mcpApp: {
       open: 'ऐप खोलें',

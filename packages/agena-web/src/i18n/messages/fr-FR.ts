@@ -1497,6 +1497,10 @@ export default {
       sideDescription: 'Ouvrir une branche séparée avec le contexte actuel',
       sectionTitle: 'BTW',
       sideChip: 'Branche',
+      showContext: 'Afficher le contexte parent',
+      hideContext: 'Masquer le contexte parent',
+      reset: 'Démarrer une nouvelle session BTW',
+      minimize: 'Réduire la fenêtre BTW',
     },
     mcpApp: {
       open: 'Ouvrir l’application',

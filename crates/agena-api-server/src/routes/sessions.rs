@@ -291,6 +291,12 @@ pub(super) fn routes() -> Router<AppState> {
             post(rest::ask_btw).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route(
+            "/api/v1/sessions/{session_id}/btw/session",
+            post(rest::create_btw_session)
+                .delete(rest::dispose_btw_session)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
             "/api/v1/sessions/{session_id}/queue/{execution_id}",
             get(rest::queued_message_for_edit)
                 .put(rest::edit_queued_message)

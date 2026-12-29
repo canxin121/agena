@@ -1,147 +1,207 @@
 import { onScopeDispose, reactive } from 'vue'
-import type { BtwAnswer } from './btwRequest'
+import type { BtwSessionResource } from './btwRequest'
 
-type Ask = (
-  sessionId: string,
-  question: string,
-  signal: AbortSignal,
-  update: (answer: BtwAnswer) => void,
-) => Promise<void>
-
-export type BtwExchange = {
-  id: number
-  question: string
-  markdown: string
-  error: string
-  status: 'running' | 'complete' | 'stopped' | 'failed'
-  expanded: boolean
+export type BtwSessionDeps = {
+  createSession: (parentSessionId: string, title?: string) => Promise<BtwSessionResource>
+  disposeSession: (childSessionId: string) => Promise<void>
+  retainSession: (childSessionId: string) => () => void
+  refreshMessages: (childSessionId: string) => Promise<void>
+  sendMessage: (childSessionId: string, text: string) => Promise<void>
+  abortSession: (childSessionId: string) => Promise<void>
+  clearTranscriptCache: (childSessionId: string) => void
 }
 
 export type BtwConversation = {
-  draft: string
+  parentSessionId: string
+  childSessionId: string | null
+  forkHeadPartId: string | null
   expanded: boolean
-  focusRequest: number
-  exchanges: BtwExchange[]
-  pending: boolean
+  showInheritedContext: boolean
+  creating: boolean
+  submitting: boolean
+  draft: string
   error: string
+  focusRequest: number
 }
 
-export const BTW_HISTORY_LIMIT = 20
-const SESSION_LIMIT = 32
-
-/** Owned by the store, not by a mounted panel or the selected session. */
-export function useBtw(ask: Ask) {
+export function useBtw(deps: BtwSessionDeps) {
   const sessions = reactive(new Map<string, BtwConversation>())
-  const requests = new Map<string, { controller: AbortController; question: string; exchange: BtwExchange | null }>()
-  let nextId = 0
+  const releases = new Map<string, () => void>()
+  const creatingPromises = new Map<string, Promise<string>>()
 
-  function ensure(sessionId: string) {
-    let state = sessions.get(sessionId)
+  function ensure(parentSessionId: string): BtwConversation {
+    let state = sessions.get(parentSessionId)
     if (!state) {
-      // Keep active requests and their history; prune only inactive sessions.
-      for (const [id, entry] of sessions) {
-        if (sessions.size < SESSION_LIMIT) break
-        if (!requests.has(id) && !entry.draft.trim()) sessions.delete(id)
-      }
-      state = reactive({ draft: '', expanded: true, focusRequest: 0, exchanges: [], pending: false, error: '' })
+      state = reactive<BtwConversation>({
+        parentSessionId,
+        childSessionId: null,
+        forkHeadPartId: null,
+        expanded: true,
+        showInheritedContext: false,
+        creating: false,
+        submitting: false,
+        draft: '',
+        error: '',
+        focusRequest: 0,
+      })
+      sessions.set(parentSessionId, state)
     }
-    sessions.delete(sessionId)
-    sessions.set(sessionId, state)
     return state
   }
 
-  function open(sessionId: string, question = '') {
-    const state = ensure(sessionId)
+  function restoreDraft(state: BtwConversation, text: string) {
+    state.draft = state.draft && state.draft !== text ? `${text}\n\n${state.draft}` : text
+  }
+
+  function releaseAndDisposeChild(parentSessionId: string, childSessionId: string | null) {
+    const release = releases.get(parentSessionId)
+    if (release) {
+      releases.delete(parentSessionId)
+      release()
+    }
+    if (childSessionId) {
+      deps.clearTranscriptCache(childSessionId)
+      void deps.disposeSession(childSessionId).catch(() => {})
+    }
+  }
+
+  async function ensureChildSession(parentSessionId: string, initialTitle?: string): Promise<string> {
+    const state = ensure(parentSessionId)
+    if (state.childSessionId) return state.childSessionId
+    const inflight = creatingPromises.get(parentSessionId)
+    if (inflight) return inflight
+
+    state.creating = true
+    const promise = (async () => {
+      const resource = await deps.createSession(parentSessionId, initialTitle)
+      const childId = String(resource.session_id)
+      // If the user closed or reset BTW while the fork was in flight, dispose the orphaned child.
+      if (sessions.get(parentSessionId) !== state) {
+        void deps.disposeSession(childId).catch(() => {})
+        throw new Error('BTW session closed before initialization completed')
+      }
+      state.childSessionId = childId
+      state.forkHeadPartId = resource.fork_head_part_id != null ? String(resource.fork_head_part_id) : null
+      releases.get(parentSessionId)?.()
+      releases.set(parentSessionId, deps.retainSession(childId))
+      void deps.refreshMessages(childId).catch(() => {})
+      return childId
+    })()
+
+    creatingPromises.set(parentSessionId, promise)
+    try {
+      return await promise
+    } finally {
+      if (creatingPromises.get(parentSessionId) === promise) {
+        creatingPromises.delete(parentSessionId)
+      }
+      if (sessions.get(parentSessionId) === state) {
+        state.creating = false
+      }
+    }
+  }
+
+  function open(parentSessionId: string, question = '') {
+    const state = ensure(parentSessionId)
     state.expanded = true
     if (question.trim()) {
       state.draft = question
-      void submit(sessionId)
+      void submit(parentSessionId)
     } else {
       state.focusRequest++
     }
   }
 
-  function stop(sessionId: string) {
-    const request = requests.get(sessionId)
-    if (!request) return
-    requests.delete(sessionId)
-    const state = sessions.get(sessionId)
-    if (state) {
-      state.pending = false
-      if (!request.exchange) restoreQuestion(state, request.question)
+  function minimize(parentSessionId: string) {
+    const state = sessions.get(parentSessionId)
+    if (state) state.expanded = false
+  }
+
+  function toggleInheritedContext(parentSessionId: string) {
+    const state = sessions.get(parentSessionId)
+    if (!state) return
+    state.showInheritedContext = !state.showInheritedContext
+    if (state.showInheritedContext && state.childSessionId) {
+      void deps.refreshMessages(state.childSessionId).catch(() => {})
     }
-    if (request.exchange) request.exchange.status = 'stopped'
-    request.controller.abort()
   }
 
-  function restoreQuestion(state: BtwConversation, question: string) {
-    state.draft = state.draft && state.draft !== question ? `${question}\n\n${state.draft}` : question
-  }
-
-  function clear(sessionId: string) {
-    stop(sessionId)
-    sessions.delete(sessionId)
-  }
-
-  async function submit(sessionId: string) {
-    const state = sessions.get(sessionId)
+  async function submit(parentSessionId: string) {
+    const state = sessions.get(parentSessionId)
     const question = state?.draft.trim()
-    if (!state || !question || requests.has(sessionId)) return
-    for (const exchange of state.exchanges) exchange.expanded = false
+    if (!state || !question || state.creating || state.submitting) return
+
     state.draft = ''
     state.expanded = true
-    state.pending = true
     state.error = ''
-    const request: { controller: AbortController; question: string; exchange: BtwExchange | null } = {
-      controller: new AbortController(),
-      question,
-      exchange: null,
-    }
-    requests.set(sessionId, request)
-    const isCurrent = () => requests.get(sessionId) === request
+    state.submitting = true
     try {
-      await ask(sessionId, question, request.controller.signal, (answer) => {
-        if (!isCurrent()) return
-        if (!request.exchange && (typeof answer.question === 'string' || answer.text)) {
-          request.exchange = reactive<BtwExchange>({
-            id: ++nextId,
-            question: answer.question || '',
-            markdown: '',
-            error: '',
-            status: 'running',
-            expanded: true,
-          })
-          state.exchanges.push(request.exchange)
-          state.exchanges.splice(0, Math.max(0, state.exchanges.length - BTW_HISTORY_LIMIT))
-        }
-        const exchange = request.exchange
-        if (exchange) {
-          if (typeof answer.question === 'string') exchange.question = answer.question
-          if (answer.text || !answer.error) exchange.markdown = answer.text
-          exchange.error = answer.error || ''
-        } else state.error = answer.error || ''
-      })
-      if (isCurrent() && request.exchange) request.exchange.status = request.exchange.error ? 'failed' : 'complete'
+      const childId = await ensureChildSession(parentSessionId, question.slice(0, 60))
+      if (sessions.get(parentSessionId) !== state || state.childSessionId !== childId) return
+      await deps.sendMessage(childId, question)
     } catch (reason) {
-      if (isCurrent()) {
-        const message = reason instanceof Error ? reason.message : String(reason)
-        if (request.exchange) {
-          request.exchange.error = message
-          request.exchange.status = 'failed'
-        } else state.error = message
+      if (sessions.get(parentSessionId) === state) {
+        state.error = reason instanceof Error ? reason.message : String(reason)
+        restoreDraft(state, question)
       }
     } finally {
-      if (isCurrent()) {
-        state.pending = false
-        if (!request.exchange) restoreQuestion(state, question)
-        requests.delete(sessionId)
+      if (sessions.get(parentSessionId) === state) {
+        state.submitting = false
       }
     }
+  }
+
+  function stop(parentSessionId: string) {
+    const state = sessions.get(parentSessionId)
+    if (!state?.childSessionId) return
+    void deps.abortSession(state.childSessionId).catch(() => {})
+  }
+
+  function reset(parentSessionId: string) {
+    const prev = sessions.get(parentSessionId)
+    if (!prev) return
+    const oldChildId = prev.childSessionId
+    creatingPromises.delete(parentSessionId)
+    releaseAndDisposeChild(parentSessionId, oldChildId)
+    // Replace the state object so any in-flight fork from the previous session detects invalidation.
+    const next = reactive<BtwConversation>({
+      parentSessionId,
+      childSessionId: null,
+      forkHeadPartId: null,
+      expanded: true,
+      showInheritedContext: false,
+      creating: false,
+      submitting: false,
+      draft: prev.draft,
+      error: '',
+      focusRequest: prev.focusRequest + 1,
+    })
+    sessions.set(parentSessionId, next)
+  }
+
+  function clear(parentSessionId: string) {
+    const state = sessions.get(parentSessionId)
+    creatingPromises.delete(parentSessionId)
+    sessions.delete(parentSessionId)
+    releaseAndDisposeChild(parentSessionId, state?.childSessionId ?? null)
   }
 
   onScopeDispose(() => {
-    for (const id of requests.keys()) stop(id)
+    for (const [parentId, state] of sessions.entries()) {
+      releaseAndDisposeChild(parentId, state.childSessionId)
+    }
+    creatingPromises.clear()
     sessions.clear()
   })
-  return { sessions, open, submit, stop, clear }
+
+  return {
+    sessions,
+    open,
+    minimize,
+    toggleInheritedContext,
+    submit,
+    stop,
+    reset,
+    clear,
+  }
 }

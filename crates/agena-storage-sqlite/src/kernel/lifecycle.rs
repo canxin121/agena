@@ -905,7 +905,10 @@ async fn fork(
     let mut config = configuration(connection, session).await?;
     let mut native_link = None;
     if let Some(native) = external_agent {
-        super::external_agent::require_idle(connection, session).await?;
+        let is_btw = conversation_mode == Some(agena_domain::ConversationMode::Btw);
+        if !is_btw {
+            super::external_agent::require_idle(connection, session).await?;
+        }
         let latest: Option<i64> = sqlx::query_scalar(
             "SELECT m.entry_id FROM agena_session_segments s
              JOIN agena_segment_entries m ON m.segment_id=s.segment_id
@@ -918,9 +921,9 @@ async fn fork(
         .map_err(sql_error)?;
         if rewind
             || management.is_some()
-            || conversation_mode.is_some()
-            || metadata.membership_generation != native.expected_membership
-            || latest != Some(native.expected_head.get())
+            || (conversation_mode.is_some() && !is_btw)
+            || (!is_btw && metadata.membership_generation != native.expected_membership)
+            || (!is_btw && latest != Some(native.expected_head.get()))
             || config.external_agent.as_ref() != Some(&native.expected_agent)
             || config.native_session_link().as_ref() != Some(&native.expected_native)
         {
@@ -961,10 +964,10 @@ async fn fork(
                 .transpose()
                 .map_err(storage)?
         } else {
-            if native.expected_head != through || cut != through {
+            if !is_btw && (native.expected_head != through || cut != through) {
                 return Err(KernelError::Conflict("native fork source changed".into()));
             }
-            Some(through)
+            Some(cut)
         };
         let link = ExternalAgentLink {
             native_id: native.new_native_id.clone(),
@@ -2167,12 +2170,14 @@ pub(super) async fn apply(
             management,
             external_agent,
         } => {
+            let effective_mode = conversation_mode
+                .or_else(|| external_agent.as_ref().and_then(|fork| fork.conversation_mode));
             fork(
                 connection,
                 *session,
                 *through,
                 *rewind,
-                *conversation_mode,
+                effective_mode,
                 management.as_ref(),
                 external_agent.as_ref(),
             )

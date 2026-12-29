@@ -328,6 +328,15 @@ impl SessionManager {
                 &project,
             ));
         }
+        if let Some(instruction) = executor.conversation_instruction()
+            && !instruction.trim().is_empty()
+        {
+            resolution.fragments.push(runtime_fragment(
+                "agena.runtime.conversation-mode",
+                "Conversation mode",
+                &instruction,
+            ));
+        }
         let mcp_guidance = external_agent_mcp_tools_instruction(executor, agent);
         resolution.fragments.push(runtime_fragment(
             "agena.runtime.acp-tools",
@@ -662,6 +671,11 @@ fn capability_sections(role: SessionRelationKind, tools: &AvailableTools) -> Vec
                 text.push_str(" Send notifications when user attention is needed.");
             }
             paragraphs.push(text);
+        }
+        if has("agena.notifications.send") {
+            paragraphs.push(
+                "Use `agena.notifications` (`notifications.send`) to push a custom browser, Web Push, or terminal alert when the user should be notified right away.".to_owned(),
+            );
         }
     }
 

@@ -1066,6 +1066,7 @@ impl SessionManager {
                         before,
                         new_native_id: new_id.clone(),
                         title,
+                        conversation_mode: None,
                     };
                     let result = persist(|| {
                         self.kernel().sessions.fork_external_agent(
@@ -1265,6 +1266,7 @@ impl SessionManager {
                         before,
                         new_native_id: new_id.clone(),
                         title,
+                        conversation_mode: None,
                     };
                     let result = persist(|| self.kernel().sessions.fork_external_agent(request, session, through, fork.clone()))
                         .await.map_err(kernel_error);
@@ -1305,6 +1307,153 @@ impl SessionManager {
     /// native fork cursor exists (e.g. rewinding the first turn) or when native
     /// forking is unavailable, allowing the caller to fall back to local
     /// truncation + unlink.
+    /// Forks a linked external-agent conversation into a temporary, hidden
+    /// `ConversationMode::Btw` child session via ACP `session/fork` so `/btw`
+    /// side questions can run independently without disturbing the parent turn.
+    pub(in crate::session::manager) async fn fork_external_agent_for_btw(
+        &self,
+        session: SessionId,
+        title: Option<String>,
+    ) -> Result<Session, AppError> {
+        let title = title.map(validated_title).transpose()?;
+        let snapshot = self
+            .kernel()
+            .reader
+            .control_snapshot(session, 0)
+            .await
+            .map_err(kernel_error)?;
+        let configuration = &snapshot.configuration;
+        let agent = configuration.external_agent.clone().ok_or_else(|| {
+            AppError::Config("This session is not linked to an external agent.".into())
+        })?;
+        let link = configuration.native_session_link().ok_or_else(|| {
+            AppError::Config(
+                "Send a message in this conversation before asking a /btw question.".into(),
+            )
+        })?;
+        let history = self
+            .kernel()
+            .reader
+            .history(session, None, 1)
+            .await
+            .map_err(kernel_error)?;
+        let head = history
+            .entries
+            .first()
+            .map(|entry| entry.id)
+            .ok_or_else(|| {
+                AppError::Config(
+                    "Send a message in this conversation before asking a /btw question.".into(),
+                )
+            })?;
+        let spec = self.resolve_external_agent(&agent)?;
+        let state = self.state_for_session(session).await?;
+        let context = self
+            .execution_context_for_execution(session, &state, None)
+            .await?;
+        let executor = state.executor.for_session_context_async(&context).await;
+        let cwd = self.session_external_agent_cwd(&executor).await?;
+        if link.cwd != cwd {
+            return Err(AppError::Config(
+                "This session's workspace directory changed; /btw cannot fork the linked native conversation.".into(),
+            ));
+        }
+        let native_directories =
+            directories_for_agent(&executor, &cwd, &configuration.external_agent_directories)
+                .await?;
+        let mut fork_ctx = self
+            .external_agent_session_context(
+                &agent,
+                session,
+                &executor,
+                &state,
+                &context,
+                native_directories.clone(),
+            )
+            .await;
+        fork_ctx
+            .selected_options
+            .clone_from(&configuration.external_agent_selection);
+        let cancel = self.shutdown.child_token();
+
+        let (new_id, capabilities) = if control_plane::supports_concurrent_control_plane(&spec) {
+            self.external_control_plane
+                .fork_native(
+                    &spec,
+                    &cwd,
+                    &link.native_id,
+                    None,
+                    &fork_ctx,
+                    &self.control_tasks,
+                    &self.shutdown,
+                    &cancel,
+                )
+                .await?
+        } else {
+            self.prepare_exclusive_external_agent_spawn(&spec).await;
+            let mut client = self.spawn_external_agent_with_directories(
+                spec.clone(),
+                &cwd,
+                &native_directories,
+            )?;
+            let forked = async {
+                let capabilities = client.lifecycle_capabilities(&cancel).await?;
+                if !capabilities.fork {
+                    return Err(AppError::Config(
+                        "The installed agent does not support /btw over ACP (session/fork unavailable).".into(),
+                    ));
+                }
+                let new_id = client
+                    .fork_native(&cwd, &link.native_id, None, &fork_ctx, &cancel)
+                    .await?;
+                Ok::<_, AppError>((new_id, capabilities))
+            }
+            .await;
+            self.record_external_agent_memo(&spec, &client);
+            self.retire_external_agent_client(client).await;
+            forked?
+        };
+
+        let request = RequestId::new();
+        let fork = ExternalAgentFork {
+            expected_membership: snapshot.metadata.membership_generation,
+            expected_head: head,
+            expected_agent: agent.clone(),
+            expected_native: link,
+            before: None,
+            new_native_id: new_id.clone(),
+            title,
+            conversation_mode: Some(agena_domain::ConversationMode::Btw),
+        };
+        let result = persist(|| {
+            self.kernel()
+                .sessions
+                .fork_external_agent(request, session, head, fork.clone())
+        })
+        .await
+        .map_err(kernel_error);
+
+        let release_delete = result.is_err() && capabilities.delete;
+        if release_delete || capabilities.close {
+            let _ = self
+                .external_control_plane
+                .release_native(
+                    &spec,
+                    &cwd,
+                    &new_id,
+                    release_delete,
+                    &self.control_tasks,
+                    &self.shutdown,
+                    &cancel,
+                )
+                .await;
+        }
+        let forked = result?;
+        self.sync_persisted_acp_session_permissions(forked.value.id)
+            .await;
+        self.get_session(forked.value.id.get()).await
+    }
+
     pub(in crate::session::manager) async fn try_fork_external_agent_for_rewind(
         &self,
         session: SessionId,

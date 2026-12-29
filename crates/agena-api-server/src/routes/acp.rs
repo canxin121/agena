@@ -103,6 +103,16 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/sessions/{session_id}/clear", post(rest::clear_session))
         .route("/sessions/{session_id}/cancel", post(rest::cancel_run))
         .route("/sessions/{session_id}/fork", post(rest::fork_session))
+        .route(
+            "/sessions/{session_id}/btw",
+            post(rest::ask_btw).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/sessions/{session_id}/btw/session",
+            post(rest::create_btw_session)
+                .delete(rest::dispose_btw_session)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/sessions/{session_id}/rewind", post(rest::rewind_session))
         .route(
             "/sessions/{session_id}/queue/{execution_id}",

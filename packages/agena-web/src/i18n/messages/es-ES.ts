@@ -2142,6 +2142,10 @@ export default {
       sideDescription: 'Abrir una rama independiente con el contexto actual',
       sectionTitle: 'BTW',
       sideChip: 'Paralela',
+      showContext: 'Mostrar contexto principal',
+      hideContext: 'Ocultar contexto principal',
+      reset: 'Iniciar una nueva sesión BTW',
+      minimize: 'Minimizar ventana BTW',
     },
     mcpApp: {
       open: 'Abrir aplicación',

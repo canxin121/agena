@@ -2076,6 +2076,10 @@ export default {
       sideDescription: 'Open a separate branch with the current context',
       sectionTitle: 'BTW',
       sideChip: 'Side',
+      showContext: 'Show parent context',
+      hideContext: 'Hide parent context',
+      reset: 'Start a fresh BTW session',
+      minimize: 'Minimize BTW window',
     },
     mcpApp: {
       open: 'Open app',

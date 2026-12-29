@@ -1,7 +1,7 @@
 //! Temporary, read-only questions with an execution independent of the parent.
 
 use crate::{Application, ApplicationError};
-use agena_api::resource::{BtwAnswer, BtwRequest};
+use agena_api::resource::{BtwAnswer, BtwRequest, BtwSessionResource};
 use agena_domain::{
     ComposerDocument, ComposerNode, ConversationMode, ExecutionLifecycle, ExecutionOutcome,
     ExecutionPhase, text::truncate_scalars_prefix,
@@ -84,6 +84,79 @@ impl Application {
         Ok(rx)
     }
 
+    /// Forks a temporary, hidden `ConversationMode::Btw` child session from `parent_id`
+    /// so clients can conduct a full multi-turn read-only side conversation using normal
+    /// session messaging and live streaming endpoints.
+    pub async fn create_btw_session(
+        &self,
+        parent_id: i64,
+        title: Option<String>,
+    ) -> Result<BtwSessionResource, ApplicationError> {
+        let services = self.session_execution_services()?;
+        if self.service().get_session(parent_id).await?.is_none() {
+            return Err(ApplicationError::not_found(
+                "The parent session was not found.",
+            ));
+        }
+        let clean_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| truncate_scalars_prefix(value, 60).text.to_owned())
+            .unwrap_or_else(|| "BTW".to_owned());
+        let outcome = services
+            .commands
+            .fork_session(agena_runtime::SessionForkRequest {
+                session_id: parent_id,
+                at_message_id: None,
+                title: Some(clean_title),
+                conversation_mode: Some(ConversationMode::Btw),
+                expected_version: None,
+            })
+            .await
+            .map_err(|error| ApplicationError::from_failure(error.failure))?;
+        let child_id = outcome.session_id;
+        let fork_head_part_id = self
+            .read_parts(agena_api::queries::ReadPartsParams {
+                session_id: child_id,
+                limit: Some(1),
+                ..Default::default()
+            })
+            .await
+            .ok()
+            .and_then(|page| page.parts.iter().map(|part| part.part_id).max());
+        let execution = self.session_execution_resource(child_id).await?;
+        Ok(BtwSessionResource {
+            session_id: child_id,
+            parent_session_id: parent_id,
+            fork_head_part_id,
+            execution,
+        })
+    }
+
+    /// Cancels any active run, closes any linked external-agent session, and deletes
+    /// a temporary `ConversationMode::Btw` session.
+    pub async fn dispose_btw_session(&self, session_id: i64) -> Result<(), ApplicationError> {
+        let session = crate::kernel_session_id(session_id)?;
+        let kernel = self.session_kernel()?;
+        let configuration = match kernel.reader.configuration(session).await {
+            Ok(configuration) => configuration,
+            Err(agena_storage::kernel::KernelError::NotFound(_)) => return Ok(()),
+            Err(error) => return Err(crate::kernel_error(error)),
+        };
+        if !configuration
+            .conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.mode == ConversationMode::Btw)
+        {
+            return Err(ApplicationError::bad_request(
+                "Only temporary BTW sessions can be disposed here.",
+            ));
+        }
+        self.dispose_btw(session_id).await;
+        Ok(())
+    }
+
     async fn run_btw(
         &self,
         session_id: i64,
@@ -122,8 +195,7 @@ impl Application {
         let timeout = tokio::time::sleep(Duration::from_secs(600));
         tokio::pin!(timeout);
         let mut last_text = String::new();
-        let mut sources =
-            BTreeMap::<agena_domain::ContentId, (agena_domain::ContentCursor, String, bool)>::new();
+        let mut sources = BTreeMap::<agena_domain::ContentId, BtwSourceState>::new();
         let mut source_order = Vec::new();
         loop {
             tokio::select! {
@@ -160,34 +232,40 @@ impl Application {
                 .filter_map(|value| {
                     serde_json::from_value::<agena_domain::ContentRef>(value.clone()).ok()
                 })
-                .filter(|source| source.kind == agena_domain::ContentKind::Text)
+                .filter(|source| {
+                    matches!(
+                        source.kind,
+                        agena_domain::ContentKind::Text | agena_domain::ContentKind::Structured
+                    )
+                })
                 .map(|source| source.resource_id)
                 .collect::<Vec<_>>();
             let mut source_bytes = sources
                 .values()
-                .map(|(_, text, _)| text.len())
+                .map(|source| source.text.len())
                 .sum::<usize>();
             let mut source_oversized = false;
             for id in ids {
-                if sources.get(&id).is_some_and(|(_, _, complete)| *complete) {
+                if sources.get(&id).is_some_and(|source| source.complete) {
                     continue;
                 }
                 if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(id) {
                     source_order.push(id);
                     let descriptor = self.watch_content(session_id, id).await?.resource;
-                    entry.insert((
-                        agena_domain::ContentCursor {
+                    entry.insert(BtwSourceState {
+                        cursor: agena_domain::ContentCursor {
                             sequence: 0,
                             ..descriptor.cursor
                         },
-                        String::new(),
-                        false,
-                    ));
+                        text: String::new(),
+                        document: agena_domain::ContentDocument::default(),
+                        complete: false,
+                    });
                 }
                 let source = sources.get_mut(&id).expect("registered answer source");
                 loop {
                     let page = self
-                        .read_content(session_id, id, Some(source.0), 64 * 1024)
+                        .read_content(session_id, id, Some(source.cursor), 64 * 1024)
                         .await?;
                     if page.gap {
                         return Err(ApplicationError::internal(
@@ -195,17 +273,18 @@ impl Application {
                         ));
                     }
                     for chunk in page.chunks {
-                        if let agena_domain::ContentPayload::Text { text } = chunk.payload {
-                            source_bytes = source_bytes.saturating_add(text.len());
-                            if source_bytes > MAX_ANSWER_BYTES {
-                                source_oversized = true;
-                                break;
-                            }
-                            source.1.push_str(&text);
+                        let prev_len = source.text.len();
+                        apply_btw_payload(source, chunk.payload);
+                        source_bytes = source_bytes
+                            .saturating_sub(prev_len)
+                            .saturating_add(source.text.len());
+                        if source_bytes > MAX_ANSWER_BYTES {
+                            source_oversized = true;
+                            break;
                         }
                     }
-                    source.0 = page.next_cursor;
-                    source.2 =
+                    source.cursor = page.next_cursor;
+                    source.complete =
                         page.resource.state != agena_domain::ContentState::Active && !page.has_more;
                     if !page.has_more || source_oversized {
                         break;
@@ -218,7 +297,8 @@ impl Application {
             let text = source_order
                 .iter()
                 .filter_map(|id| sources.get(id))
-                .map(|(_, text, _)| text.as_str())
+                .map(|source| source.text.as_str())
+                .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let oversized = source_oversized || text.len() > MAX_ANSWER_BYTES;
@@ -294,8 +374,107 @@ impl Application {
             );
             return;
         }
+        let is_external = self
+            .service()
+            .get_session(session_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.external_agent.is_some());
+        if is_external {
+            let _ = self
+                .service()
+                .external_agent_session(
+                    session_id,
+                    agena_domain::ExternalAgentSessionAction::Close,
+                )
+                .await;
+        }
         if let Err(error) = self.service().delete_session(session_id).await {
             tracing::warn!(session_id,%error,"failed to remove temporary BTW conversation");
         }
+    }
+}
+
+
+struct BtwSourceState {
+    cursor: agena_domain::ContentCursor,
+    text: String,
+    document: agena_domain::ContentDocument,
+    complete: bool,
+}
+
+fn apply_btw_payload(source: &mut BtwSourceState, payload: agena_domain::ContentPayload) {
+    match payload {
+        agena_domain::ContentPayload::Text { text } => {
+            source.text.push_str(&text);
+        }
+        agena_domain::ContentPayload::StructuredSnapshot { document } => {
+            source.document = document;
+            source.text = source.document.plain_text();
+        }
+        agena_domain::ContentPayload::Structured { event, .. } => {
+            if let Ok(next) = source.document.updated(&event) {
+                source.document = next;
+                source.text = source.document.plain_text();
+            }
+        }
+        agena_domain::ContentPayload::DocumentEvent { input, checkpoint } => {
+            if let Some(document) = checkpoint {
+                source.document = *document;
+                source.text = source.document.plain_text();
+            } else if let Some(text) = input.text_content() {
+                source.text.push_str(text);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod btw_payload_tests {
+    use super::*;
+    use agena_domain::{ContentCursor, ContentDocument, ContentPayload, DocumentMutation, ViewBlock};
+
+    fn empty_source() -> BtwSourceState {
+        BtwSourceState {
+            cursor: ContentCursor { epoch: uuid::Uuid::nil(), sequence: 0 },
+            text: String::new(),
+            document: ContentDocument::default(),
+            complete: false,
+        }
+    }
+
+    #[test]
+    fn extracts_text_from_structured_snapshot_and_mutations() {
+        let mut source = empty_source();
+        apply_btw_payload(
+            &mut source,
+            ContentPayload::Structured {
+                base_cursor: ContentCursor { epoch: uuid::Uuid::nil(), sequence: 0 },
+                event: DocumentMutation::Insert {
+                    after: None,
+                    block: ViewBlock::Markdown {
+                        id: Some("b1".into()),
+                        text: "Hello ".into(),
+                    },
+                },
+            },
+        );
+        assert_eq!(source.text, "Hello ");
+
+        apply_btw_payload(
+            &mut source,
+            ContentPayload::Structured {
+                base_cursor: ContentCursor { epoch: uuid::Uuid::nil(), sequence: 0 },
+                event: DocumentMutation::Replace {
+                    block: ViewBlock::Markdown {
+                        id: Some("b1".into()),
+                        text: "Hello from Antigravity!".into(),
+                    },
+                },
+            },
+        );
+        assert_eq!(source.text, "Hello from Antigravity!");
     }
 }

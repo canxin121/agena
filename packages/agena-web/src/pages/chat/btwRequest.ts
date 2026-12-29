@@ -1,7 +1,31 @@
 import { i18n } from '@/i18n'
-import { apiResponse } from '../../lib/api'
+import { sessionApiPath } from '../../lib/acpSession'
+import { apiJson, apiResponse } from '../../lib/api'
 
 export type BtwAnswer = { question?: string | null; text: string; done: boolean; error?: string | null }
+
+export type BtwSessionResource = {
+  session_id: number
+  parent_session_id: number
+  fork_head_part_id?: number | null
+}
+
+/** Forks a temporary, hidden read-only `/btw` child session from `parentSessionId` (native or ACP). */
+export async function createBtwSession(parentSessionId: string, title?: string): Promise<BtwSessionResource> {
+  const cleanTitle = title?.trim()
+  return apiJson<BtwSessionResource>(`${sessionApiPath(parentSessionId)}/btw/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(cleanTitle ? { title: cleanTitle } : {}),
+  })
+}
+
+/** Cancels any active run, closes any linked ACP session, and deletes a temporary `/btw` child session. */
+export async function disposeBtwSession(childSessionId: string): Promise<void> {
+  await apiResponse(`${sessionApiPath(childSessionId)}/btw/session`, {
+    method: 'DELETE',
+  })
+}
 
 export function parseBtwFrame(frame: string): BtwAnswer | null {
   let event = ''
@@ -28,14 +52,14 @@ export function parseBtwFrame(frame: string): BtwAnswer | null {
   return answer as BtwAnswer
 }
 
-/** One POST, no automatic replay. Dropping its stream cancels the server run. */
+/** Legacy single-turn SSE `/btw` request kept for compatibility. */
 export async function askBtw(
   sessionId: string,
   question: string,
   signal: AbortSignal,
   onAnswer: (answer: BtwAnswer) => void,
 ) {
-  const response = await apiResponse(`/api/v1/sessions/${encodeURIComponent(sessionId)}/btw`, {
+  const response = await apiResponse(`${sessionApiPath(sessionId)}/btw`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: JSON.stringify({ question }),

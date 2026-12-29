@@ -2030,6 +2030,10 @@ export default {
       sideDescription: '带上当前上下文，打开独立的工作分支',
       sectionTitle: 'BTW',
       sideChip: 'Side',
+      showContext: '显示父会话上下文',
+      hideContext: '隐藏父会话上下文',
+      reset: '重新开启 BTW 会话',
+      minimize: '最小化 BTW 窗口',
     },
     mcpApp: {
       open: '打开应用',

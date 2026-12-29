@@ -1171,6 +1171,10 @@ export default {
       sideDescription: 'افتح فرعًا منفصلًا بالسياق الحالي',
       sectionTitle: 'BTW',
       sideChip: 'جانبية',
+      showContext: 'إظهار سياق المحادثة الرئيسية',
+      hideContext: 'إخفاء سياق المحادثة الرئيسية',
+      reset: 'بدء جلسة BTW جديدة',
+      minimize: 'تصغير نافذة BTW',
     },
     mcpApp: {
       open: 'فتح التطبيق',

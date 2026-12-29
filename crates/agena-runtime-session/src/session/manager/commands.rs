@@ -755,6 +755,19 @@ impl SessionManager {
         self.validate_existing_session_permissions(session).await?;
         self.check_version(session, request.expected_version)
             .await?;
+        if request.conversation_mode == Some(agena_domain::ConversationMode::Btw)
+            && self
+                .kernel()
+                .reader
+                .control_snapshot(session, 0)
+                .await
+                .map_err(kernel_error)?
+                .configuration
+                .external_agent
+                .is_some()
+        {
+            return self.fork_external_agent_for_btw(session, request.title).await;
+        }
         let through = match request.at_message_id {
             Some(id) => entry_id(id)?,
             None => {

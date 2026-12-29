@@ -327,6 +327,8 @@ pub struct ExternalAgentFork {
     pub before: Option<ExternalAgentForkCursor>,
     pub new_native_id: String,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_mode: Option<agena_domain::ConversationMode>,
 }
 
 /// Guarded metadata for rewinding an external-agent conversation before a native cursor.

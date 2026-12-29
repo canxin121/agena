@@ -26,3 +26,23 @@ pub struct BtwAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+/// Request payload for opening a temporary session-backed `/btw` conversation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BtwSessionRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Resource returned when a temporary `/btw` child session is forked from a parent session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BtwSessionResource {
+    pub session_id: i64,
+    pub parent_session_id: i64,
+    /// Highest part ID inherited from the parent at fork time, used to separate
+    /// inherited parent context from newly submitted `/btw` turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_head_part_id: Option<i64>,
+    pub execution: super::SessionExecutionResource,
+}

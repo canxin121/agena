@@ -2364,6 +2364,10 @@ export default {
       sideDescription: 'Abrir uma ramificação separada com o contexto atual',
       sectionTitle: 'BTW',
       sideChip: 'Paralela',
+      showContext: 'Mostrar contexto principal',
+      hideContext: 'Ocultar contexto principal',
+      reset: 'Iniciar uma nova sessão BTW',
+      minimize: 'Minimizar janela BTW',
     },
     mcpApp: {
       open: 'Abrir aplicativo',

@@ -43,6 +43,7 @@ enum EventKind {
     Cancelled,
     Permission,
     Question,
+    Custom,
     Test,
 }
 
@@ -59,6 +60,8 @@ struct PushEvent {
     id: String,
     session_id: Option<i64>,
     title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
     kind: EventKind,
     created_at_ms: i64,
 }
@@ -208,12 +211,16 @@ impl WebPushService {
                 "cancelled" => EventKind::Cancelled,
                 "permission" => EventKind::Permission,
                 "question" => EventKind::Question,
+                "custom" => EventKind::Custom,
                 _ => continue,
             };
+            let custom_body = (kind == EventKind::Custom && !notification.body.is_empty())
+                .then_some(notification.body);
             let event = PushEvent {
                 id: attention.id,
                 session_id: notification.session_id,
                 title: notification.title,
+                body: custom_body,
                 kind,
                 created_at_ms: attention.created_at_ms,
             };
@@ -273,7 +280,12 @@ impl WebPushService {
             signature.add_claim("sub", "https://github.com/ai-research/agena");
             let payload = serde_json::to_vec(&serde_json::json!({
                 "id": event.id, "session_id": event.session_id, "title": event.title,
-                "body": subscriber.messages.get(&event.kind).map(String::as_str).unwrap_or("Agena needs your attention."),
+                "body": event
+                    .body
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| subscriber.messages.get(&event.kind).map(String::as_str))
+                    .unwrap_or("Agena needs your attention."),
             }))?;
             let mut builder = WebPushMessageBuilder::new(&subscriber.subscription);
             builder.set_vapid_signature(signature.build()?);
@@ -549,6 +561,7 @@ async fn test_notification(
         id: format!("test:{}", uuid::Uuid::new_v4()),
         session_id: None,
         title: "Agena".into(),
+        body: None,
         kind: EventKind::Test,
         created_at_ms: now_ms(),
     };

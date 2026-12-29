@@ -11,6 +11,7 @@ pub enum AttentionKind {
     Cancelled,
     Permission,
     Question,
+    Custom,
 }
 
 impl AttentionKind {
@@ -22,6 +23,7 @@ impl AttentionKind {
             Self::Cancelled => "cancelled",
             Self::Permission => "permission",
             Self::Question => "question",
+            Self::Custom => "custom",
         }
     }
 

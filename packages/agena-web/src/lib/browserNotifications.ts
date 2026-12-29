@@ -2,6 +2,24 @@ import { isAcpSessionId } from './acpSession'
 import { localStorageKeys } from './persistence/storageKeys'
 import { browserNotificationPlatformHint, notificationWorker } from './browserPush'
 
+export function resolveNotificationNavigationTarget(target: string, currentHref: string): string | null {
+  try {
+    const current = new URL(currentHref)
+    const next = new URL(target || '/', current.origin)
+    if (next.origin !== current.origin) return null
+    if (
+      next.pathname === current.pathname &&
+      next.search === current.search &&
+      (!next.hash || next.hash === current.hash)
+    ) {
+      return null
+    }
+    return `${next.pathname}${next.search}${next.hash}`
+  } catch {
+    return null
+  }
+}
+
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported' | 'insecure'
 export type BrowserNotificationKind = 'completed' | 'failed' | 'cancelled' | 'permission' | 'question'
 
@@ -79,10 +97,12 @@ export async function showBrowserNotification(
 export type PluginAttentionNotification = {
   plugin_id: string
   title: string
+  body?: string
+  severity?: string
   session_id?: number | null
   attention?: {
     id: string
-    kind: BrowserNotificationKind
+    kind: BrowserNotificationKind | 'custom'
     created_at_ms: number
     resolved: boolean
   }
@@ -136,7 +156,8 @@ export function createBrowserNotifier(options: {
     for (const notification of notifications) {
       const event = notification.attention
       if (!event || event.resolved || seen.has(event.id)) continue
-      if (!['completed', 'failed', 'cancelled', 'permission', 'question'].includes(event.kind)) continue
+      const isCustom = event.kind === 'custom'
+      if (!isCustom && !['completed', 'failed', 'cancelled', 'permission', 'question'].includes(event.kind)) continue
       if (event.created_at_ms < since && !['permission', 'question'].includes(event.kind)) continue
       if (disposed || applyingGeneration !== generation || !options.enabled()) return
       const scope = options.scope()
@@ -151,7 +172,9 @@ export function createBrowserNotifier(options: {
         const handle = await showBrowserNotification(
           notification.title || 'Agena',
           {
-            body: options.message(event.kind),
+            body: event.kind === 'custom'
+              ? notification.body?.trim() || notification.title || 'Agena'
+              : options.message(event.kind),
             tag: `agena:push:${event.id}`,
             data: {
               url: sid

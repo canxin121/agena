@@ -7,7 +7,8 @@
 //! projects terminal activity into every runtime snapshot's display registry.
 //! Lifecycle hooks provide a fallback only when no canonical source is supplied.
 //!
-//! The plugin exposes no AI tools. Terminal OSC capability detection and
+//! Exposes `notifications.send` so agents can proactively push custom browser,
+//! Web Push, and terminal notifications. Terminal OSC capability detection and
 //! browser Web Push delivery remain responsibilities of the respective adapters.
 
 use std::sync::{Arc, Mutex, RwLock};
@@ -16,16 +17,20 @@ mod activity;
 mod attention;
 pub use attention::NotificationSource;
 
+use agena_macros::ToolInput;
 use agena_plugin_host::PluginError;
 use agena_plugin_host::sdk::host_api::{
-    HostClient, HostDisplayContributeRequest, HostDisplayRemoveRequest,
+    HostClient, HostDisplayContributeRequest, HostDisplayRemoveRequest, PluginNotifyRequest,
 };
 use agena_plugin_host::sdk::{
-    AgentStopInput, AgentStopPatch, ContributionKind, InitContext, InitOutcome,
-    PluginDisplayContent, PluginDisplayContribution, PostRunInput, PreRunInput,
-    Result as SdkResult, RunStatus, SessionEndInput, SessionStartInput, SessionStartPatch,
-    UserPromptSubmitInput, UserPromptSubmitPatch,
+    AgentStopInput, AgentStopPatch, AttentionKind, AttentionNotification, ContributionKind,
+    EventEnvelope, InitContext, InitOutcome, PluginDisplayContent, PluginDisplayContribution,
+    PostRunInput, PreRunInput, Result as SdkResult, RunStatus, SessionEndInput, SessionStartInput,
+    SessionStartPatch, ToolInvokeContext, ToolInvokeOutput, UserPromptSubmitInput,
+    UserPromptSubmitPatch,
 };
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Canonical plugin ID for the bundled notifications plugin (`agena.notifications`).
 pub const NOTIFICATIONS_PLUGIN_ID: &str = "agena.notifications";
@@ -113,18 +118,63 @@ fn recover_write<'a, T>(lock: &'a RwLock<T>, context: &str) -> std::sync::RwLock
     }
 }
 
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+/// Severity level for a custom agent notification.
+pub enum CustomNotificationSeverity {
+    /// General informational update.
+    #[default]
+    Info,
+    /// Positive completion or milestone update.
+    Success,
+    /// Non-fatal warning that needs attention.
+    Warning,
+    /// Error or failure requiring prompt user attention.
+    Error,
+}
+
+impl CustomNotificationSeverity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
+#[input(
+    trim("title", "body"),
+    non_empty("title", "body")
+)]
+#[serde(deny_unknown_fields)]
+/// Parameters for `notifications.send`.
+struct SendNotificationInput {
+    /// Short notification title displayed in browser, Web Push, and terminal alerts.
+    title: String,
+    /// Notification message body shown to the user.
+    body: String,
+    /// Optional severity level (`info`, `success`, `warning`, or `error`; defaults to `info`).
+    #[serde(default)]
+    severity: CustomNotificationSeverity,
+}
+
 #[agena_plugin_host::sdk::agena_plugin(
     namespace = "agena",
     name = "notifications",
+    mcp_exposure = exposed,
     version = env!("CARGO_PKG_VERSION"),
     display_name = "Notifications",
     icon = agena_plugin_support::icons::notifications(),
     authors = ["canxin121"],
-    help = "Runtime lifecycle plugin that pushes completion, question, and approval alerts to browsers and terminals and synchronizes terminal window titles. Exposes no model-callable execution tools; configure delivery behavior in plugin settings.",
+    help = "Pushes completion, question, approval, and agent-triggered custom alerts to browsers, Web Push subscribers, and terminals, and synchronizes terminal window titles. Call notifications.send when the user should be alerted immediately (for example after a long-running task, milestone, or urgent issue).",
     tags(agena_plugin_host::sdk::ToolTag::Interactive, agena_plugin_host::sdk::ToolTag::Custom("notifications".to_owned())),
-    summary = "Browser and terminal completion, question, and approval notifications with terminal title sync (lifecycle plugin; no execution tools).",
+    summary = "Browser, Web Push, and terminal notifications with custom agent alerts and terminal title sync.",
     translations(
-        locale("zh-CN", summary = "浏览器与终端的完成、提问与审批通知及终端标题同步（生命周期插件，无执行工具）。", help = "运行时生命周期插件，自动向浏览器和终端推送任务完成、提问与审批提醒并同步终端窗口标题。不提供模型可调用的执行工具，投递行为在插件设置中配置。"),
+        locale("zh-CN", summary = "浏览器、Web Push 与终端通知，支持 Agent 主动发送自定义提醒及终端标题同步。", help = "自动向浏览器、Web Push 订阅端与终端推送完成、提问与审批提醒，同步终端标题，并提供 notifications.send 工具供 Agent 在长任务结束、关键节点或异常时主动发送自定义通知。"),
         locale("zh-TW", summary = "統一瀏覽器和終端機的 AI 完成、提問與審批通知，並同步終端機視窗標題。"),
         locale("ja-JP", summary = "ブラウザーとターミナルで AI の完了・質問・承認通知を共有し、ターミナルのウィンドウタイトルを同期します。"),
         locale("ko-KR", summary = "브라우저와 터미널에서 AI 완료, 질문 및 승인 알림을 통합하고 터미널 창 제목을 동기화합니다."),
@@ -228,6 +278,126 @@ impl NotificationsPlugin {
         })
         .await
         .map(|_| ())
+    }
+
+
+    #[tool(
+        name = "send",
+        tags(interactive),
+        summary = "Send a custom notification to the user's browser, Web Push devices, and terminal.",
+        translations(
+            locale(
+                "zh-CN",
+                summary = "向用户的浏览器、Web Push 设备与终端主动发送一条自定义通知。"
+            ),
+            locale(
+                "zh-TW",
+                summary = "向使用者的瀏覽器、Web Push 裝置與終端機主動傳送一則自訂通知。"
+            ),
+            locale(
+                "ja-JP",
+                summary = "ユーザーのブラウザー、Web Push デバイス、ターミナルへカスタム通知を送信します。"
+            ),
+            locale(
+                "ko-KR",
+                summary = "사용자의 브라우저, Web Push 기기 및 터미널로 사용자 지정 알림을 보냅니다."
+            ),
+            locale(
+                "fr-FR",
+                summary = "Envoyer une notification personnalisée vers le navigateur, Web Push et le terminal de l’utilisateur."
+            ),
+            locale(
+                "de-DE",
+                summary = "Eine benutzerdefinierte Benachrichtigung an Browser, Web-Push-Geräte und Terminal senden."
+            ),
+            locale(
+                "es-ES",
+                summary = "Enviar una notificación personalizada al navegador, dispositivos Web Push y terminal del usuario."
+            ),
+            locale(
+                "hi-IN",
+                summary = "उपयोगकर्ता के ब्राउज़र, Web Push डिवाइस और टर्मिनल पर कस्टम सूचना भेजें।"
+            ),
+            locale(
+                "ar-SA",
+                summary = "إرسال إشعار مخصص إلى متصفح المستخدم وأجهزة Web Push والطرفية."
+            ),
+            locale(
+                "pt-BR",
+                summary = "Enviar uma notificação personalizada para o navegador, dispositivos Web Push e terminal do usuário."
+            )
+        )
+    )]
+    async fn send(
+        &self,
+        context: &ToolInvokeContext<'_>,
+        input: &SendNotificationInput,
+    ) -> SdkResult<ToolInvokeOutput> {
+        let input = SendNotificationInput::parse_input(
+            serde_json::to_value(input)
+                .map_err(|err| PluginError::invalid_params_error(&err))?,
+        )?;
+        if input.title.chars().count() > 200 {
+            return Err(PluginError::invalid_params("title must be at most 200 characters"));
+        }
+        if input.body.chars().count() > 1000 {
+            return Err(PluginError::invalid_params("body must be at most 1000 characters"));
+        }
+        let host = self.host()?;
+        let created_at_ms = chrono::Utc::now().timestamp_millis();
+        let notification_id = format!("custom:{}", uuid::Uuid::new_v4());
+        let session_id = (context.session_id > 0).then_some(context.session_id);
+        let severity = input.severity.as_str();
+
+        host.notify(PluginNotifyRequest {
+            attention: Some(AttentionNotification {
+                id: notification_id.clone(),
+                kind: AttentionKind::Custom,
+                created_at_ms,
+                resolved: false,
+            }),
+            title: input.title.clone(),
+            body: input.body.clone(),
+            severity: severity.to_owned(),
+            session_id,
+            actions: Vec::new(),
+        })
+        .await?;
+
+        if let Err(error) = host
+            .publish_event(EventEnvelope {
+                kind: "attention.changed".into(),
+                timestamp_ms: created_at_ms,
+                session_id,
+                payload: serde_json::json!({}),
+            })
+            .await
+        {
+            tracing::warn!(
+                diagnostic = %error.diagnostic.message,
+                "custom notification event broadcast failed"
+            );
+        }
+
+        let summary = format!("Notification sent: {}", input.title);
+        Ok(ToolInvokeOutput::from_parts(
+            input.title.clone(),
+            summary,
+            input.body.clone(),
+            Some(serde_json::json!({
+                "notification_id": notification_id,
+                "title": input.title,
+                "body": input.body,
+                "severity": severity,
+                "session_id": session_id,
+                "delivered": true,
+            })),
+            std::collections::BTreeMap::from([
+                ("agena.effect".to_string(), "notification".to_string()),
+                ("agena.notification.level".to_string(), severity.to_string()),
+            ]),
+            Vec::new(),
+        ))
     }
 
     #[hook(
@@ -535,5 +705,141 @@ impl Drop for NotificationsPlugin {
 impl Default for NotificationsPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agena_plugin_host::sdk::host_api::{EventSubscription, LogLevel};
+    use agena_plugin_host::sdk::{EventFilter, Plugin};
+    use async_trait::async_trait;
+
+    #[derive(Default)]
+    struct MockNotifyHost {
+        notifications: Mutex<Vec<PluginNotifyRequest>>,
+        events: Mutex<Vec<EventEnvelope>>,
+    }
+
+    #[async_trait]
+    impl HostClient for MockNotifyHost {
+        async fn log(&self, _level: LogLevel, _message: String, _fields: serde_json::Value) {}
+
+        async fn subscribe_events(&self, _filter: EventFilter) -> SdkResult<EventSubscription> {
+            Err(PluginError::internal("unused in test"))
+        }
+
+        async fn read_config(&self, _key: Option<String>) -> SdkResult<serde_json::Value> {
+            Ok(serde_json::json!({}))
+        }
+
+        async fn invoke_tool(
+            &self,
+            _tool: String,
+            _input: serde_json::Value,
+        ) -> SdkResult<ToolInvokeOutput> {
+            Err(PluginError::internal("unused in test"))
+        }
+
+        async fn notify(&self, req: PluginNotifyRequest) -> SdkResult<()> {
+            self.notifications
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(req);
+            Ok(())
+        }
+
+        async fn publish_event(&self, event: EventEnvelope) -> SdkResult<()> {
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn send_tool_emits_custom_attention_notification_and_event() {
+        let plugin = NotificationsPlugin::new();
+        let host = Arc::new(MockNotifyHost::default());
+        *recover_write(&plugin.host, "test init host") = Some(host.clone());
+
+        let ctx = ToolInvokeContext {
+            tool_name: "send",
+            session_id: 42,
+            call_id: 7,
+            workspace_root: "/tmp/ws",
+            caller: None,
+            cancellation: agena_plugin_host::sdk::CancellationToken::new(),
+        };
+        let input = SendNotificationInput {
+            title: "  Build finished  ".into(),
+            body: "  All 48 benchmarks passed.  ".into(),
+            severity: CustomNotificationSeverity::Success,
+        };
+        let output = plugin.send(&ctx, &input).await.expect("send succeeds");
+        let data = output.payload.expect("structured data");
+        assert_eq!(data["delivered"], serde_json::json!(true));
+        assert_eq!(data["title"], serde_json::json!("Build finished"));
+        assert_eq!(data["body"], serde_json::json!("All 48 benchmarks passed."));
+        assert_eq!(data["severity"], serde_json::json!("success"));
+        assert_eq!(data["session_id"], serde_json::json!(42));
+
+        let sent = host.notifications.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].title, "Build finished");
+        assert_eq!(sent[0].body, "All 48 benchmarks passed.");
+        assert_eq!(sent[0].severity, "success");
+        assert_eq!(sent[0].session_id, Some(42));
+        let attention = sent[0].attention.as_ref().expect("attention metadata");
+        assert_eq!(attention.kind, AttentionKind::Custom);
+        assert!(!attention.resolved);
+        assert!(attention.id.starts_with("custom:"));
+
+        let events = host.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "attention.changed");
+        assert_eq!(events[0].session_id, Some(42));
+
+        let manifest = plugin.manifest();
+        assert_eq!(manifest.mcp_exposure, agena_plugin_host::sdk::McpExposure::Exposed);
+        let send_tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == "send")
+            .expect("send tool registered");
+        assert_eq!(
+            send_tool.effective_mcp_exposure(manifest.mcp_exposure),
+            agena_plugin_host::sdk::McpExposure::Exposed
+        );
+    }
+
+    #[tokio::test]
+    async fn send_tool_rejects_blank_title_or_body() {
+        let plugin = NotificationsPlugin::new();
+        let host = Arc::new(MockNotifyHost::default());
+        *recover_write(&plugin.host, "test init host") = Some(host);
+
+        let ctx = ToolInvokeContext {
+            tool_name: "send",
+            session_id: 42,
+            call_id: 8,
+            workspace_root: "/tmp/ws",
+            caller: None,
+            cancellation: agena_plugin_host::sdk::CancellationToken::new(),
+        };
+        let blank_title = SendNotificationInput {
+            title: "   ".into(),
+            body: "valid body".into(),
+            severity: CustomNotificationSeverity::Info,
+        };
+        assert!(plugin.send(&ctx, &blank_title).await.is_err());
+
+        let blank_body = SendNotificationInput {
+            title: "valid title".into(),
+            body: "   ".into(),
+            severity: CustomNotificationSeverity::Info,
+        };
+        assert!(plugin.send(&ctx, &blank_body).await.is_err());
     }
 }

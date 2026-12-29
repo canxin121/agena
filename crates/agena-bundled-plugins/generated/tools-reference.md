@@ -2,7 +2,7 @@
 
 > Generated from the bundled plugin manifests. Regenerate with the `generate_tools_reference` Cargo example or `agena inspect --tools-reference`.
 
-The compiled catalog contains **31 plugins and 238 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
+The compiled catalog contains **31 plugins and 239 execution tools**. Open a plugin to browse its declarations and tools. Each tool lists its canonical ID, applicable session types, and declared input and output contracts.
 
 For a running instance, use `agena plugin status` and `agena plugin inspect <plugin-id>`. Within a session, `plugins_list` and `tools_list` discover its live catalog. Pass the tool ID to `tools_help` before using `tools_call`. Output schemas describe the business payload. Some tools also return text, metadata, or attachments through the tool protocol.
 
@@ -28,7 +28,7 @@ For a running instance, use `agena plugin status` and `agena plugin inspect <plu
 | [`agena.lsp`](#plugin-agena.lsp) | Language Servers | 10 | 0 | Semantic code intelligence via LSP: go to definition, find references/implementations, hover types, list symbols, and check live file diagnostics. |
 | [`agena.mcp`](#plugin-agena.mcp) | MCP Connections | 29 | 0 | Discover connected external MCP servers and bridge their tools, resources, prompts, and MCP Apps into this session. |
 | [`agena.memory`](#plugin-agena.memory) | Memory | 5 | 0 | Store, search, and manage durable cross-session memory records (user preferences, project facts, recurring decisions). |
-| [`agena.notifications`](#plugin-agena.notifications) | Notifications | 0 | 0 | Browser and terminal completion, question, and approval notifications with terminal title sync (lifecycle plugin; no execution tools). |
+| [`agena.notifications`](#plugin-agena.notifications) | Notifications | 1 | 0 | Browser, Web Push, and terminal notifications with custom agent alerts and terminal title sync. |
 | [`agena.plan`](#plugin-agena.plan) | Plans | 6 | 0 | Create, edit, review, and advance structured multi-step task plans and controlled plan-autorun phases. |
 | [`agena.provider`](#plugin-agena.provider) | Model Catalog | 1 | 0 | List and inspect available model routes, capabilities, and discovery status across enabled provider adapters. |
 | [`agena.report`](#plugin-agena.report) | Review Findings | 1 | 0 | Emit structured code-review and verification findings with severity, locations, and details for client tracking. |
@@ -27797,11 +27797,17 @@ Create or update a durable cross-session memory record for preferences, project 
 
 **Notifications**
 
-**Version** `0.1.0` · **Tools** 0 · **Authors** canxin121 · **Tags** `interactive` `notifications`
+**Version** `0.1.0` · **Tools** 1 · **Authors** canxin121 · **Tags** `interactive` `notifications`
 
-Browser and terminal completion, question, and approval notifications with terminal title sync (lifecycle plugin; no execution tools).
+Browser, Web Push, and terminal notifications with custom agent alerts and terminal title sync.
 
-> Runtime lifecycle plugin that pushes completion, question, and approval alerts to browsers and terminals and synchronizes terminal window titles. Exposes no model-callable execution tools; configure delivery behavior in plugin settings.
+> Pushes completion, question, approval, and agent-triggered custom alerts to browsers, Web Push subscribers, and terminals, and synchronizes terminal window titles. Call notifications.send when the user should be alerted immediately (for example after a long-running task, milestone, or urgent issue).
+
+### Tool index
+
+| Tool | Sessions | Summary |
+| --- | --- | --- |
+| [`send`](#tool-agena.notifications.send) | Project, Bot | Send a custom notification to the user's browser, Web Push devices, and terminal. |
 
 ### Hooks
 
@@ -27815,6 +27821,186 @@ Browser and terminal completion, question, and approval notifications with termi
 | `session.end` | `session_end` | Clear finished session activity |
 | `prompt.submit` | `user_prompt_submit` | Show prompt activity |
 | `agent.stop` | `agent_stop` | Reflect agent stop outcome |
+
+<a id="tool-agena.notifications.send"></a>
+
+### send
+
+**Tool ID** `agena.notifications.send`
+
+Send a custom notification to the user's browser, Web Push devices, and terminal.
+
+**Tags** `interactive`
+
+**Output delivery** `buffered` · **Sessions** Project, Bot
+
+#### Input parameters
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `title` | `string` | Yes | — | Short notification title displayed in browser, Web Push, and terminal alerts. |
+| `body` | `string` | Yes | — | Notification message body shown to the user. |
+| `severity` | `CustomNotificationSeverity` | No | `"info"` | Optional severity level (`info`, `success`, `warning`, or `error`; defaults to `info`). |
+
+<details>
+<summary>Input JSON Schema</summary>
+
+```json
+{
+  "$defs": {
+    "CustomNotificationSeverity": {
+      "description": "Optional severity level (`info`, `success`, `warning`, or `error`; defaults to `info`).",
+      "oneOf": [
+        {
+          "description": "General informational update.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "Positive completion or milestone update.",
+          "type": "string",
+          "const": "success"
+        },
+        {
+          "description": "Non-fatal warning that needs attention.",
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "description": "Error or failure requiring prompt user attention.",
+          "type": "string",
+          "const": "error"
+        }
+      ],
+      "x-agena-order": "000002"
+    }
+  },
+  "required": [
+    "title",
+    "body"
+  ],
+  "description": "Parameters for `notifications.send`.",
+  "type": "object",
+  "properties": {
+    "title": {
+      "description": "Short notification title displayed in browser, Web Push, and terminal alerts.",
+      "type": "string",
+      "x-agena-order": "000000",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "body": {
+      "description": "Notification message body shown to the user.",
+      "type": "string",
+      "x-agena-order": "000001",
+      "x-agena-non-empty": true,
+      "minLength": 1,
+      "not": {
+        "type": "string",
+        "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+      }
+    },
+    "severity": {
+      "description": "Optional severity level (`info`, `success`, `warning`, or `error`; defaults to `info`).",
+      "$ref": "#/$defs/CustomNotificationSeverity",
+      "default": "info"
+    }
+  },
+  "additionalProperties": false,
+  "not": {
+    "anyOf": [
+      {
+        "not": {
+          "type": "object",
+          "properties": {
+            "title": {}
+          },
+          "required": [
+            "title"
+          ]
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+              },
+              {
+                "type": "array",
+                "maxItems": 0
+              },
+              {
+                "type": "object",
+                "maxProperties": 0,
+                "properties": {}
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      {
+        "anyOf": [
+          {
+            "not": {
+              "type": "object",
+              "properties": {
+                "body": {}
+              },
+              "required": [
+                "body"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "body": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  {
+                    "type": "object",
+                    "maxProperties": 0,
+                    "properties": {}
+                  }
+                ]
+              }
+            },
+            "required": [
+              "body"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+</details>
 
 <a id="plugin-agena.plan"></a>
 

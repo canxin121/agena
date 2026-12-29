@@ -731,6 +731,7 @@ fn notification(
             AttentionKind::Cancelled => "AI execution was interrupted.",
             AttentionKind::Permission => "AI needs your approval to continue.",
             AttentionKind::Question => "AI is waiting for your answer.",
+            AttentionKind::Custom => "Agena notification.",
         }
         .to_owned(),
         severity: match kind {

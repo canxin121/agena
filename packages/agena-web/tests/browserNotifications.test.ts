@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
 
+import { readFileSync } from 'node:fs'
 import {
   browserNotificationPermission,
   createBrowserNotifier,
   requestBrowserNotificationPermission,
+  resolveNotificationNavigationTarget,
   showBrowserNotification,
   type PluginAttentionNotification,
 } from '../src/lib/browserNotifications'
@@ -352,4 +354,273 @@ test('ACP session notifications target /acp?sessionId instead of /chat?sessionId
   assert.deepEqual(shown[0]!.options.data, { url: `/acp?sessionId=${acpSessionId}` })
   shown[0]!.onclick?.()
   assert.deepEqual(opened, [String(acpSessionId)])
+})
+
+test('resolveNotificationNavigationTarget skips same-session reload and preserves in-app route switches', () => {
+  assert.equal(
+    resolveNotificationNavigationTarget(
+      '/acp?sessionId=4541904972677147',
+      'https://agena.local/acp?sessionId=4541904972677147',
+    ),
+    null,
+  )
+  assert.equal(
+    resolveNotificationNavigationTarget(
+      '/acp?sessionId=4541904972677147',
+      'https://agena.local/chat?sessionId=42',
+    ),
+    '/acp?sessionId=4541904972677147',
+  )
+  assert.equal(
+    resolveNotificationNavigationTarget(
+      'https://evil.example/acp?sessionId=4541904972677147',
+      'https://agena.local/chat?sessionId=42',
+    ),
+    null,
+  )
+})
+
+function loadNotificationWorker(clientsApi: {
+  matchAll: () => Promise<any[]>
+  openWindow: (url: string) => Promise<any>
+}) {
+  const listeners = new Map<string, (event: any) => void>()
+  const swSelf = {
+    location: { origin: 'https://agena.local' },
+    skipWaiting: async () => {},
+    clients: {
+      claim: async () => {},
+      matchAll: clientsApi.matchAll,
+      openWindow: clientsApi.openWindow,
+    },
+    registration: { showNotification: async () => {} },
+    addEventListener: (type: string, fn: (event: any) => void) => {
+      listeners.set(type, fn)
+    },
+  }
+  const source = readFileSync(new URL('../public/agena-notifications-sw.js', import.meta.url), 'utf8')
+  const factory = new Function('self', source)
+  factory(swSelf)
+  return listeners
+}
+
+test('service worker notificationclick focuses an already-open session tab without reloading it', async () => {
+  const target = 'https://agena.local/acp?sessionId=4541904972677147'
+  let focused = 0
+  let navigated = 0
+  let openedWindows = 0
+  const posted: any[] = []
+  const matchingClient = {
+    url: target,
+    focused: false,
+    visibilityState: 'hidden',
+    focus: async () => {
+      focused++
+      return matchingClient
+    },
+    navigate: async () => {
+      navigated++
+      return matchingClient
+    },
+    postMessage: (msg: any, ports?: any[]) => {
+      posted.push(msg)
+      ports?.[0]?.postMessage({ ok: true })
+    },
+  }
+  const otherClient = {
+    url: 'https://agena.local/chat?sessionId=1',
+    focused: true,
+    visibilityState: 'visible',
+    focus: async () => otherClient,
+    navigate: async () => {
+      navigated++
+      return otherClient
+    },
+    postMessage: () => {},
+  }
+  const listeners = loadNotificationWorker({
+    matchAll: async () => [otherClient, matchingClient],
+    openWindow: async () => {
+      openedWindows++
+    },
+  })
+  let pending: Promise<unknown> | undefined
+  listeners.get('notificationclick')!({
+    notification: { close: () => {}, data: { url: '/acp?sessionId=4541904972677147' } },
+    waitUntil: (promise: Promise<unknown>) => {
+      pending = promise
+    },
+  })
+  await pending
+  assert.equal(focused, 1)
+  assert.equal(navigated, 0)
+  assert.equal(openedWindows, 0)
+  assert.deepEqual(posted, [{ type: 'agena:notification-navigate', url: '/acp?sessionId=4541904972677147' }])
+})
+
+test('service worker notificationclick switches routes via SPA postMessage without reloading', async () => {
+  let focused = 0
+  let navigated = 0
+  let openedWindows = 0
+  const posted: any[] = []
+  const client = {
+    url: 'https://agena.local/chat?sessionId=1',
+    focused: false,
+    visibilityState: 'visible',
+    focus: async () => {
+      focused++
+      return client
+    },
+    navigate: async () => {
+      navigated++
+      return client
+    },
+    postMessage: (msg: any, ports?: any[]) => {
+      posted.push(msg)
+      ports?.[0]?.postMessage({ ok: true })
+    },
+  }
+  const listeners = loadNotificationWorker({
+    matchAll: async () => [client],
+    openWindow: async () => {
+      openedWindows++
+    },
+  })
+  let pending: Promise<unknown> | undefined
+  listeners.get('notificationclick')!({
+    notification: { close: () => {}, data: { url: '/acp?sessionId=4541904972677147' } },
+    waitUntil: (promise: Promise<unknown>) => {
+      pending = promise
+    },
+  })
+  await pending
+  assert.equal(focused, 1)
+  assert.equal(navigated, 0)
+  assert.equal(openedWindows, 0)
+  assert.deepEqual(posted, [{ type: 'agena:notification-navigate', url: '/acp?sessionId=4541904972677147' }])
+})
+
+test('service worker notificationclick skips /_preview tabs and falls back to navigate if SPA does not ack', async () => {
+  const navigatedUrls: string[] = []
+  const previewClient = {
+    url: 'https://agena.local/_preview/abc/index.html',
+    focused: true,
+    visibilityState: 'visible',
+    focus: async () => previewClient,
+    navigate: async (u: string) => {
+      navigatedUrls.push(`preview:${u}`)
+      return previewClient
+    },
+    postMessage: () => {},
+  }
+  const staleClient = {
+    url: 'https://agena.local/chat?sessionId=1',
+    focused: false,
+    visibilityState: 'hidden',
+    focus: async () => staleClient,
+    navigate: async (u: string) => {
+      navigatedUrls.push(u)
+      return staleClient
+    },
+    // Intentionally does not ack the MessageChannel port.
+    postMessage: () => {},
+  }
+  const listeners = loadNotificationWorker({
+    matchAll: async () => [previewClient, staleClient],
+    openWindow: async () => {},
+  })
+  let pending: Promise<unknown> | undefined
+  listeners.get('notificationclick')!({
+    notification: { close: () => {}, data: { url: '/acp?sessionId=4541904972677147' } },
+    waitUntil: (promise: Promise<unknown>) => {
+      pending = promise
+    },
+  })
+  await pending
+  assert.deepEqual(navigatedUrls, ['https://agena.local/acp?sessionId=4541904972677147'])
+})
+
+test('custom notifications display agent-supplied title and body and open the linked session', async () => {
+  const shown: Array<{ title: string; body?: string; tag?: string; url?: string }> = []
+  const opened: string[] = []
+  const originalWindow = globalThis.window
+  const originalNavigator = globalThis.navigator
+  const originalLocalStorage = globalThis.localStorage
+  const storage = new Map<string, string>()
+
+  class FakeNotification {
+    static permission = 'granted'
+    onshow: (() => void) | null = null
+    onerror: (() => void) | null = null
+    onclick: (() => void) | null = null
+    constructor(title: string, options: NotificationOptions = {}) {
+      shown.push({
+        title,
+        body: options.body,
+        tag: options.tag,
+        url: (options.data as { url?: string } | undefined)?.url,
+      })
+      queueMicrotask(() => this.onshow?.())
+    }
+    close() {}
+  }
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      isSecureContext: true,
+      Notification: FakeNotification,
+      focus: () => {},
+    },
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {},
+  })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v)
+      },
+    },
+  })
+
+  try {
+    const notifier = createBrowserNotifier({
+      enabled: () => true,
+      scope: () => 'http://localhost/',
+      message: (kind) => `fallback:${kind}`,
+      openSession: (sid) => opened.push(sid),
+    })
+    await notifier.applyNotifications(
+      [
+        {
+          plugin_id: 'agena.notifications',
+          title: 'Experiment Complete',
+          body: 'All 12 ablation runs finished cleanly.',
+          severity: 'success',
+          session_id: 42,
+          attention: {
+            id: 'custom:test-1',
+            kind: 'custom',
+            created_at_ms: 2000,
+            resolved: false,
+          },
+        },
+      ],
+      1000,
+    )
+    assert.equal(shown.length, 1)
+    assert.equal(shown[0].title, 'Experiment Complete')
+    assert.equal(shown[0].body, 'All 12 ablation runs finished cleanly.')
+    assert.equal(shown[0].tag, 'agena:push:custom:test-1')
+    assert.equal(shown[0].url, '/chat?sessionId=42')
+    notifier.dispose()
+  } finally {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow })
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator })
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalLocalStorage })
+  }
 })

@@ -3,7 +3,7 @@
   "snapshot_date": "2026-07-27",
   "counts": {
     "plugins": 31,
-    "tools": 238,
+    "tools": 239,
     "bundled_commands": 53
   },
   "plugins": [
@@ -2209,10 +2209,22 @@
     {
       "id": "agena.notifications",
       "version": "0.1.0",
-      "tools": [],
+      "tools": [
+        {
+          "canonical_name": "agena.notifications.send",
+          "conditional": null,
+          "tags": [
+            "interactive"
+          ],
+          "definition_identity": "076db46f164809735858988dfca530c70cd5a26dc3d939448529ccd557304ae5",
+          "input_schema_sha256": "5fa51a95487065afb281837be246f3a76625d98e437b901734dbaa39207126b0",
+          "output_schema_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      ],
       "hooks": [
         "init",
         "shutdown",
+        "tool.invoke",
         "session.start",
         "session.end",
         "prompt.submit",

@@ -3,10 +3,12 @@ import { defineStore } from 'pinia'
 
 import { i18n } from '@/i18n'
 import { isAcpSessionId } from '@/lib/acpSession'
+import { router } from '@/router'
 import {
   browserNotificationPermission,
   createBrowserNotifier,
   requestBrowserNotificationPermission,
+  resolveNotificationNavigationTarget,
   showBrowserNotification,
   type PluginAttentionNotification,
 } from '@/lib/browserNotifications'
@@ -42,8 +44,10 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     scope: () => apiUrl('/'),
     message: (kind) => String(i18n.global.t(`browserNotifications.events.${kind}`)),
     openSession: (sid) => {
-      const route = isAcpSessionId(Number(sid)) ? '/acp' : '/chat'
-      window.location.assign(`${route}?sessionId=${encodeURIComponent(sid)}`)
+      const target = sid
+        ? `${isAcpSessionId(Number(sid)) ? '/acp' : '/chat'}?sessionId=${encodeURIComponent(sid)}`
+        : '/settings/interface?view=conversation#settings-notifications'
+      openNotificationTarget(target)
     },
   })
 
@@ -67,7 +71,23 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     }
   }
 
+  function openNotificationTarget(target: string) {
+    if (typeof window === 'undefined') return
+    const nextPath = resolveNotificationNavigationTarget(target, window.location.href)
+    if (!nextPath) return
+    void router.push(nextPath).catch(() => {})
+  }
+
   function onWorkerMessage(event: MessageEvent) {
+    if (event.data?.type === 'agena:notification-navigate' && typeof event.data.url === 'string') {
+      try {
+        event.ports?.[0]?.postMessage({ ok: true })
+      } catch {
+        // Ignore ack failures when the worker closed its channel.
+      }
+      openNotificationTarget(event.data.url)
+      return
+    }
     if (!['agena:notification-shown', 'agena:notification-error'].includes(event.data?.type)) return
     if (typeof event.data.id !== 'string') return
     receipts.set(event.data.id, {
@@ -77,7 +97,9 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     if (receipts.size > 64) receipts.delete(receipts.keys().next().value!)
     for (const listener of receiptListeners) listener()
   }
-  if (supportsBrowserPush()) navigator.serviceWorker.addEventListener('message', onWorkerMessage)
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', onWorkerMessage)
+  }
 
   async function syncOnce() {
     if (!supportsBrowserPush()) {
@@ -324,7 +346,7 @@ export const useBrowserNotificationsStore = defineStore('browserNotifications', 
     permissionStatus?.removeEventListener('change', refreshPermission)
     if (typeof window !== 'undefined') window.removeEventListener('focus', resume)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', refreshPermission)
-    if (supportsBrowserPush()) navigator.serviceWorker.removeEventListener('message', onWorkerMessage)
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker) navigator.serviceWorker.removeEventListener('message', onWorkerMessage)
   })
 
   return {

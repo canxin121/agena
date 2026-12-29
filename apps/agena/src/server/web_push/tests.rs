@@ -202,6 +202,7 @@ async fn encrypted_vapid_delivery_retries_failures_and_removes_expired_subscript
                         id: format!("delivery-{status}"),
                         session_id: Some(7),
                         title: "Private title".into(),
+                        body: None,
                         kind: EventKind::Question,
                         created_at_ms: now_ms(),
                     },

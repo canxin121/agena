@@ -666,6 +666,30 @@ function openBtw(question = '') {
     if (chat.selectedSessionId === sessionId) scrollToBottom('smooth')
   })
 }
+async function navigateToSession(targetId: string, opts?: { title?: string }) {
+  const id = String(targetId || '').trim()
+  if (!id) return
+  if (isAcpSessionId(id)) {
+    const isEmbeddedWorkspacePane = isEmbeddedWorkspacePaneContext(route.query)
+    if (isEmbeddedWorkspacePane) {
+      await router.replace({
+        path: '/acp',
+        query: patchSessionIdInQuery(route.query, id),
+      })
+      await chat.selectSession(id)
+    } else {
+      await workspaceNavigation.openWorkspaceLocation('acp', {
+        path: '/acp',
+        query: { sessionId: id },
+        title: opts?.title || undefined,
+        matchKeys: ['sessionId'],
+        reuseExisting: true,
+      })
+    }
+    return
+  }
+  await chat.selectSession(id)
+}
 async function openSide(question = '') {
   const parent = chat.selectedSessionId
   if (!parent || sideBusy.value) return
@@ -674,7 +698,7 @@ async function openSide(question = '') {
     const created = await chat.forkSession(parent, { conversation_mode: 'side' })
     if (!created?.id) throw new Error(t('chat.errors.sideConversationMissing'))
     // A slow fork must not pull the user out of a session they navigated to.
-    if (chat.selectedSessionId === parent) await chat.selectSession(created.id)
+    if (chat.selectedSessionId === parent) await navigateToSession(created.id, { title: created.title || undefined })
     if (question.trim()) await chat.sendMessage(created.id, { text: question.trim() })
   } catch (error) {
     toasts.push('error', error instanceof Error ? error.message : String(error))
@@ -683,7 +707,7 @@ async function openSide(question = '') {
   }
 }
 function returnFromSide() {
-  if (sideParentId.value) void chat.selectSession(sideParentId.value)
+  if (sideParentId.value) void navigateToSession(sideParentId.value)
 }
 
 const modelTriggerRef = ref<HTMLElement | null>(null)
@@ -1519,7 +1543,7 @@ const sessionActions = useChatSessionActions({
   sessionTitle,
   showThinking,
   copyToClipboard,
-  onSessionForked: (newId) => chat.selectSession(newId),
+  onSessionForked: (newId) => navigateToSession(newId),
 })
 
 const {
@@ -1608,22 +1632,7 @@ async function forkAcpSession() {
     const result = await manageNativeAgentSession(sid, { action: 'fork' })
     if (result.kind !== 'forked') return
     const newId = String(result.session_id)
-    const isEmbeddedWorkspacePane = isEmbeddedWorkspacePaneContext(route.query)
-    if (isEmbeddedWorkspacePane) {
-      await router.replace({
-        path: '/acp',
-        query: patchSessionIdInQuery(route.query, newId),
-      })
-      await chat.selectSession(newId)
-    } else {
-      await workspaceNavigation.openWorkspaceLocation('acp', {
-        path: '/acp',
-        query: { sessionId: newId },
-        title: sessionTitle.value || externalAgentLabel.value || undefined,
-        matchKeys: ['sessionId'],
-        reuseExisting: true,
-      })
-    }
+    await navigateToSession(newId, { title: sessionTitle.value || externalAgentLabel.value || undefined })
     await nextTick()
     scrollToBottom('auto')
     toasts.push('success', String(t('chat.nativeAgent.forkedToast')))
@@ -2505,6 +2514,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
         toasts.push('error', t('chat.toasts.sessionRequiredForCommand', { command: 'rewind' }))
         return
       }
+      if (acpSessionStatus.isReadOnly.value) return
       // `/rewind [message_id] [in-place]` — in-place truncates this session
       // instead of branching, matching the message action's second choice.
       const tokens = args.split(/\s+/).filter(Boolean)
@@ -2529,6 +2539,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       return
     }
     case 'rename':
+      if (acpSessionStatus.isReadOnly.value) return
       openRenameDialog()
       return
     case 'integrations':
@@ -2624,6 +2635,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       await handleCompactCurrentSession()
       return
     case 'clear':
+      if (acpSessionStatus.isReadOnly.value) return
       clearDialogOpen.value = true
       return
     case 'attach':
@@ -2654,7 +2666,11 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
       return
     }
     case 'fork':
-      await handleForkSession()
+      if (externalAgentLabel.value || (sid && isAcpSessionId(sid))) {
+        await forkAcpSession()
+      } else {
+        await handleForkSession()
+      }
       return
     case 'side':
       await openSide(args)
@@ -2668,8 +2684,14 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
         return
       }
       const parentId = Number(sid)
+      if (!Number.isSafeInteger(parentId) || parentId <= 0) {
+        toasts.push('info', t('chat.toasts.noChildSessions'))
+        return
+      }
       const page = await chatApi.listSessions({ parentId, limit: 100, excludeSubagents: false })
-      if (page.sessions.length === 1) await chat.selectSession(page.sessions[0]!.id)
+      if (page.sessions.length === 1) {
+        await navigateToSession(page.sessions[0]!.id, { title: page.sessions[0]!.title || undefined })
+      }
       else if (page.sessions.length > 1) {
         ui.setSessionSwitcherOpen(true)
         toasts.push('info', `${page.sessions.length} child sessions are available in the session switcher.`)
@@ -2686,7 +2708,7 @@ async function executeBuiltInCommand(command: BuiltInCommand, rawArgs = ''): Pro
         toasts.push('info', t('chat.toasts.noParentSession'))
         return
       }
-      await chat.selectSession(String(parent))
+      await navigateToSession(String(parent))
       return
     }
     case 'diagnostics':
@@ -3418,6 +3440,7 @@ const viewCtx = {
   acpCanForkSession: acpSessionStatus.canFork,
   acpForkBusy,
   forkAcpSession,
+  navigateToSession,
   acpSupportsDirectories: acpSessionStatus.supportsDirectories,
   acpAdditionalDirectories: acpSessionStatus.additionalDirectories,
   acpDirectoriesSaving: acpSessionStatus.directoriesSaving,

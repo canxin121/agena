@@ -61,7 +61,7 @@ describe('Session-backed /btw support (native + ACP)', () => {
     expect(btwMatch?.command.kind).toBe('builtin')
     expect(btwMatch?.command.name).toBe('btw')
     expect(btwMatch?.args).toBe('what changed?')
-    expect(commands.some((cmd) => cmd.name === 'side')).toBe(false)
+    expect(commands.some((cmd) => cmd.name === 'side')).toBe(true)
   })
 
   test('routes createBtwSession and disposeBtwSession to native vs ACP endpoints', async () => {

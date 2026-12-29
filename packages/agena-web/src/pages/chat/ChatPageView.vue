@@ -996,7 +996,7 @@ const mobileHeaderSubtitle = computed(() => {
                       <button
                         type="button"
                         class="pointer-events-auto flex min-h-7 items-center gap-1 rounded px-1 text-primary hover:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-ring"
-                        @click.stop="chat.selectSession(ctx.agentParentId.value)"
+                        @click.stop="ctx.navigateToSession(ctx.agentParentId.value)"
                       >
                         <RiGitBranchLine class="h-3 w-3" />
                         <span :class="modeChipTextClass">{{ t('chat.operations.parentSession') }}</span>

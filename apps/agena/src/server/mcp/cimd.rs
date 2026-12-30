@@ -75,8 +75,8 @@ pub(super) async fn fetch_cimd_document(client_id: &str) -> Result<CimdClientMet
         .apply(
             reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(8)),
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(10)),
             &metadata_url,
         )
         .build()

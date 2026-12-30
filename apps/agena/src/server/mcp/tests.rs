@@ -990,7 +990,7 @@ fn signed_access_tokens_require_the_current_generation_claim() {
 }
 
 #[tokio::test]
-async fn refresh_rotation_detects_replay_and_revokes_the_family() {
+async fn refresh_rotation_allows_idempotent_retry_within_grace_window() {
     let oauth = test_oauth_state();
     let issued = oauth
         .issue_tokens(
@@ -1008,8 +1008,44 @@ async fn refresh_rotation_detects_replay_and_revokes_the_family() {
     let rotated_refresh = rotated.refresh_token.as_deref().unwrap();
     assert_ne!(rotated_refresh, issued_refresh);
 
-    // Reusing the consumed refresh token is treated as replay and revokes
-    // the whole family, including the freshly rotated token.
+    // A transient network retry or concurrent refresh with the exact same
+    // consumed token within the grace window returns the same replacement
+    // tokens without revoking the family.
+    let retried = refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(issued_refresh))
+        .await
+        .expect("idempotent retry within grace window");
+    assert_eq!(retried.access_token, rotated.access_token);
+    assert_eq!(retried.refresh_token, rotated.refresh_token);
+
+    // The replacement refresh token remains valid and rotates cleanly.
+    let next = refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(rotated_refresh))
+        .await
+        .expect("subsequent rotation succeeds");
+    assert_ne!(next.refresh_token.as_deref().unwrap(), rotated_refresh);
+}
+
+#[tokio::test]
+async fn refresh_rotation_detects_replay_and_revokes_the_family() {
+    let mut oauth = test_oauth_state();
+    oauth.refresh_reuse_grace = Duration::ZERO;
+    let issued = oauth
+        .issue_tokens(
+            TEST_CLIENT,
+            TEST_ISSUER,
+            TEST_RESOURCE,
+            DEFAULT_OAUTH_SCOPE,
+            None,
+        )
+        .expect("initial tokens");
+    let issued_refresh = issued.refresh_token.as_deref().unwrap();
+    let rotated = refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(issued_refresh))
+        .await
+        .expect("rotated tokens");
+    let rotated_refresh = rotated.refresh_token.as_deref().unwrap();
+    assert_ne!(rotated_refresh, issued_refresh);
+
+    // Reusing the consumed refresh token outside the grace window is treated
+    // as replay and revokes the whole family, including the freshly rotated token.
     assert!(
         refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(issued_refresh))
             .await
@@ -1019,6 +1055,81 @@ async fn refresh_rotation_detects_replay_and_revokes_the_family() {
         refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(rotated_refresh))
             .await
             .is_err()
+    );
+
+    // Even with the default 30s grace window enabled, once the client advances
+    // to a newer generation, replaying an older generation token immediately
+    // revokes the entire family.
+    let oauth_with_grace = test_oauth_state();
+    let gen1 = oauth_with_grace
+        .issue_tokens(
+            TEST_CLIENT,
+            TEST_ISSUER,
+            TEST_RESOURCE,
+            DEFAULT_OAUTH_SCOPE,
+            None,
+        )
+        .expect("gen1 tokens");
+    let gen1_refresh = gen1.refresh_token.as_deref().unwrap();
+    let gen2 = refresh_access_token(&oauth_with_grace, TEST_ISSUER, &refresh_request(gen1_refresh))
+        .await
+        .expect("gen2 tokens");
+    let gen2_refresh = gen2.refresh_token.as_deref().unwrap();
+    let gen3 = refresh_access_token(&oauth_with_grace, TEST_ISSUER, &refresh_request(gen2_refresh))
+        .await
+        .expect("gen3 tokens");
+    let gen3_refresh = gen3.refresh_token.as_deref().unwrap();
+    assert!(
+        refresh_access_token(&oauth_with_grace, TEST_ISSUER, &refresh_request(gen1_refresh))
+            .await
+            .is_err(),
+        "replaying superseded generation 1 must fail even within grace window"
+    );
+    assert!(
+        refresh_access_token(&oauth_with_grace, TEST_ISSUER, &refresh_request(gen3_refresh))
+            .await
+            .is_err(),
+        "replaying generation 1 must revoke generation 3 in the same family"
+    );
+}
+
+#[tokio::test]
+async fn purge_expired_bounds_used_refresh_token_history_per_family() {
+    let oauth = test_oauth_state();
+    let issued = oauth
+        .issue_tokens(
+            TEST_CLIENT,
+            TEST_ISSUER,
+            TEST_RESOURCE,
+            DEFAULT_OAUTH_SCOPE,
+            None,
+        )
+        .expect("initial tokens");
+    let mut current_refresh = issued.refresh_token.unwrap();
+    for _ in 0..(MAX_RETAINED_USED_REFRESH_TOKENS_PER_FAMILY + 10) {
+        let rotated = refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(&current_refresh))
+            .await
+            .expect("rotation");
+        current_refresh = rotated.refresh_token.unwrap();
+    }
+    oauth.purge_expired();
+    let used_count = oauth
+        .refresh_tokens
+        .iter()
+        .filter(|entry| entry.used && !entry.revoked)
+        .count();
+    let active_count = oauth
+        .refresh_tokens
+        .iter()
+        .filter(|entry| !entry.used && !entry.revoked)
+        .count();
+    assert_eq!(used_count, MAX_RETAINED_USED_REFRESH_TOKENS_PER_FAMILY);
+    assert_eq!(active_count, 1);
+    assert!(
+        refresh_access_token(&oauth, TEST_ISSUER, &refresh_request(&current_refresh))
+            .await
+            .is_ok(),
+        "active refresh token must remain usable after pruning old used history"
     );
 }
 

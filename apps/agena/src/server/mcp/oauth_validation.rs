@@ -148,7 +148,7 @@ pub(super) async fn resolve_public_metadata_host(
         return Ok(vec![std::net::SocketAddr::new(address, port)]);
     }
     let addresses = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(5),
         tokio::net::lookup_host((host, port)),
     )
     .await

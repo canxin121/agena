@@ -142,11 +142,28 @@ pub(super) struct AccessTokenClaims {
     pub(super) generation: String,
 }
 
+/// Short-lived in-memory cache of a just-completed refresh rotation (never
+/// persisted to disk) so transient network retries or concurrent refreshes
+/// within `REFRESH_TOKEN_REUSE_GRACE` receive the same replacement tokens
+/// instead of triggering false-positive family revocation.
+#[derive(Clone)]
+pub(super) struct RecentRefreshRotation {
+    pub(super) family_id: String,
+    pub(super) client_id: String,
+    pub(super) issuer: String,
+    pub(super) resource: String,
+    pub(super) scope: String,
+    pub(super) response: TokenResponse,
+    pub(super) expires_at: Instant,
+}
+
 pub(super) struct OAuthState {
     pub(super) cimd_clients: DashMap<String, CachedCimdClient>,
     pub(super) registered_clients: DashMap<String, RegisteredClient>,
     pub(super) authorization_codes: DashMap<String, AuthorizationCodeRecord>,
     pub(super) refresh_tokens: DashMap<String, RefreshTokenRecord>,
+    pub(super) recent_rotations: DashMap<String, RecentRefreshRotation>,
+    pub(super) refresh_reuse_grace: Duration,
     pub(super) revoked_jti: DashMap<String, u64>,
     pub(super) registration_lock: tokio::sync::Mutex<()>,
     pub(super) authorization_lock: tokio::sync::Mutex<()>,
@@ -174,6 +191,8 @@ impl OAuthState {
             registered_clients: DashMap::new(),
             authorization_codes: DashMap::new(),
             refresh_tokens: DashMap::new(),
+            recent_rotations: DashMap::new(),
+            refresh_reuse_grace: REFRESH_TOKEN_REUSE_GRACE,
             revoked_jti: DashMap::new(),
             registration_lock: tokio::sync::Mutex::new(()),
             authorization_lock: tokio::sync::Mutex::new(()),
@@ -253,6 +272,7 @@ impl OAuthState {
         self.registered_clients.clear();
         self.authorization_codes.clear();
         self.refresh_tokens.clear();
+        self.recent_rotations.clear();
         self.revoked_jti.clear();
         self.persist().await
     }
@@ -279,6 +299,7 @@ impl OAuthState {
         // same shard, including the record being revoked.
         let mut changed = false;
         if let Some(family_id) = family_id {
+            self.evict_recent_rotations_for_family(&family_id);
             for mut entry in self.refresh_tokens.iter_mut() {
                 if entry.family_id == family_id && !entry.revoked {
                     entry.revoked = true;
@@ -289,16 +310,66 @@ impl OAuthState {
         changed
     }
 
+    pub(super) fn evict_recent_rotations_for_family(&self, family_id: &str) {
+        self.recent_rotations
+            .retain(|_, entry| entry.family_id != family_id);
+    }
+
     pub(super) fn purge_expired(&self) {
         let now = Instant::now();
         let now_unix = unix_timestamp();
         self.last_purge_unix.store(now_unix, Ordering::Relaxed);
         self.authorization_codes
             .retain(|_, record| record.expires_at > now);
+        self.recent_rotations
+            .retain(|_, record| record.expires_at > now);
         self.refresh_tokens
             .retain(|_, record| record.expires_at > now_unix);
         self.revoked_jti
             .retain(|_, expires_at| *expires_at > now_unix);
+
+        // Bound retained historical `used` refresh-token records per family so
+        // long-lived MCP connections do not bloat SQLite or hit the hard cap.
+        let mut used_by_family: HashMap<String, Vec<(u64, String)>> = HashMap::new();
+        for entry in self.refresh_tokens.iter() {
+            if entry.used && !entry.revoked {
+                used_by_family
+                    .entry(entry.family_id.clone())
+                    .or_default()
+                    .push((entry.expires_at, entry.key().clone()));
+            }
+        }
+        let mut to_remove = Vec::new();
+        for (_, mut entries) in used_by_family {
+            if entries.len() > MAX_RETAINED_USED_REFRESH_TOKENS_PER_FAMILY {
+                entries.sort_unstable_by_key(|(expires_at, _)| *expires_at);
+                let excess = entries.len() - MAX_RETAINED_USED_REFRESH_TOKENS_PER_FAMILY;
+                for (_, key) in entries.into_iter().take(excess) {
+                    to_remove.push(key);
+                }
+            }
+        }
+        for key in to_remove {
+            self.refresh_tokens.remove(&key);
+        }
+
+        // If the total table is still near capacity, evict the oldest revoked
+        // or consumed historical records first so active families can still
+        // rotate cleanly.
+        if self.refresh_tokens.len() >= MAX_REFRESH_TOKEN_RECORDS {
+            let mut evictable: Vec<(bool, u64, String)> = self
+                .refresh_tokens
+                .iter()
+                .filter(|entry| entry.revoked || entry.used)
+                .map(|entry| (!entry.revoked, entry.expires_at, entry.key().clone()))
+                .collect();
+            evictable.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let target = MAX_REFRESH_TOKEN_RECORDS.saturating_sub(1);
+            let need = self.refresh_tokens.len().saturating_sub(target);
+            for (_, _, key) in evictable.into_iter().take(need) {
+                self.refresh_tokens.remove(&key);
+            }
+        }
     }
 
     pub(super) fn purge_expired_if_due(&self) {

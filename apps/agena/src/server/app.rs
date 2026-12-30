@@ -847,6 +847,15 @@ pub(crate) async fn run(args: crate::server::ServerArgs) -> Result<()> {
     let (shutdown_started_tx, mut shutdown_started_rx) = tokio::sync::oneshot::channel();
     let preview_shutdown_runtime = shared_state.workspace_preview_runtime.clone();
     let mut server_task = tokio::spawn(async move {
+        use axum::serve::ListenerExt as _;
+
+        let listener = listener.tap_io(|tcp_stream| {
+            let _ = tcp_stream.set_nodelay(true);
+            let keepalive = socket2::TcpKeepalive::new()
+                .with_time(Duration::from_secs(30))
+                .with_interval(Duration::from_secs(10));
+            let _ = socket2::SockRef::from(&*tcp_stream).set_tcp_keepalive(&keepalive);
+        });
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 if let Err(error) = wait_for_shutdown_signal().await {

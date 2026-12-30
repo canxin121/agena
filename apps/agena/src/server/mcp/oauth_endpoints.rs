@@ -651,7 +651,7 @@ pub(super) struct TokenRequest {
     pub(super) scope: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct TokenResponse {
     pub(super) access_token: String,
     pub(super) token_type: &'static str,
@@ -932,9 +932,29 @@ pub(super) async fn refresh_access_token(
             "refresh token binding is invalid",
         ));
     }
+    let access_scope = effective_token_scope(request.scope.as_deref(), &current.scope)?;
     if current.used {
         let family_id = current.family_id.clone();
+        let expected_resource = current.resource.clone();
         drop(current);
+        let now = Instant::now();
+        if let Some(cached) = oauth.recent_rotations.get(refresh_key.as_str()) {
+            let matches = cached.expires_at > now
+                && cached.family_id == family_id
+                && cached.client_id == client_id
+                && cached.issuer == issuer
+                && cached.resource == expected_resource
+                && cached.scope == access_scope;
+            if matches {
+                tracing::info!(
+                    target: "agena::server::mcp",
+                    family_id = %family_id,
+                    "serving idempotent MCP OAuth refresh-token retry within rotation grace window"
+                );
+                return Ok(cached.response.clone());
+            }
+        }
+        oauth.evict_recent_rotations_for_family(&family_id);
         for mut entry in oauth.refresh_tokens.iter_mut() {
             if entry.family_id == family_id {
                 entry.revoked = true;
@@ -956,7 +976,6 @@ pub(super) async fn refresh_access_token(
             "refresh token replay detected; the token family has been revoked",
         ));
     }
-    let access_scope = effective_token_scope(request.scope.as_deref(), &current.scope)?;
     current.used = true;
     let record = current.clone();
     drop(current);
@@ -999,6 +1018,24 @@ pub(super) async fn refresh_access_token(
             "server_error",
             "the authorization server could not persist the rotated token",
         ));
+    }
+    // Once a family advances to a new generation, any prior generation's grace
+    // cache is invalidated immediately so replaying an older token is still
+    // caught as a replay attack.
+    oauth.evict_recent_rotations_for_family(&record.family_id);
+    if !oauth.refresh_reuse_grace.is_zero() {
+        oauth.recent_rotations.insert(
+            refresh_key,
+            RecentRefreshRotation {
+                family_id: record.family_id,
+                client_id: client_id.to_owned(),
+                issuer: record.issuer,
+                resource: record.resource,
+                scope: access_scope,
+                response: response.clone(),
+                expires_at: Instant::now() + oauth.refresh_reuse_grace,
+            },
+        );
     }
     Ok(response)
 }

@@ -65,6 +65,11 @@ const DEFAULT_OAUTH_SCOPE: &str = "agena:tools offline_access";
 const MCP_PATH: &str = "/mcp";
 const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(60 * 60);
 const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Short idempotent retry window for refresh-token rotation so concurrent
+/// refreshes or dropped responses over flaky tunnels do not falsely revoke an
+/// active MCP client's token family.
+const REFRESH_TOKEN_REUSE_GRACE: Duration = Duration::from_secs(30);
+const MAX_RETAINED_USED_REFRESH_TOKENS_PER_FAMILY: usize = 16;
 const AUTHORIZATION_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 const CIMD_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MCP_METADATA_BODY_BYTES: usize = 8 * 1024 * 1024;

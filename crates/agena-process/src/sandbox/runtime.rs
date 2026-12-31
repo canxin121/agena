@@ -512,6 +512,225 @@ pub(super) fn safe_ssh_auth_sock_paths(
     Some(paths)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) struct SystemdUserAccess {
+    /// Host `XDG_RUNTIME_DIR` when authorized and readable/writable.
+    pub host_runtime_dir: Option<PathBuf>,
+    /// Whether `host_runtime_dir` is writable in the sandbox policy (so
+    /// `XDG_RUNTIME_DIR` should stay pointed at it rather than scratch/run).
+    pub runtime_dir_writable: bool,
+    /// User-owned bus socket path (`<runtime_dir>/bus` or explicit D-Bus socket).
+    pub bus_socket: Option<PathBuf>,
+    /// User-owned `<runtime_dir>/systemd` directory, when present and authorized.
+    pub systemd_dir: Option<PathBuf>,
+    /// User-owned `<runtime_dir>/gnupg` directory, when present and authorized.
+    pub gnupg_dir: Option<PathBuf>,
+    /// Additional read-only mount paths (sockets + `/run/systemd/system` + user journals).
+    pub readonly_paths: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_dbus_unix_path(address: &str) -> Option<PathBuf> {
+    let rest = address.strip_prefix("unix:")?;
+    for part in rest.split(',') {
+        if let Some(path) = part.strip_prefix("path=")
+            && !path.is_empty()
+        {
+            return Some(PathBuf::from(path));
+        }
+    }
+    None
+}
+
+/// Inspect the host user runtime directory and D-Bus session bus address so
+/// user-level `systemd --user` / `systemctl --user` / `systemd-run --user`
+/// works inside Linux Bubblewrap whenever the sandbox filesystem policy
+/// authorizes reading or writing those paths.
+#[cfg(target_os = "linux")]
+pub(super) fn safe_systemd_user_access(
+    environment: &HashMap<String, String>,
+    policy: &SandboxPolicy,
+    readonly_paths: &[PathBuf],
+    readwrite_paths: &[PathBuf],
+    temporary_root: &Path,
+    host_home_readable: bool,
+) -> SystemdUserAccess {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut access = SystemdUserAccess {
+        host_runtime_dir: None,
+        runtime_dir_writable: false,
+        bus_socket: None,
+        systemd_dir: None,
+        gnupg_dir: None,
+        readonly_paths: Vec::new(),
+    };
+
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let denied = identities(&policy.denied_paths).unwrap_or_default();
+    let is_denied = |path: &Path| {
+        let canonical = path.canonicalize().ok();
+        denied.iter().any(|root| {
+            identity_within(path, root)
+                || canonical
+                    .as_deref()
+                    .is_some_and(|resolved| identity_within(resolved, root))
+        })
+    };
+    let is_authorized = |path: &Path| {
+        !is_denied(path)
+            && (host_home_readable
+                || path_is_readable(path, readonly_paths, readwrite_paths, &policy.denied_paths))
+    };
+
+    let candidate_runtime_dir = environment
+        .get("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let fallback = PathBuf::from(format!("/run/user/{euid}"));
+            fallback.is_dir().then_some(fallback)
+        });
+
+    let mut authorized = false;
+    if let Some(dir) = candidate_runtime_dir
+        && dir.is_absolute()
+        && let Ok(meta) = std::fs::metadata(&dir)
+        && meta.is_dir()
+        && meta.uid() == euid
+        && !is_denied(&dir)
+    {
+        let dir_authorized = is_authorized(&dir);
+        access.runtime_dir_writable = path_is_writable(&dir, readwrite_paths, &policy.denied_paths);
+        let bus = dir.join("bus");
+        if (dir_authorized || is_authorized(&bus))
+            && let Some(paths) = safe_ssh_auth_sock_paths(&bus, policy, temporary_root)
+        {
+            authorized = true;
+            access.bus_socket = Some(bus);
+            access.readonly_paths.extend(paths);
+        }
+        let systemd_dir = dir.join("systemd");
+        if let Ok(smeta) = std::fs::metadata(&systemd_dir)
+            && smeta.is_dir()
+            && smeta.uid() == euid
+            && (dir_authorized || is_authorized(&systemd_dir))
+            && !is_denied(&systemd_dir)
+        {
+            let private_sock = systemd_dir.join("private");
+            if let Some(paths) = safe_ssh_auth_sock_paths(&private_sock, policy, temporary_root) {
+                authorized = true;
+                access.systemd_dir = Some(systemd_dir);
+                access.readonly_paths.extend(paths);
+            }
+        }
+        let gnupg_dir = dir.join("gnupg");
+        if let Ok(gmeta) = std::fs::metadata(&gnupg_dir)
+            && gmeta.is_dir()
+            && gmeta.uid() == euid
+            && (dir_authorized || is_authorized(&gnupg_dir))
+            && !is_denied(&gnupg_dir)
+        {
+            let mut found_gnupg_socket = false;
+            for name in [
+                "S.gpg-agent",
+                "S.gpg-agent.extra",
+                "S.gpg-agent.browser",
+                "S.gpg-agent.ssh",
+                "S.keyboxd",
+                "S.dirmngr",
+            ] {
+                let sock = gnupg_dir.join(name);
+                if let Some(paths) = safe_ssh_auth_sock_paths(&sock, policy, temporary_root) {
+                    found_gnupg_socket = true;
+                    access.readonly_paths.extend(paths);
+                }
+            }
+            if found_gnupg_socket {
+                access.gnupg_dir = Some(gnupg_dir);
+            }
+        }
+        if authorized || access.gnupg_dir.is_some() {
+            access.host_runtime_dir = Some(dir);
+        }
+    }
+
+    if let Some(addr) = environment.get("DBUS_SESSION_BUS_ADDRESS")
+        && let Some(sock) = parse_dbus_unix_path(addr)
+        && is_authorized(&sock)
+        && let Some(paths) = safe_ssh_auth_sock_paths(&sock, policy, temporary_root)
+    {
+        authorized = true;
+        if access.bus_socket.is_none() {
+            access.bus_socket = Some(sock);
+        }
+        access.readonly_paths.extend(paths);
+    }
+
+    // `systemctl --user` checks `sd_booted()` via `lstat("/run/systemd/system")`,
+    // and `journalctl --user` / `systemctl --user status` read user journal files
+    // (protected by per-user ACLs) under `/var/log/journal` and `/run/log/journal`.
+    if authorized && (access.bus_socket.is_some() || access.systemd_dir.is_some()) {
+        for system_dir in [
+            Path::new("/run/systemd/system"),
+            Path::new("/var/log/journal"),
+            Path::new("/run/log/journal"),
+        ] {
+            if system_dir.is_dir() && !is_denied(system_dir) {
+                access.readonly_paths.push(system_dir.to_path_buf());
+            }
+        }
+    }
+
+    access
+}
+
+/// Standard read-only Linux toolchain and CPU/NUMA topology directories that
+/// `mxc-sdk`'s minimal Bubblewrap baseline omits (`/usr/include` for C/C++
+/// headers, `/usr/local/*` for locally installed tools/libraries, and
+/// `/sys/devices/system/{cpu,node}` for `lscpu`/`hwloc`/OpenMP topology).
+/// Every path is strictly read-only and skipped when absent or covered by
+/// `policy.denied_paths` or `policy.private_storage_roots`.
+#[cfg(target_os = "linux")]
+pub(super) fn safe_linux_system_runtime_paths(policy: &SandboxPolicy) -> Vec<PathBuf> {
+    let denied = identities(&policy.denied_paths).unwrap_or_default();
+    let private_storage = identities(&policy.private_storage_roots).unwrap_or_default();
+    let blocked = |path: &Path| {
+        let canonical = path.canonicalize().ok();
+        denied.iter().chain(private_storage.iter()).any(|root| {
+            identity_within(path, root)
+                || canonical
+                    .as_deref()
+                    .is_some_and(|resolved| identity_within(resolved, root))
+        })
+    };
+
+    const CANDIDATES: &[&str] = &[
+        "/usr/include",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/usr/local/lib",
+        "/usr/local/lib64",
+        "/usr/local/include",
+        "/usr/local/share",
+        "/opt",
+        "/var/lib/dpkg",
+        "/var/lib/apt/lists",
+        "/var/lib/rpm",
+        "/var/lib/pacman",
+        "/var/cache/fontconfig",
+        "/sys/devices/system/cpu",
+        "/sys/devices/system/node",
+        "/sys/fs/cgroup",
+    ];
+    CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir() && !blocked(path))
+        .collect()
+}
+
 /// When the workload uses a private scratch `HOME` (for example under
 /// `external: deny`), project any explicitly authorized descendants of the
 /// host's `$HOME` / `$XDG_CONFIG_HOME` (such as `~/.gitconfig` or

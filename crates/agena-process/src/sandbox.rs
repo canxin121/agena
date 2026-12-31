@@ -916,6 +916,123 @@ fn run_workload_payload(path: &Path) -> io::Result<i32> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn exit_status_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_host_network_bwrap_args(request: &ContainerRequest) -> Vec<String> {
+    let mut internal = mxc_sdk::mxc_common::models::ExecutionRequest {
+        script_code: request.command.clone(),
+        working_directory: request.working_directory.clone().unwrap_or_default(),
+        env: request.environment.as_ref().map(|entries| {
+            entries
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+        }),
+        inherit_default_env: request.inherit_default_environment.unwrap_or(false),
+        ..Default::default()
+    };
+    let mut denied_files = std::collections::HashSet::new();
+    if let Some(fs) = &request.filesystem {
+        internal.policy.readonly_paths = fs.readonly_paths.clone();
+        internal.policy.readwrite_paths = fs.readwrite_paths.clone();
+        internal.policy.denied_paths = fs.denied_paths.clone();
+        for path in &fs.denied_paths {
+            if let Ok(meta) = std::fs::symlink_metadata(path)
+                && !meta.file_type().is_dir()
+            {
+                denied_files.insert(path.clone());
+            }
+        }
+    }
+    let mut args =
+        mxc_sdk::bwrap_common::bwrap_command::build_args_classified(&internal, None, &denied_files);
+    // Strip `--unshare-net` strictly before `--` so Bubblewrap shares the host
+    // network namespace (enabling inbound + host loopback + unrestricted egress)
+    // while keeping all filesystem, PID, IPC, UTS, and user namespace isolation.
+    if let Some(sep) = args.iter().position(|arg| arg == "--") {
+        let mut prefix = args.drain(..sep).collect::<Vec<_>>();
+        prefix.retain(|arg| arg != "--unshare-net");
+        // Ensure DNS resolver symlink targets under `/run` are readable when
+        // `/etc/resolv.conf` points through systemd-resolved / NetworkManager
+        // and the resolver directory is not explicitly denied.
+        let mut resolver_binds = Vec::new();
+        for resolver_dir in [
+            "/run/systemd/resolve",
+            "/run/resolvconf",
+            "/run/NetworkManager",
+        ] {
+            let denied = internal.policy.denied_paths.iter().any(|denied| {
+                let d = Path::new(denied);
+                let r = Path::new(resolver_dir);
+                r.starts_with(d) || d.starts_with(r)
+            });
+            if !denied && Path::new(resolver_dir).is_dir() {
+                resolver_binds.extend([
+                    "--ro-bind-try".to_owned(),
+                    resolver_dir.to_owned(),
+                    resolver_dir.to_owned(),
+                ]);
+            }
+        }
+        let var_tmp_denied_or_mounted = internal
+            .policy
+            .denied_paths
+            .iter()
+            .chain(internal.policy.readonly_paths.iter())
+            .chain(internal.policy.readwrite_paths.iter())
+            .any(|path| {
+                let p = Path::new(path);
+                let vt = Path::new("/var/tmp");
+                vt.starts_with(p) || p.starts_with(vt)
+            });
+        let mut extra_mounts = Vec::new();
+        if !var_tmp_denied_or_mounted {
+            extra_mounts.extend(["--tmpfs".to_owned(), "/var/tmp".to_owned()]);
+        }
+        extra_mounts.extend(resolver_binds);
+        if !extra_mounts.is_empty()
+            && let Some(tmp_pos) = prefix
+                .windows(2)
+                .position(|w| w[0] == "--tmpfs" && w[1] == "/tmp")
+        {
+            let insert_at = tmp_pos + 2;
+            prefix.splice(insert_at..insert_at, extra_mounts);
+        }
+        prefix.insert(0, "--new-session".to_owned());
+        prefix.extend(args);
+        args = prefix;
+    } else {
+        args.retain(|arg| arg != "--unshare-net");
+        args.insert(0, "--new-session".to_owned());
+    }
+    args
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_host_network_bwrap(request: &ContainerRequest) -> io::Result<std::process::Child> {
+    let args = linux_host_network_bwrap_args(request);
+    std::process::Command::new("bwrap")
+        .args(&args)
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|error| {
+            io::Error::other(format!(
+                "Bubblewrap could not start the command in host-network mode: {error}. {}",
+                prerequisite_hint()
+            ))
+        })
+}
+
 fn run_launcher(mut payload: LauncherRequest) -> io::Result<i32> {
     validate_policy_for_root(&payload.policy, &payload.temporary_root)?;
     // Values use inert transport names. Workload PATH, SystemRoot, COMSPEC,
@@ -941,6 +1058,36 @@ fn run_launcher(mut payload: LauncherRequest) -> io::Result<i32> {
     #[cfg(unix)]
     let parent = unsafe { libc::getppid() };
     let started = Instant::now();
+    #[cfg(target_os = "linux")]
+    let use_linux_host_network = matches!(
+        &payload.policy.network,
+        SandboxNetwork::Native { policy } if policy.is_unrestricted_host_network()
+    );
+    #[cfg(target_os = "linux")]
+    if use_linux_host_network {
+        let mut child = spawn_linux_host_network_bwrap(&request)?;
+        let result = loop {
+            if let Some(status) = child.try_wait()? {
+                break Ok(exit_status_code(status));
+            }
+            if let Some(milliseconds) = payload.policy.timeout_ms
+                && started.elapsed() >= Duration::from_millis(milliseconds)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Ok(124);
+            }
+            let signal = TERMINATION_SIGNAL.load(std::sync::atomic::Ordering::Relaxed);
+            if signal != 0 || unsafe { libc::getppid() } != parent {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Ok(if signal != 0 { 128 + signal } else { 143 });
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(scratch);
+        return result;
+    }
     let mut process =
         mxc_sdk::v1::spawn_with_extended_options(request, options).map_err(|error| {
             io::Error::other(format!(
@@ -1071,6 +1218,23 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
     // unpacking crates into `registry/src`; point `CARGO_HOME` at a writable
     // scratch overlay backed by read-only links into the host Cargo caches.
     let keep_host_cargo = host_cargo_writable;
+    #[cfg(target_os = "linux")]
+    if payload.policy.inherit_path_runtimes {
+        readonly_paths.extend(runtime::safe_linux_system_runtime_paths(&payload.policy));
+    }
+    #[cfg(target_os = "linux")]
+    let systemd_user = runtime::safe_systemd_user_access(
+        &environment,
+        &payload.policy,
+        &readonly_paths,
+        &payload.policy.readwrite_paths,
+        &payload.temporary_root,
+        host_home_readable,
+    );
+    #[cfg(target_os = "linux")]
+    let keep_host_xdg_runtime_dir = systemd_user.runtime_dir_writable;
+    #[cfg(not(target_os = "linux"))]
+    let keep_host_xdg_runtime_dir = host_home_writable;
     if host_home_readable {
         let home = host_home.as_deref().expect("checked host_home_readable");
         apply_shell_home_environment(
@@ -1078,6 +1242,7 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
             scratch,
             home,
             host_home_writable,
+            keep_host_xdg_runtime_dir,
             keep_host_cargo,
         )?;
         #[cfg(unix)]
@@ -1104,6 +1269,56 @@ fn mxc_request(payload: &LauncherRequest, scratch: &Path) -> io::Result<Containe
                 &readonly_paths,
                 &payload.policy.readwrite_paths,
                 &payload.policy.denied_paths,
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if !systemd_user.readonly_paths.is_empty() {
+        readonly_paths.extend(systemd_user.readonly_paths);
+        if !keep_host_xdg_runtime_dir {
+            use std::os::unix::fs::PermissionsExt;
+            let run_dir = scratch.join("run");
+            std::fs::create_dir_all(&run_dir)?;
+            let _ = std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700));
+            if let Some(bus) = &systemd_user.bus_socket {
+                let link = run_dir.join("bus");
+                if !link.exists() {
+                    let _ = std::os::unix::fs::symlink(bus, &link);
+                }
+            }
+            if let Some(systemd_dir) = &systemd_user.systemd_dir {
+                let link = run_dir.join("systemd");
+                if !link.exists() {
+                    let _ = std::os::unix::fs::symlink(systemd_dir, &link);
+                }
+            }
+            if let Some(gnupg_dir) = &systemd_user.gnupg_dir {
+                let link = run_dir.join("gnupg");
+                if !link.exists() {
+                    let _ = std::os::unix::fs::symlink(gnupg_dir, &link);
+                }
+            }
+            environment.insert(
+                "XDG_RUNTIME_DIR".to_owned(),
+                utf8(run_dir.as_os_str(), "private runtime directory")?.to_owned(),
+            );
+        } else if !environment
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("XDG_RUNTIME_DIR"))
+            && let Some(dir) = &systemd_user.host_runtime_dir
+            && let Some(dir_str) = dir.to_str()
+        {
+            environment.insert("XDG_RUNTIME_DIR".to_owned(), dir_str.to_owned());
+        }
+        if !environment
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("DBUS_SESSION_BUS_ADDRESS"))
+            && let Some(bus) = &systemd_user.bus_socket
+            && let Some(bus_str) = bus.to_str()
+        {
+            environment.insert(
+                "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+                format!("unix:path={bus_str}"),
             );
         }
     }
@@ -1694,6 +1909,7 @@ fn apply_shell_home_environment(
     scratch: &Path,
     host_home: &Path,
     host_home_writable: bool,
+    keep_host_xdg_runtime_dir: bool,
     keep_host_cargo: bool,
 ) -> io::Result<()> {
     let home_str = utf8(host_home.as_os_str(), "host home")?.to_owned();
@@ -1710,7 +1926,9 @@ fn apply_shell_home_environment(
                 upper.as_str(),
                 "XDG_CACHE_HOME" | "XDG_STATE_HOME" | "LOCALAPPDATA"
             ))
-            && (host_home_writable || !cfg!(target_os = "linux") || upper != "XDG_RUNTIME_DIR")
+            && (keep_host_xdg_runtime_dir
+                || !cfg!(target_os = "linux")
+                || upper != "XDG_RUNTIME_DIR")
             && (keep_host_cargo || upper != "CARGO_HOME")
     });
     environment.insert("HOME".to_owned(), home_str.clone());
@@ -1736,17 +1954,36 @@ fn apply_shell_home_environment(
                 utf8(path.as_os_str(), "private directory")?.to_owned(),
             );
         }
-        #[cfg(target_os = "linux")]
-        if had_xdg_runtime_dir {
-            use std::os::unix::fs::PermissionsExt;
-            let run_dir = scratch.join("run");
-            std::fs::create_dir_all(&run_dir)?;
-            let _ = std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700));
-            environment.insert(
-                "XDG_RUNTIME_DIR".to_owned(),
-                utf8(run_dir.as_os_str(), "private runtime directory")?.to_owned(),
-            );
+        // `npm`/`npx` and `go` ignore `XDG_CACHE_HOME` for `~/.npm` and
+        // `~/go/pkg/mod`, causing EROFS under a read-only `$HOME`. Route them
+        // into scratch cache unless the caller already configured them.
+        for (name, subdir) in [
+            ("npm_config_cache", "cache/npm"),
+            ("GOMODCACHE", "cache/go-mod"),
+        ] {
+            if !environment
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                let path = scratch.join(subdir);
+                std::fs::create_dir_all(&path)?;
+                environment.insert(
+                    name.to_owned(),
+                    utf8(path.as_os_str(), "private cache directory")?.to_owned(),
+                );
+            }
         }
+    }
+    #[cfg(target_os = "linux")]
+    if had_xdg_runtime_dir && !keep_host_xdg_runtime_dir {
+        use std::os::unix::fs::PermissionsExt;
+        let run_dir = scratch.join("run");
+        std::fs::create_dir_all(&run_dir)?;
+        let _ = std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700));
+        environment.insert(
+            "XDG_RUNTIME_DIR".to_owned(),
+            utf8(run_dir.as_os_str(), "private runtime directory")?.to_owned(),
+        );
     }
     #[cfg(not(target_os = "linux"))]
     let _ = had_xdg_runtime_dir;
@@ -2851,8 +3088,15 @@ mod tests {
             ),
             ("TMPDIR".into(), "/tmp".into()),
         ]);
-        apply_shell_home_environment(&mut env, scratch.path(), host_home.path(), false, false)
-            .unwrap();
+        apply_shell_home_environment(
+            &mut env,
+            scratch.path(),
+            host_home.path(),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(Path::new(&env["HOME"]), host_home.path());
         assert_eq!(
             Path::new(&env["XDG_CONFIG_HOME"]),
@@ -3211,5 +3455,313 @@ mod tests {
         let ro = request.filesystem.unwrap().readonly_paths;
         assert!(ro.contains(&existing.display().to_string()), "got: {ro:?}");
         assert!(!ro.contains(&missing.display().to_string()), "got: {ro:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_host_network_bwrap_args_omits_unshare_net_and_keeps_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, b"top-secret").unwrap();
+        let request = ContainerRequest {
+            command: "echo --unshare-net".to_owned(),
+            working_directory: Some(dir.path().display().to_string()),
+            environment: None,
+            inherit_default_environment: Some(false),
+            filesystem: Some(FilesystemPolicy {
+                readonly_paths: vec![dir.path().display().to_string()],
+                readwrite_paths: Vec::new(),
+                denied_paths: vec![secret.display().to_string()],
+                clear_policy_on_exit: None,
+            }),
+            network: None,
+            timeout_ms: None,
+            ui: None,
+            containment: Default::default(),
+            container_name: None,
+        };
+        let args = linux_host_network_bwrap_args(&request);
+        let sep = args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("bwrap args should contain -- separator");
+        let bwrap_flags = &args[..sep];
+        assert!(
+            !bwrap_flags.iter().any(|arg| arg == "--unshare-net"),
+            "host-network mode must omit --unshare-net before --: {bwrap_flags:?}"
+        );
+        for required in [
+            "--new-session",
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--die-with-parent",
+        ] {
+            assert!(
+                bwrap_flags.iter().any(|arg| arg == required),
+                "expected {required} in bwrap flags: {bwrap_flags:?}"
+            );
+        }
+        assert!(
+            bwrap_flags
+                .windows(2)
+                .any(|w| w[0] == "--tmpfs" && w[1] == "/var/tmp"),
+            "host-network mode should provide a private /var/tmp tmpfs: {bwrap_flags:?}"
+        );
+        assert!(
+            bwrap_flags.windows(3).any(|w| w[0] == "--ro-bind"
+                && w[1] == "/dev/null"
+                && w[2] == secret.display().to_string()),
+            "denied file must still be masked with /dev/null: {bwrap_flags:?}"
+        );
+        assert!(
+            args[sep + 1..]
+                .iter()
+                .any(|arg| arg.contains("--unshare-net")),
+            "payload command arguments after -- must remain untouched: {:?}",
+            &args[sep + 1..]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn user_systemd_sockets_are_exposed_when_authorized_and_hidden_when_denied() {
+        use std::os::unix::net::UnixListener;
+
+        let host_home_dir = tempfile::tempdir().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let runtime_root = runtime_dir.path().canonicalize().unwrap();
+        let systemd_dir = runtime_root.join("systemd");
+        std::fs::create_dir_all(&systemd_dir).unwrap();
+        let bus_sock = runtime_root.join("bus");
+        let private_sock = systemd_dir.join("private");
+        let _bus_listener = UnixListener::bind(&bus_sock).unwrap();
+        let _private_listener = UnixListener::bind(&private_sock).unwrap();
+
+        let base_env = HashMap::from([
+            ("XDG_RUNTIME_DIR".into(), runtime_root.display().to_string()),
+            (
+                "DBUS_SESSION_BUS_ADDRESS".into(),
+                format!("unix:path={}", bus_sock.display()),
+            ),
+        ]);
+        let host_home = host_home_dir.path().canonicalize().unwrap();
+        let make_payload = |policy: SandboxPolicy| LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: host_home.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: base_env.keys().cloned().collect(),
+            environment: base_env.clone(),
+            policy,
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home.clone()),
+                cargo_home: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: false,
+        };
+        let workload_env = |scratch_dir: &Path| -> HashMap<String, String> {
+            let raw = std::fs::read(scratch_dir.join("workload.json")).unwrap();
+            let workload: WorkloadPayload = serde_json::from_slice(&raw).unwrap();
+            workload.environment
+        };
+
+        // Case 1: HOME is readable (even without explicitly granting /run/user/<uid>) ->
+        // user-owned sockets are mounted readonly, scratch/run gets bus & systemd symlinks.
+        let scratch = tempfile::tempdir().unwrap();
+        let payload_ro = make_payload(SandboxPolicy {
+            readonly_paths: vec![host_home.clone()],
+            inherit_path_runtimes: true,
+            ..Default::default()
+        });
+        let req_ro = mxc_request(&payload_ro, scratch.path()).unwrap();
+        let ro_paths = req_ro.filesystem.as_ref().unwrap().readonly_paths.clone();
+        assert!(
+            ro_paths.contains(&bus_sock.display().to_string()),
+            "got: {ro_paths:?}"
+        );
+        assert!(
+            ro_paths.contains(&private_sock.display().to_string()),
+            "got: {ro_paths:?}"
+        );
+        assert_eq!(
+            std::fs::read_link(scratch.path().join("run/bus")).unwrap(),
+            bus_sock
+        );
+        assert_eq!(
+            std::fs::read_link(scratch.path().join("run/systemd")).unwrap(),
+            systemd_dir
+        );
+        assert_eq!(
+            workload_env(scratch.path())
+                .get("DBUS_SESSION_BUS_ADDRESS")
+                .map(String::as_str),
+            Some(format!("unix:path={}", bus_sock.display()).as_str())
+        );
+
+        // Case 2: XDG_RUNTIME_DIR is writable -> keep host XDG_RUNTIME_DIR directly.
+        let scratch_rw = tempfile::tempdir().unwrap();
+        let payload_rw = make_payload(SandboxPolicy {
+            readonly_paths: vec![host_home.clone()],
+            readwrite_paths: vec![runtime_root.clone()],
+            inherit_path_runtimes: true,
+            ..Default::default()
+        });
+        let _req_rw = mxc_request(&payload_rw, scratch_rw.path()).unwrap();
+        assert_eq!(
+            workload_env(scratch_rw.path())
+                .get("XDG_RUNTIME_DIR")
+                .map(String::as_str),
+            Some(runtime_root.display().to_string().as_str())
+        );
+
+        // Case 3: XDG_RUNTIME_DIR is not granted (and sockets are denied) ->
+        // sockets are NOT mounted or symlinked.
+        let scratch_denied = tempfile::tempdir().unwrap();
+        let payload_denied = make_payload(SandboxPolicy {
+            readonly_paths: vec![host_home.clone()],
+            denied_paths: vec![bus_sock.clone(), private_sock.clone()],
+            inherit_path_runtimes: true,
+            ..Default::default()
+        });
+        let req_denied = mxc_request(&payload_denied, scratch_denied.path()).unwrap();
+        let denied_ro_paths = req_denied.filesystem.unwrap().readonly_paths;
+        assert!(
+            !denied_ro_paths.contains(&bus_sock.display().to_string()),
+            "denied bus socket must not be mounted: {denied_ro_paths:?}"
+        );
+        assert!(
+            !denied_ro_paths.contains(&private_sock.display().to_string()),
+            "denied systemd socket must not be mounted: {denied_ro_paths:?}"
+        );
+        assert!(!scratch_denied.path().join("run/bus").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shell_mounts_gnupg_agent_and_system_runtime_paths_unless_denied() {
+        use std::os::unix::net::UnixListener;
+
+        let host_home_dir = tempfile::tempdir().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let runtime_root = runtime_dir.path().canonicalize().unwrap();
+        let gnupg_dir = runtime_root.join("gnupg");
+        std::fs::create_dir_all(&gnupg_dir).unwrap();
+        let gpg_sock = gnupg_dir.join("S.gpg-agent");
+        let _gpg_listener = UnixListener::bind(&gpg_sock).unwrap();
+
+        let host_home = host_home_dir.path().canonicalize().unwrap();
+        let env = HashMap::from([("XDG_RUNTIME_DIR".into(), runtime_root.display().to_string())]);
+        let scratch = tempfile::tempdir().unwrap();
+        let payload = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: host_home.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: env.keys().cloned().collect(),
+            environment: env.clone(),
+            policy: SandboxPolicy {
+                readonly_paths: vec![host_home.clone()],
+                inherit_path_runtimes: true,
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home.clone()),
+                cargo_home: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: false,
+        };
+        let req = mxc_request(&payload, scratch.path()).unwrap();
+        let ro = req.filesystem.unwrap().readonly_paths;
+        assert!(ro.contains(&gpg_sock.display().to_string()), "got: {ro:?}");
+        assert_eq!(
+            std::fs::read_link(scratch.path().join("run/gnupg")).unwrap(),
+            gnupg_dir
+        );
+        if Path::new("/usr/include").is_dir() {
+            assert!(ro.contains(&"/usr/include".to_owned()), "got: {ro:?}");
+        }
+        for expected in [
+            "/sys/devices/system/cpu",
+            "/sys/fs/cgroup",
+            "/var/lib/dpkg",
+            "/var/cache/fontconfig",
+            "/opt",
+        ] {
+            if Path::new(expected).is_dir() {
+                assert!(
+                    ro.contains(&expected.to_owned()),
+                    "expected {expected}, got: {ro:?}"
+                );
+            }
+        }
+        let workload: WorkloadPayload =
+            serde_json::from_slice(&std::fs::read(scratch.path().join("workload.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            workload
+                .environment
+                .get("npm_config_cache")
+                .map(String::as_str),
+            Some(
+                scratch
+                    .path()
+                    .join("cache/npm")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            workload.environment.get("GOMODCACHE").map(String::as_str),
+            Some(
+                scratch
+                    .path()
+                    .join("cache/go-mod")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+
+        // Explicitly denying `/usr/include` and `S.gpg-agent` keeps them out.
+        let scratch_denied = tempfile::tempdir().unwrap();
+        let payload_denied = LauncherRequest {
+            argv: vec![std::env::current_exe().unwrap().display().to_string()],
+            cwd: host_home.clone(),
+            temporary_root: capture_temporary_root().unwrap(),
+            environment_keys: env.keys().cloned().collect(),
+            environment: env,
+            policy: SandboxPolicy {
+                readonly_paths: vec![host_home.clone()],
+                denied_paths: vec![PathBuf::from("/usr/include"), gpg_sock.clone()],
+                inherit_path_runtimes: true,
+                ..Default::default()
+            },
+            host_runtime: runtime::HostRuntimeContext {
+                home: Some(host_home),
+                cargo_home: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            },
+            host_home_readable: true,
+            host_cargo_readable: false,
+        };
+        let req_denied = mxc_request(&payload_denied, scratch_denied.path()).unwrap();
+        let ro_denied = req_denied.filesystem.unwrap().readonly_paths;
+        assert!(
+            !ro_denied.contains(&"/usr/include".to_owned()),
+            "got: {ro_denied:?}"
+        );
+        assert!(
+            !ro_denied.contains(&gpg_sock.display().to_string()),
+            "got: {ro_denied:?}"
+        );
+        assert!(!scratch_denied.path().join("run/gnupg").exists());
     }
 }

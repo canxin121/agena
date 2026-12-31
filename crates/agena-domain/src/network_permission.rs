@@ -306,6 +306,27 @@ impl NetworkPermissionConfig {
 }
 
 impl NetworkPermissionConfig {
+    /// Returns `true` when the simplified policy requests unrestricted host
+    /// networking (unrestricted outbound egress with no deny rules, plus both
+    /// `inbound=allow` and `hostLoopback=allow`), which Linux Bubblewrap
+    /// enforces by sharing the host network namespace while retaining
+    /// filesystem, PID, IPC, UTS, and user isolation.
+    pub fn is_unrestricted_host_network(&self) -> bool {
+        let Ok(policy) = self.simplified_for_sandbox() else {
+            return false;
+        };
+        let egress_unrestricted = policy.egress.as_ref().is_some_and(|egress| {
+            egress.default == Some(NetworkAction::Allow)
+                && egress.deny.as_ref().is_none_or(Vec::is_empty)
+        });
+        let ingress = policy.ingress.as_ref();
+        let inbound = ingress.and_then(|value| value.default).unwrap_or_default();
+        let loopback = ingress
+            .and_then(|value| value.host_loopback)
+            .unwrap_or_default();
+        egress_unrestricted && inbound == NetworkAction::Allow && loopback == NetworkAction::Allow
+    }
+
     /// Reject native policies the selected OS backend cannot enforce.
     pub fn validate_for_platform(&self, platform: &str) -> Result<(), String> {
         let policy = self.simplified_for_sandbox()?;
@@ -334,17 +355,23 @@ impl NetworkPermissionConfig {
                         }
                     }
                 }
-                if inbound == NetworkAction::Allow {
-                    return Err(
-                        "permission.network.inbound: Linux Bubblewrap does not support allow"
-                            .into(),
-                    );
-                }
-                if loopback == NetworkAction::Allow {
-                    return Err(
-                        "permission.network.hostLoopback: Linux Bubblewrap does not support allow"
-                            .into(),
-                    );
+                if inbound == NetworkAction::Allow || loopback == NetworkAction::Allow {
+                    let egress_unrestricted = policy.egress.as_ref().is_some_and(|egress| {
+                        egress.default == Some(NetworkAction::Allow)
+                            && egress.deny.as_ref().is_none_or(Vec::is_empty)
+                    });
+                    if !egress_unrestricted {
+                        return Err(
+                            "permission.network: Linux Bubblewrap requires unrestricted outbound egress (outbound=allow with no deny rules) when inbound or hostLoopback is allow"
+                                .into(),
+                        );
+                    }
+                    if inbound != loopback {
+                        return Err(
+                            "permission.network: Linux Bubblewrap shares the host network namespace when allowing inbound or hostLoopback, so both inbound and hostLoopback must be set to allow together"
+                                .into(),
+                        );
+                    }
                 }
                 if let Some(egress) = &policy.egress {
                     validate_bubblewrap_budget(egress)?;
@@ -988,6 +1015,39 @@ mod tests {
             NetworkPermissionConfig::allow_all()
                 .validate_for_platform(platform)
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn linux_allows_unrestricted_host_network_and_rejects_partial_ingress_modes() {
+        let unrestricted: NetworkPermissionConfig = serde_json::from_value(json!({
+            "version": 2,
+            "default": "allow",
+            "inbound": "allow",
+            "hostLoopback": "allow"
+        }))
+        .unwrap();
+        assert!(unrestricted.is_unrestricted_host_network());
+        unrestricted.validate_for_platform("linux").unwrap();
+
+        for value in [
+            json!({"version": 2, "default": "deny", "inbound": "allow", "hostLoopback": "allow"}),
+            json!({"version": 2, "default": "allow", "inbound": "allow", "hostLoopback": "deny"}),
+            json!({"version": 2, "default": "allow", "inbound": "deny", "hostLoopback": "allow"}),
+            json!({
+                "version": 2,
+                "default": "allow",
+                "deny": [{"to": "10.0.0.0/8"}],
+                "inbound": "allow",
+                "hostLoopback": "allow"
+            }),
+        ] {
+            let policy: NetworkPermissionConfig = serde_json::from_value(value).unwrap();
+            assert!(!policy.is_unrestricted_host_network());
+            assert!(
+                policy.validate_for_platform("linux").is_err(),
+                "expected linux to reject partial/filtered host-network policy: {policy:?}"
+            );
         }
     }
 }

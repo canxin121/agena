@@ -140,7 +140,8 @@ fn network_capability_checks_follow_the_native_backends_for_each_default_combina
                 .unwrap();
                 assert_eq!(
                     network.validate_for_platform("linux").is_ok(),
-                    inbound == "deny" && loopback == "deny"
+                    (inbound == "deny" && loopback == "deny")
+                        || (default == "allow" && inbound == "allow" && loopback == "allow")
                 );
                 assert_eq!(
                     network.validate_for_platform("macos").is_ok(),

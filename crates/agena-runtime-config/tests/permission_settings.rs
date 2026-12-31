@@ -649,7 +649,7 @@ fn custom_profile_network_policy_respects_sandbox_flag() {
     let profile_network = if cfg!(target_os = "linux") {
         json!({
             "version": 2,
-            "default": "allow",
+            "default": "deny",
             "inbound": "allow",
             "hostLoopback": "allow"
         })

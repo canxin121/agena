@@ -698,7 +698,7 @@ impl BrowserDriver {
         command_result(
             permission_wait::timeout(
                 CONNECT_TIMEOUT,
-                enable_page_domains(&self.0.client, &page.session, true),
+                enable_page_domains(&self.0.client, &page.session, true, false),
             )
             .await,
         )

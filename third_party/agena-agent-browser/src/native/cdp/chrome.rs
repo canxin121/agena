@@ -856,6 +856,9 @@ pub(crate) fn launch_agena_chrome_with_profile(
         sandbox,
         profile: profile_dir.map(|path| path.to_string_lossy().into_owned()),
         args: vec![
+            "--disable-blink-features=AutomationControlled".to_string(),
+            "--screen-info={1920x1080}".to_string(),
+            "--window-size=1440,900".to_string(),
             "--remote-debugging-address=127.0.0.1".to_string(),
             "--disable-dev-shm-usage".to_string(),
             "about:blank".to_string(),

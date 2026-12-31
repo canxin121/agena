@@ -317,6 +317,10 @@ impl BrowserSessions {
                                     json!({
                                         "width": w,
                                         "height": h,
+                                        "screenWidth": w.max(1920),
+                                        "screenHeight": h.max(1080),
+                                        "positionX": 0,
+                                        "positionY": 0,
                                         "deviceScaleFactor": 1,
                                         "mobile": false,
                                     }),

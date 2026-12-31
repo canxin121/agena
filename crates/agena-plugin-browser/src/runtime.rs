@@ -131,10 +131,15 @@ impl ManagedChrome {
 fn build_mxc_chrome_args(profile_dir: &Path) -> Vec<String> {
     vec![
         "--headless=new".to_owned(),
+        "--disable-blink-features=AutomationControlled".to_owned(),
+        "--screen-info={1920x1080}".to_owned(),
+        "--window-size=1440,900".to_owned(),
         // Outer isolation (user/pid/ipc/uts/net namespaces + nftables + filesystem)
         // is enforced by MXC; Chromium's nested userns sandbox conflicts with bwrap.
         "--no-sandbox".to_owned(),
-        "--disable-gpu".to_owned(),
+        "--use-gl=angle".to_owned(),
+        "--use-angle=swiftshader-webgl".to_owned(),
+        "--enable-unsafe-swiftshader".to_owned(),
         "--disable-dev-shm-usage".to_owned(),
         "--disable-background-networking".to_owned(),
         "--dns-prefetch-disable".to_owned(),

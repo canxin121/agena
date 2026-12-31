@@ -57,20 +57,21 @@ pub(super) async fn prepare_page(
     disposable: bool,
 ) -> Result<(), String> {
     install_page_policy(client, session, disposable).await?;
-    enable_page_domains(client, session, diagnostics).await
+    enable_page_domains(client, session, diagnostics, disposable).await
 }
 
 pub(super) async fn enable_page_domains(
     client: &CdpClient,
     session: &str,
     diagnostics: bool,
+    disposable: bool,
 ) -> Result<(), String> {
     let (total_bytes, resource_bytes) = if diagnostics {
         (4 * MAX_BODY_BYTES, MAX_BODY_BYTES)
     } else {
         (65_536, 16_384)
     };
-    for (method, params, optional) in [
+    let mut commands = vec![
         (
             "Network.enable",
             json!({
@@ -80,17 +81,20 @@ pub(super) async fn enable_page_domains(
         ),
         ("Page.enable", json!({}), false),
         ("Runtime.enable", json!({}), false),
-        (
+    ];
+    if disposable {
+        commands.push((
             "Network.setBypassServiceWorker",
             json!({"bypass": true}),
             true,
-        ),
-        (
+        ));
+        commands.push((
             "Network.setCacheDisabled",
             json!({"cacheDisabled": true}),
             true,
-        ),
-    ] {
+        ));
+    }
+    for (method, params, optional) in commands {
         if let Err(error) = client
             .send_command(method, Some(params), Some(session))
             .await
@@ -109,7 +113,87 @@ pub(super) async fn enable_page_domains(
         }
         tracing::debug!(session, %error, "ignoring unsupported Log.enable on frame");
     }
+    apply_clean_user_agent(client, session).await;
+    if !disposable {
+        let _ = client
+            .send_command(
+                "Browser.setPermission",
+                Some(json!({
+                    "permission": {"name": "notifications"},
+                    "setting": "prompt",
+                })),
+                None,
+            )
+            .await;
+    }
     Ok(())
+}
+
+fn build_clean_user_agent_override(raw_ua: &str) -> Option<Value> {
+    if !raw_ua.contains("HeadlessChrome/") {
+        return None;
+    }
+    let clean_ua = raw_ua.replace("HeadlessChrome/", "Chrome/");
+    let full_version = clean_ua
+        .split("Chrome/")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|v| !v.is_empty())?;
+    let major = full_version.split('.').next().filter(|v| !v.is_empty())?;
+    let (platform, platform_version) = if cfg!(target_os = "macos") {
+        ("macOS", "15.0.0")
+    } else if cfg!(target_os = "windows") {
+        ("Windows", "10.0.0")
+    } else {
+        ("Linux", "6.8.0")
+    };
+    let architecture = if cfg!(target_arch = "aarch64") {
+        "arm"
+    } else {
+        "x86"
+    };
+    Some(json!({
+        "userAgent": clean_ua,
+        "userAgentMetadata": {
+            "brands": [
+                {"brand": "Not(A:Brand", "version": "99"},
+                {"brand": "Google Chrome", "version": major},
+                {"brand": "Chromium", "version": major}
+            ],
+            "fullVersionList": [
+                {"brand": "Not(A:Brand", "version": "99.0.0.0"},
+                {"brand": "Google Chrome", "version": full_version},
+                {"brand": "Chromium", "version": full_version}
+            ],
+            "fullVersion": full_version,
+            "platform": platform,
+            "platformVersion": platform_version,
+            "architecture": architecture,
+            "model": "",
+            "mobile": false,
+            "bitness": "64",
+            "wow64": false
+        }
+    }))
+}
+
+async fn apply_clean_user_agent(client: &CdpClient, session: &str) {
+    let Ok(version) = client.send_command("Browser.getVersion", None, None).await else {
+        return;
+    };
+    let Some(raw_ua) = version["userAgent"].as_str() else {
+        return;
+    };
+    let Some(params) = build_clean_user_agent_override(raw_ua) else {
+        return;
+    };
+    if let Err(error) = client
+        .send_command("Emulation.setUserAgentOverride", Some(params), Some(session))
+        .await
+        && !is_unsupported_cdp_method_error(&error)
+    {
+        tracing::debug!(session, %error, "failed applying clean user agent override");
+    }
 }
 
 pub(super) async fn install_page_policy(
@@ -1026,4 +1110,19 @@ mod tests {
         server.abort();
         root_server.abort();
     }
+
+    #[test]
+    fn clean_user_agent_override_strips_headless_chrome() {
+        let raw = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/144.0.7559.132 Safari/537.36";
+        let params = build_clean_user_agent_override(raw).expect("should build override");
+        let ua = params["userAgent"].as_str().unwrap();
+        assert!(!ua.contains("HeadlessChrome"));
+        assert!(ua.contains("Chrome/144.0.7559.132"));
+        assert_eq!(params["userAgentMetadata"]["fullVersion"], "144.0.7559.132");
+        let brands = params["userAgentMetadata"]["brands"].as_array().unwrap();
+        assert!(brands.iter().any(|b| b["brand"] == "Google Chrome" && b["version"] == "144"));
+        assert!(!brands.iter().any(|b| b["brand"] == "HeadlessChrome"));
+        assert!(build_clean_user_agent_override(ua).is_none());
+    }
+
 }

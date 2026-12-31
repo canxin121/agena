@@ -350,50 +350,6 @@ fn input_command(event: BrowserInput, width: u32, height: u32) -> SdkResult<(&'s
     }
 }
 
-const CHECK_CREDENTIALS: &str = r#"(() => {
-    const roots = [document];
-    for (const root of roots) {
-        for (const element of root.querySelectorAll('*')) {
-            if (element.shadowRoot) roots.push(element.shadowRoot);
-            if (element.matches('input[type=password], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[autocomplete~="username"]') && element.value) {
-                return true;
-            }
-        }
-    }
-    return false;
-})()"#;
-
-pub(super) async fn check_for_credentials(
-    page: &BrowserPage,
-    documents: &[Document],
-) -> SdkResult<()> {
-    for document in documents {
-        let result = page
-            .driver
-            .evaluate_in_frame_world(document, CHECK_CREDENTIALS)
-            .await
-            .map_err(|_| {
-                PluginError::invalid_params(
-                    "Chrome could not check a frame. Finish signing in or discard the pages.",
-                )
-            })?;
-        match result.pointer("/result/value").and_then(Value::as_bool) {
-            Some(false) => {}
-            Some(true) => {
-                return Err(PluginError::invalid_params(
-                    "A sign-in field still contains text. Finish signing in or clear the fields before returning control.",
-                ));
-            }
-            None => {
-                return Err(PluginError::invalid_params(
-                    "Chrome could not check a frame. Finish signing in or discard the pages.",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,4 +392,5 @@ mod tests {
             assert!(r < 60 && g > 100);
         }
     }
+
 }

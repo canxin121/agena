@@ -420,26 +420,11 @@ impl BrowserSessions {
                         pages.iter().map(|page| page.id.as_str()),
                     )?
                     .to_owned();
-                    let mut checked = Vec::new();
+                    let mut restored = Vec::with_capacity(pages.len());
                     for page in &pages {
                         verify_live_tab(page).await?;
-                        let documents = page.driver.documents().await?;
-                        viewport::check_for_credentials(page, &documents).await?;
-                        checked.push((page, documents));
-                    }
-                    let mut restored = Vec::with_capacity(checked.len());
-                    for (page, documents) in checked {
-                        verify_live_tab(page).await?;
-                        if page.driver.documents().await? != documents {
-                            return Err(document_changed());
-                        }
-                        if let Some(main_url) = documents
-                            .iter()
-                            .find(|doc| doc.is_main())
-                            .or_else(|| documents.first())
-                            .map(|doc| doc.url.clone())
-                        {
-                            restored.push((page.clone(), main_url));
+                        if let Ok(main_doc) = page.driver.document(None).await {
+                            restored.push((page.clone(), main_doc.url));
                         }
                     }
                     Ok((returned, popups, restored))

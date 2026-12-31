@@ -9,16 +9,13 @@ pub(crate) struct Document {
     pub id: String,
     pub url: String,
     pub origin: Option<String>,
+    pub(crate) session: Option<String>,
     loader: String,
     parent: Option<String>,
     name: String,
 }
 
 impl Document {
-    pub(crate) fn is_main(&self) -> bool {
-        self.parent.is_none()
-    }
-
     pub(crate) fn from_frame(frame: &Value, parent: Option<&str>) -> SdkResult<Self> {
         let required = |key| {
             frame[key]
@@ -31,6 +28,7 @@ impl Document {
             id: required("id")?.to_owned(),
             url: format!("{url}{}", frame["urlFragment"].as_str().unwrap_or_default()),
             origin: frame["securityOrigin"].as_str().map(str::to_owned),
+            session: None,
             loader: required("loaderId")?.to_owned(),
             parent: parent
                 .or_else(|| frame["parentId"].as_str())
@@ -86,13 +84,16 @@ impl BrowserDriver {
         expression: &str,
     ) -> SdkResult<Value> {
         let page = self.page()?;
-        let session = page
-            .events
-            .frame_sessions
-            .read()
-            .await
-            .get(&frame.id)
-            .cloned();
+        let session = if frame.session.is_some() {
+            frame.session.clone()
+        } else {
+            page.events
+                .frame_sessions
+                .read()
+                .await
+                .get(&frame.id)
+                .cloned()
+        };
         let session = session.as_deref().unwrap_or(&page.session);
         let timeout = Duration::from_secs(2);
         let world = self
@@ -141,23 +142,25 @@ impl BrowserDriver {
             truncated: false,
             detached: 0,
         };
-        frames.collect(&tree["frameTree"], None)?;
+        frames.collect(&tree["frameTree"], None, None)?;
         let sessions = page.events.frame_sessions.read().await.clone();
         frames.truncated |= sessions.len() > MAX_FRAMES;
         let mut children = stream::iter(sessions.into_values().take(MAX_FRAMES))
             .map(|session| async move {
-                self.command_in_session(
-                    Some(&session),
-                    "Page.getFrameTree",
-                    json!({}),
-                    COMMAND_TIMEOUT,
-                )
-                .await
+                let result = self
+                    .command_in_session(
+                        Some(&session),
+                        "Page.getFrameTree",
+                        json!({}),
+                        COMMAND_TIMEOUT,
+                    )
+                    .await;
+                (session, result)
             })
             .buffer_unordered(8);
-        while let Some(result) = children.next().await {
+        while let Some((session, result)) = children.next().await {
             match result {
-                Ok(tree) => frames.collect(&tree["frameTree"], None)?,
+                Ok(tree) => frames.collect(&tree["frameTree"], None, Some(&session))?,
                 Err(error) if is_session_detached_error(error.diagnostic_message()) => {
                     frames.detached += 1
                 }
@@ -169,25 +172,85 @@ impl BrowserDriver {
 }
 
 impl LiveFrames {
-    fn collect(&mut self, tree: &Value, parent: Option<&str>) -> SdkResult<()> {
+    fn collect(
+        &mut self,
+        tree: &Value,
+        parent: Option<&str>,
+        session: Option<&str>,
+    ) -> SdkResult<()> {
         if self.documents.len() >= MAX_FRAMES {
             self.truncated = true;
             return Ok(());
         }
         let mut doc = Document::from_frame(&tree["frame"], parent)?;
-        if let Some(previous) = self.documents.get(&doc.id)
-            && doc.parent.is_none()
-        {
-            doc.parent.clone_from(&previous.parent);
+        doc.session = session.map(str::to_owned);
+        if let Some(previous) = self.documents.get(&doc.id) {
+            if doc.parent.is_none() {
+                doc.parent.clone_from(&previous.parent);
+            }
+            if doc.session.is_none() {
+                doc.session.clone_from(&previous.session);
+            }
         }
         let id = doc.id.clone();
         self.documents.insert(id.clone(), doc);
         for child in tree["childFrames"].as_array().into_iter().flatten() {
-            self.collect(child, Some(&id))?;
+            self.collect(child, Some(&id), session)?;
             if self.truncated {
                 break;
             }
         }
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_propagates_oopif_session_to_nested_child_frames() {
+        let mut frames = LiveFrames {
+            main: "main".to_owned(),
+            documents: BTreeMap::new(),
+            truncated: false,
+            detached: 0,
+        };
+        let main_tree = json!({
+            "frame": {"id": "main", "url": "https://example.test/", "loaderId": "l1"},
+            "childFrames": [{
+                "frame": {"id": "oopif-root", "parentId": "main", "url": "https://auth.other.test/", "loaderId": "l2"}
+            }]
+        });
+        frames.collect(&main_tree, None, None).unwrap();
+
+        let oopif_tree = json!({
+            "frame": {"id": "oopif-root", "url": "https://auth.other.test/", "loaderId": "l2"},
+            "childFrames": [{
+                "frame": {"id": "oopif-nested", "parentId": "oopif-root", "url": "https://auth.other.test/widget", "loaderId": "l3"}
+            }]
+        });
+        frames
+            .collect(&oopif_tree, None, Some("oopif-session-1"))
+            .unwrap();
+
+        assert_eq!(frames.documents["main"].session, None);
+        assert_eq!(
+            frames.documents["oopif-root"].session.as_deref(),
+            Some("oopif-session-1")
+        );
+        assert_eq!(
+            frames.documents["oopif-root"].parent.as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            frames.documents["oopif-nested"].session.as_deref(),
+            Some("oopif-session-1")
+        );
+        assert_eq!(
+            frames.documents["oopif-nested"].parent.as_deref(),
+            Some("oopif-root")
+        );
     }
 }

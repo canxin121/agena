@@ -379,6 +379,19 @@ impl RuntimeSnapshot {
                     reader: kernel.ports.reader.clone(),
                     acp_reader: acp_kernel.as_ref().map(|acp| acp.ports.reader.clone()),
                     state: kernel.instance_state.clone(),
+                    background_processes: monitor_registry.as_ref().map(|registry| {
+                        let registry = Arc::clone(registry);
+                        Arc::new(move |sid: agena_storage::kernel::SessionId, is_acp: bool| {
+                            registry.list_session(sid.get()).into_iter().any(|summary| {
+                                summary.status == agena_domain::ProcessStatus::Running
+                                    && summary.owner_session_id == Some(sid.get())
+                                    && summary.owner_acp_scope == is_acp
+                                    && !summary.tty
+                                    && (summary.background || summary.monitored)
+                            })
+                        })
+                            as agena_bundled_plugins::tool::BackgroundProcessProbe
+                    }),
                 }),
             browser_sessions.clone(),
             desktop_windows.clone(),
@@ -421,6 +434,19 @@ impl RuntimeSnapshot {
                     reader: kernel.ports.reader.clone(),
                     acp_reader: acp_kernel.as_ref().map(|acp| acp.ports.reader.clone()),
                     state: kernel.instance_state.clone(),
+                    background_processes: monitor_registry.as_ref().map(|registry| {
+                        let registry = Arc::clone(registry);
+                        Arc::new(move |sid: agena_storage::kernel::SessionId, is_acp: bool| {
+                            registry.list_session(sid.get()).into_iter().any(|summary| {
+                                summary.status == agena_domain::ProcessStatus::Running
+                                    && summary.owner_session_id == Some(sid.get())
+                                    && summary.owner_acp_scope == is_acp
+                                    && !summary.tty
+                                    && (summary.background || summary.monitored)
+                            })
+                        })
+                            as agena_bundled_plugins::tool::BackgroundProcessProbe
+                    }),
                 }),
             browser_sessions.clone(),
             desktop_windows.clone(),

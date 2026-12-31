@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 mod activity;
 mod attention;
-pub use attention::NotificationSource;
+pub use attention::{BackgroundProcessProbe, NotificationSource};
 
 use agena_macros::ToolInput;
 use agena_plugin_host::PluginError;
@@ -118,7 +118,6 @@ fn recover_write<'a, T>(lock: &'a RwLock<T>, context: &str) -> std::sync::RwLock
     }
 }
 
-
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 /// Severity level for a custom agent notification.
@@ -146,10 +145,7 @@ impl CustomNotificationSeverity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, ToolInput)]
-#[input(
-    trim("title", "body"),
-    non_empty("title", "body")
-)]
+#[input(trim("title", "body"), non_empty("title", "body"))]
 #[serde(deny_unknown_fields)]
 /// Parameters for `notifications.send`.
 struct SendNotificationInput {
@@ -280,7 +276,6 @@ impl NotificationsPlugin {
         .map(|_| ())
     }
 
-
     #[tool(
         name = "send",
         tags(interactive),
@@ -334,14 +329,17 @@ impl NotificationsPlugin {
         input: &SendNotificationInput,
     ) -> SdkResult<ToolInvokeOutput> {
         let input = SendNotificationInput::parse_input(
-            serde_json::to_value(input)
-                .map_err(|err| PluginError::invalid_params_error(&err))?,
+            serde_json::to_value(input).map_err(|err| PluginError::invalid_params_error(&err))?,
         )?;
         if input.title.chars().count() > 200 {
-            return Err(PluginError::invalid_params("title must be at most 200 characters"));
+            return Err(PluginError::invalid_params(
+                "title must be at most 200 characters",
+            ));
         }
         if input.body.chars().count() > 1000 {
-            return Err(PluginError::invalid_params("body must be at most 1000 characters"));
+            return Err(PluginError::invalid_params(
+                "body must be at most 1000 characters",
+            ));
         }
         let host = self.host()?;
         let created_at_ms = chrono::Utc::now().timestamp_millis();
@@ -802,7 +800,10 @@ mod tests {
         assert_eq!(events[0].session_id, Some(42));
 
         let manifest = plugin.manifest();
-        assert_eq!(manifest.mcp_exposure, agena_plugin_host::sdk::McpExposure::Exposed);
+        assert_eq!(
+            manifest.mcp_exposure,
+            agena_plugin_host::sdk::McpExposure::Exposed
+        );
         let send_tool = manifest
             .tools
             .iter()

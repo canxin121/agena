@@ -126,7 +126,7 @@ pub fn new_notifications_plugin() -> impl agena_plugin_host::sdk::Plugin {
     notifications::NotificationsPlugin::new()
 }
 
-pub use notifications::NotificationSource;
+pub use notifications::{BackgroundProcessProbe, NotificationSource};
 
 /// Constructs a new instance of the bundled notifications plugin with an optional live notification source.
 pub fn new_notifications_plugin_with_source(

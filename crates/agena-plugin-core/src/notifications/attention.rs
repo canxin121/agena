@@ -15,8 +15,9 @@ use agena_plugin_host::sdk::{
 use agena_storage::{
     instance_state::InstanceStateRepository,
     kernel::{
-        ChangeKind, ExecutionPhase, ExecutionView, InteractionRequest, KernelChange, KernelError,
-        KernelReader, KernelWatch, ReadView, SessionId, SummaryQuery, WatchCursor, WatchError,
+        BackgroundActivityKind, ChangeKind, ExecutionPhase, ExecutionView, InteractionRequest,
+        KernelChange, KernelError, KernelReader, KernelWatch, ReadView, SessionId, SummaryQuery,
+        WatchCursor, WatchError,
     },
 };
 use anyhow::Result;
@@ -52,6 +53,12 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Predicate probing whether a session currently owns any live waking background
+/// process (such as a detached `shell.exec` or monitor process) in the runtime
+/// process registry, including ACP client-tool launches that do not create a
+/// kernel `BackgroundActivity` row.
+pub type BackgroundProcessProbe = Arc<dyn Fn(SessionId, bool) -> bool + Send + Sync>;
+
 /// Runtime capabilities supplied at the bundled-plugin composition boundary.
 #[derive(Clone)]
 pub struct NotificationSource {
@@ -61,6 +68,8 @@ pub struct NotificationSource {
     pub acp_reader: Option<KernelReader>,
     /// Persistent instance-state repository used to store attention leases and cursors.
     pub state: Arc<dyn InstanceStateRepository>,
+    /// Optional probe for live waking background processes owned by a session.
+    pub background_processes: Option<BackgroundProcessProbe>,
 }
 
 impl NotificationSource {
@@ -166,6 +175,25 @@ impl AttentionState {
             self.seen.retain(|id| id != &attention(&notification).id);
             self.record(notification);
         }
+    }
+
+    fn mark_seen(&mut self, id: String) {
+        if self.seen.contains(&id) {
+            return;
+        }
+        self.seen.push_back(id);
+        if self.seen.len() > 4096 {
+            self.seen.pop_front();
+        }
+    }
+
+    fn suppress_completed(&mut self, execution: &ExecutionView) {
+        self.active.remove(&execution.id);
+        self.mark_seen(format!(
+            "execution:{}:{}",
+            execution.id,
+            execution.generation.get()
+        ));
     }
 
     fn track_execution(&mut self, execution: &ExecutionView, title: &str) {
@@ -323,7 +351,15 @@ impl Observer {
                 continue;
             };
             if changes.execution_changed {
-                observe_executions(reader, &mut next, sid, &title, changes).await?;
+                observe_executions(
+                    reader,
+                    self.source.background_processes.as_ref(),
+                    &mut next,
+                    sid,
+                    &title,
+                    changes,
+                )
+                .await?;
             }
             reconcile_requests(reader, &mut next, sid, &title).await?;
         }
@@ -348,7 +384,13 @@ impl Observer {
         let mut next = self.state.clone();
         if let Some((head, opened_at)) = durable_snapshot {
             if let Some(since) = next.reconcile_since_ms {
-                reconcile_terminals(&self.source.reader, &mut next, since.min(opened_at)).await?;
+                reconcile_terminals(
+                    &self.source.reader,
+                    self.source.background_processes.as_ref(),
+                    &mut next,
+                    since.min(opened_at),
+                )
+                .await?;
             }
             next.cursor = head;
             next.reconcile_since_ms = Some(opened_at);
@@ -357,7 +399,13 @@ impl Observer {
             && let (Some(acp_reader), Some(since)) =
                 (&self.source.acp_reader, self.acp_reconcile_since_ms)
         {
-            reconcile_terminals(acp_reader, &mut next, since.min(*opened_at)).await?;
+            reconcile_terminals(
+                acp_reader,
+                self.source.background_processes.as_ref(),
+                &mut next,
+                since.min(*opened_at),
+            )
+            .await?;
         }
         let mut titles = BTreeMap::new();
         let mut live = BTreeSet::new();
@@ -421,7 +469,15 @@ impl Observer {
             let ids = previous.remove(&sid).unwrap_or_default();
             if let (Some(reader), Some(title)) = (reader, title) {
                 for id in ids {
-                    reconcile_execution(reader, &mut next, sid, id, &title).await?;
+                    reconcile_execution(
+                        reader,
+                        self.source.background_processes.as_ref(),
+                        &mut next,
+                        sid,
+                        id,
+                        &title,
+                    )
+                    .await?;
                 }
                 reconcile_requests(reader, &mut next, sid, &title).await?;
             } else {
@@ -454,9 +510,11 @@ impl Observer {
         let durable_snapshot = watch
             .needs_snapshot()
             .then(|| (watch.head().cloned(), opened_at));
-        let acp_snapshot = acp_watch
-            .as_ref()
-            .and_then(|watch| watch.needs_snapshot().then(|| (watch.head().cloned(), opened_at)));
+        let acp_snapshot = acp_watch.as_ref().and_then(|watch| {
+            watch
+                .needs_snapshot()
+                .then(|| (watch.head().cloned(), opened_at))
+        });
         if durable_snapshot.is_some() || acp_snapshot.is_some() || new_host {
             self.recover(durable_snapshot, acp_snapshot, new_host)
                 .await?;
@@ -587,6 +645,7 @@ async fn session_title(reader: &KernelReader, sid: SessionId) -> Result<Option<S
 
 async fn observe_executions(
     reader: &KernelReader,
+    background_processes: Option<&BackgroundProcessProbe>,
     state: &mut AttentionState,
     sid: SessionId,
     title: &str,
@@ -624,20 +683,71 @@ async fn observe_executions(
         }
     }
     for id in ids {
-        reconcile_execution(reader, state, sid, id, title).await?;
+        reconcile_execution(reader, background_processes, state, sid, id, title).await?;
     }
     Ok(())
 }
 
+async fn awaiting_background_work(
+    reader: &KernelReader,
+    background_processes: Option<&BackgroundProcessProbe>,
+    sid: SessionId,
+) -> Result<bool> {
+    let is_acp = agena_domain::is_acp_session_id(sid.get());
+    if background_processes.is_some_and(|probe| probe(sid, is_acp)) {
+        return Ok(true);
+    }
+    let activities = reader
+        .background_activities(Some(sid), None, true, 64)
+        .await?;
+    if activities.iter().any(|activity| {
+        matches!(
+            activity.start.kind,
+            BackgroundActivityKind::Process
+                | BackgroundActivityKind::Agent
+                | BackgroundActivityKind::Monitor
+        )
+    }) {
+        return Ok(true);
+    }
+    let deliveries = reader.pending_deliveries(sid, None, 32).await?;
+    if deliveries.iter().any(|delivery| {
+        delivery.target_execution.is_none()
+            && delivery
+                .payload
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("agent_message")
+            && delivery
+                .payload
+                .get("wake")
+                .and_then(serde_json::Value::as_bool)
+                != Some(false)
+    }) {
+        return Ok(true);
+    }
+    let active = reader.active_executions(sid, None, 1).await?;
+    Ok(!active.executions.is_empty())
+}
+
 async fn reconcile_execution(
     reader: &KernelReader,
+    background_processes: Option<&BackgroundProcessProbe>,
     state: &mut AttentionState,
     sid: SessionId,
     id: ExecutionId,
     title: &str,
 ) -> Result<()> {
     match reader.execution(sid, id).await {
-        Ok(execution) => state.track_execution(&execution, title),
+        Ok(execution) => {
+            if execution.phase == ExecutionPhase::Succeeded
+                && awaiting_background_work(reader, background_processes, sid).await?
+            {
+                state.suppress_completed(&execution);
+                return Ok(());
+            }
+            state.track_execution(&execution, title);
+        }
         Err(KernelError::NotFound(_)) => {
             state.active.remove(&id);
         }
@@ -648,6 +758,7 @@ async fn reconcile_execution(
 
 async fn reconcile_terminals(
     reader: &KernelReader,
+    background_processes: Option<&BackgroundProcessProbe>,
     state: &mut AttentionState,
     since_ms: i64,
 ) -> Result<()> {
@@ -666,21 +777,31 @@ async fn reconcile_terminals(
             if summary.updated_at_ms < since_ms {
                 return Ok(());
             }
+            let awaiting_background =
+                awaiting_background_work(reader, background_processes, summary.id).await?;
             let mut cursor = None;
             loop {
                 let history = reader.history(summary.id, cursor, PAGE_SIZE).await?;
                 for entry in &history.entries {
-                    if entry.origin_session_id == summary.id
-                        && entry.created_at_ms >= since_ms
-                        && let Some(notification) = terminal_notification(
+                    if entry.origin_session_id == summary.id && entry.created_at_ms >= since_ms {
+                        if entry.execution_phase == ExecutionPhase::Succeeded && awaiting_background
+                        {
+                            state.mark_seen(format!(
+                                "execution:{}:{}",
+                                entry.execution_id,
+                                entry.execution_generation.get()
+                            ));
+                            continue;
+                        }
+                        if let Some(notification) = terminal_notification(
                             entry.execution_id,
                             entry.execution_generation.get(),
                             entry.execution_phase,
                             summary.id,
                             &summary.title,
-                        )
-                    {
-                        state.record(notification);
+                        ) {
+                            state.record(notification);
+                        }
                     }
                 }
                 // History is newest first across pages. An older, previously

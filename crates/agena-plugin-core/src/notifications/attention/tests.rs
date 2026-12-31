@@ -65,6 +65,7 @@ async fn fixture() -> (
             reader: kernel.ports.reader.clone(),
             acp_reader: None,
             state: kernel.instance_state.clone(),
+            background_processes: None,
         },
         host.clone(),
     )
@@ -75,7 +76,10 @@ async fn fixture() -> (
 
 async fn observe_pending(service: &mut Observer, watch: &mut KernelWatch) {
     while let Some(change) = watch.try_recv().unwrap() {
-        service.observe_batch(false, [&*change], None).await.unwrap();
+        service
+            .observe_batch(false, [&*change], None)
+            .await
+            .unwrap();
     }
 }
 
@@ -146,7 +150,10 @@ async fn long_executions_and_lost_finish_events_recover_after_restart_with_stabl
         .await
         .unwrap();
     restored.recover(None, None, true).await.unwrap();
-    restored.observe_batch(false, [&*finish], None).await.unwrap();
+    restored
+        .observe_batch(false, [&*finish], None)
+        .await
+        .unwrap();
     let state = restored.state;
     assert_eq!(state.recent.len(), 1);
     assert_eq!(
@@ -243,6 +250,7 @@ async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_u
             reader: durable.ports.reader.clone(),
             acp_reader: Some(acp.ports.reader.clone()),
             state: durable.instance_state.clone(),
+            background_processes: None,
         },
         host.clone(),
     )
@@ -264,7 +272,10 @@ async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_u
 
     let acp_watch = acp_watch.as_mut().expect("acp watch");
     while let Some(change) = acp_watch.try_recv().unwrap() {
-        observer.observe_batch(true, [&*change], None).await.unwrap();
+        observer
+            .observe_batch(true, [&*change], None)
+            .await
+            .unwrap();
     }
     observer.flush().await.unwrap();
 
@@ -281,7 +292,10 @@ async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_u
     let stale_attempt = attempt(&acp, acp_sid).await;
     let stale_exec_id = stale_attempt.execution_id();
     while let Some(change) = acp_watch.try_recv().unwrap() {
-        observer.observe_batch(true, [&*change], None).await.unwrap();
+        observer
+            .observe_batch(true, [&*change], None)
+            .await
+            .unwrap();
     }
     assert!(observer.state.active.contains_key(&stale_exec_id));
 
@@ -291,6 +305,7 @@ async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_u
             reader: durable.ports.reader.clone(),
             acp_reader: Some(fresh_acp.ports.reader.clone()),
             state: durable.instance_state.clone(),
+            background_processes: None,
         },
         Arc::new(RecordingHost::default()),
     )
@@ -298,4 +313,124 @@ async fn acp_kernel_events_notify_without_overwriting_durable_cursor_and_clean_u
     .unwrap();
     restarted.watch(true).await.unwrap();
     assert!(!restarted.state.active.contains_key(&stale_exec_id));
+}
+
+#[tokio::test]
+async fn acp_completion_suppressed_while_background_process_running_and_notifies_after_wakeup() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let durable = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+        .await
+        .unwrap();
+    let acp = agena_storage_sqlite::open_acp_kernel().await.unwrap();
+    let host = Arc::new(RecordingHost::default());
+    let bg_running = Arc::new(AtomicBool::new(true));
+    let bg_flag = Arc::clone(&bg_running);
+    let mut observer = Observer::load(
+        NotificationSource {
+            reader: durable.ports.reader.clone(),
+            acp_reader: Some(acp.ports.reader.clone()),
+            state: durable.instance_state.clone(),
+            background_processes: Some(Arc::new(move |sid, is_acp| {
+                is_acp
+                    && agena_domain::is_acp_session_id(sid.get())
+                    && bg_flag.load(Ordering::SeqCst)
+            })),
+        },
+        host.clone(),
+    )
+    .await
+    .unwrap();
+
+    let (_durable_watch, mut acp_watch) = observer.watch(true).await.unwrap();
+    let acp_sid = session(&acp).await;
+
+    // Generation 1 ends cleanly while an ACP background shell process is still running.
+    let gen1 = attempt(&acp, acp_sid).await;
+    let gen1_key = format!(
+        "execution:{}:{}",
+        gen1.execution_id(),
+        gen1.generation().get()
+    );
+    gen1.finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    let acp_watch = acp_watch.as_mut().expect("acp watch");
+    while let Some(change) = acp_watch.try_recv().unwrap() {
+        observer
+            .observe_batch(true, [&*change], None)
+            .await
+            .unwrap();
+    }
+    observer.flush().await.unwrap();
+
+    assert!(
+        host.notifications.lock().unwrap().is_empty(),
+        "intermediate ACP turn waiting for background shell must not emit completion notification"
+    );
+    assert!(
+        observer.state.seen.contains(&gen1_key),
+        "suppressed generation must be marked seen so later terminal scans do not emit it retroactively"
+    );
+
+    // Background shell exits and wakes the ACP session for generation 2; when gen 2 finishes
+    // with no remaining background work, completion notification must fire once for gen 2.
+    bg_running.store(false, Ordering::SeqCst);
+    let gen2 = attempt(&acp, acp_sid).await;
+    let gen2_key = format!(
+        "execution:{}:{}",
+        gen2.execution_id(),
+        gen2.generation().get()
+    );
+    gen2.finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    while let Some(change) = acp_watch.try_recv().unwrap() {
+        observer
+            .observe_batch(true, [&*change], None)
+            .await
+            .unwrap();
+    }
+    observer.flush().await.unwrap();
+
+    let emitted = host.notifications.lock().unwrap().clone();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].session_id, Some(acp_sid.get()));
+    assert_eq!(attention(&emitted[0]).id, gen2_key);
+    assert_eq!(attention(&emitted[0]).kind, AttentionKind::Completed);
+}
+
+#[tokio::test]
+async fn pending_waking_delivery_suppresses_intermediate_completion_notification() {
+    let (kernel, mut observer, host) = fixture().await;
+    let (mut watch, _) = observer.watch(true).await.unwrap();
+    let sid = session(&kernel).await;
+
+    let first = attempt(&kernel, sid).await;
+    // Simulate a background completion delivery arriving right before the observer reconciles Succeeded.
+    kernel
+        .ports
+        .executor
+        .deliver(
+            RequestId::new(),
+            sid,
+            "shell:done:1".into(),
+            serde_json::json!({ "kind": "system_notification", "wake": true }),
+        )
+        .await
+        .unwrap();
+    first
+        .finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    observe_pending(&mut observer, &mut watch).await;
+    observer.flush().await.unwrap();
+
+    assert!(
+        host.notifications.lock().unwrap().is_empty(),
+        "turn with pending waking delivery must not emit completion notification"
+    );
 }

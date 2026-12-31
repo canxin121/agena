@@ -335,6 +335,7 @@ impl SessionManager {
                 &invocation,
                 crate::tool::ToolRuntimeContext {
                     session_id: None,
+                    acp_scope: false,
                     call_id: Some(call),
                     prepared_shell_command: shell,
                     launch_provenance: None,

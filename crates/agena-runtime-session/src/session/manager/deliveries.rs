@@ -68,11 +68,6 @@ impl SessionManager {
         let dispatch = self.session_dispatch(session);
         let _submission = dispatch.submission.lock().await;
         self.require_writable_bot_history(id).await?;
-        if self.external_agent(session).await?.is_some() {
-            return Err(AppError::Config(
-                "External agent sessions require interactive user input.".into(),
-            ));
-        }
         let payload = serde_json::json!({"kind":"scheduler","job_id":job,"delivery_key":delivery,"text":prompt,"launch_provenance":provenance});
         if serde_json::to_vec(&payload)?.len() > 64 * 1024 {
             return Err(AppError::Config(
@@ -88,6 +83,15 @@ impl SessionManager {
         })
         .await
         .map_err(kernel_error)?;
+        drop(_submission);
+        if !receipt.value.consumed {
+            let manager = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = manager.wake_session_deliveries(id).await {
+                    tracing::debug!(session_id = id, %error, "deferred scheduled delivery wakeup");
+                }
+            });
+        }
         Ok(!receipt.value.consumed)
     }
 
@@ -160,6 +164,170 @@ impl SessionManager {
         Box::pin(self.recover_background_deliveries_boxed(limit))
     }
 
+    /// Immediately wakes a specific idle session if it has pending queued input
+    /// or background deliveries, bypassing the rolling multi-session scan cursor.
+    pub fn wake_session_deliveries(
+        &self,
+        id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<usize, AppError>> {
+        Box::pin(async move {
+            let session = session_id(id)?;
+            self.recover_session_delivery(session, None).await
+        })
+    }
+
+    async fn recover_session_delivery(
+        &self,
+        session: SessionId,
+        known_queued_executions: Option<u64>,
+    ) -> Result<usize, AppError> {
+        if self.shutdown.is_cancelled() {
+            return Ok(0);
+        }
+        let dispatch = self.session_dispatch(session);
+        let Ok(_submission) = dispatch.submission.try_lock() else {
+            return Ok(0);
+        };
+        match self.require_writable_bot_history(session.get()).await {
+            Ok(()) => {}
+            Err(
+                reason @ (AppError::PersistenceConflict(_)
+                | AppError::BotConflict(_)
+                | AppError::BotLocalHistory { .. }),
+            ) => {
+                tracing::debug!(session_id = session.get(), %reason, "read-only Bot history delivery recovery deferred");
+                return Ok(0);
+            }
+            Err(error) => return Err(error),
+        }
+        let Ok(_guard) = dispatch.execution.try_lock() else {
+            return Ok(0);
+        };
+        if self
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|run| run.session == session)
+        {
+            return Ok(0);
+        }
+        let configuration = self
+            .kernel()
+            .reader
+            .configuration(session)
+            .await
+            .map_err(kernel_error)?;
+        if configuration.message_queue_paused {
+            return Ok(0);
+        }
+        let has_queued = match known_queued_executions {
+            Some(count) => count > 0,
+            None => self
+                .kernel()
+                .reader
+                .active_executions(session, None, 16)
+                .await
+                .map_err(kernel_error)?
+                .executions
+                .iter()
+                .any(|execution| execution.phase == ExecutionPhase::Queued),
+        };
+        if has_queued {
+            // A missing route must not starve recovery of other sessions.
+            return match self.restore_queued_executions(session).await {
+                Ok(count) => Ok(count),
+                Err(error) => {
+                    tracing::warn!(session_id = session.get(), %error, "queued input recovery deferred");
+                    Ok(0)
+                }
+            };
+        }
+        let pending = self
+            .kernel()
+            .reader
+            .pending_deliveries(session, None, 128)
+            .await
+            .map_err(kernel_error)?;
+        let Some(delivery) = pending.iter().find(|delivery| {
+            delivery.target_execution.is_none()
+                && delivery.payload.get("kind").and_then(Value::as_str) != Some("agent_message")
+        }) else {
+            return Ok(0);
+        };
+        // Targeted guidance belongs only to its supervised owner. A
+        // terminal transition/recovery retires it without publishing a
+        // notice; idle delivery recovery never transfers that authority.
+        if delivery.target_execution.is_some() {
+            return Ok(0);
+        }
+        let metadata = self
+            .kernel()
+            .reader
+            .metadata(session)
+            .await
+            .map_err(kernel_error)?;
+        let options = match self
+            .options_for_session(session, &metadata.selection.clone().unwrap_or_default())
+            .await
+        {
+            Ok(options) => options,
+            Err(_) => return Ok(0),
+        };
+        let Some(fallback) = self.latest_origin_message(session).await? else {
+            return Ok(0);
+        };
+        let message = if self.external_agent(session).await?.is_some() {
+            fallback
+        } else {
+            self.delivery_message(session, &delivery.payload, fallback)
+                .await?
+        };
+        let text = delivery_text(&delivery.payload)?;
+        let live = self
+            .kernel()
+            .reader
+            .active_executions(session, None, 1)
+            .await
+            .map_err(kernel_error)?;
+        if !live.executions.is_empty() {
+            return Ok(0);
+        }
+        if delivery.payload.get("wake").and_then(Value::as_bool) == Some(false) {
+            let command = request_key("consume-delivery", &delivery.id.to_string());
+            persist(|| {
+                self.kernel().executor.consume_delivery(
+                    command,
+                    session,
+                    delivery.id,
+                    message,
+                    text.clone(),
+                )
+            })
+            .await
+            .map_err(kernel_error)?;
+            return Ok(1);
+        }
+        let Ok(permit) = self.reserve_execution() else {
+            return Ok(0);
+        };
+        let command = request_key("resume-delivery", &delivery.id.to_string());
+        let execution = persist(|| {
+            self.kernel().executor.resume_delivery(
+                command,
+                session,
+                delivery.id,
+                message,
+                text.clone(),
+            )
+        })
+        .await
+        .map_err(kernel_error)?
+        .value;
+        self.supervise(execution, options, false, permit).await?;
+        Ok(1)
+    }
+
     async fn recover_background_deliveries_boxed(&self, limit: usize) -> Result<usize, AppError> {
         if self.shutdown.is_cancelled() {
             return Ok(0);
@@ -180,150 +348,9 @@ impl SessionManager {
             if page.has_more { page.next } else { None };
         let mut recovered = 0;
         for summary in &page.sessions {
-            let dispatch = self.session_dispatch(summary.id);
-            let Ok(_submission) = dispatch.submission.try_lock() else {
-                continue;
-            };
-            match self.require_writable_bot_history(summary.id.get()).await {
-                Ok(()) => {}
-                Err(
-                    reason @ (AppError::PersistenceConflict(_)
-                    | AppError::BotConflict(_)
-                    | AppError::BotLocalHistory { .. }),
-                ) => {
-                    tracing::debug!(session_id = summary.id.get(), %reason, "read-only Bot history delivery recovery deferred");
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            let Ok(_guard) = dispatch.execution.try_lock() else {
-                continue;
-            };
-            if self
-                .active
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .values()
-                .any(|run| run.session == summary.id)
-            {
-                continue;
-            }
-            if self
-                .kernel()
-                .reader
-                .configuration(summary.id)
-                .await
-                .map_err(kernel_error)?
-                .message_queue_paused
-            {
-                continue;
-            }
-            if summary.queued_executions > 0 {
-                // A missing route must not starve recovery of other sessions.
-                match self.restore_queued_executions(summary.id).await {
-                    Ok(count) => recovered += count,
-                    Err(error) => {
-                        tracing::warn!(session_id = summary.id.get(), %error, "queued input recovery deferred")
-                    }
-                }
-                continue;
-            }
-            let external_agent = summary.external_agent.as_ref();
-            let is_antigravity =
-                matches!(external_agent, Some(agena_domain::ExternalAgent::Antigravity));
-            if external_agent.is_some() && !is_antigravity {
-                continue;
-            }
-            let pending = self
-                .kernel()
-                .reader
-                .pending_deliveries(summary.id, None, 128)
-                .await
-                .map_err(kernel_error)?;
-            let Some(delivery) = pending.iter().find(|delivery| {
-                delivery.target_execution.is_none()
-                    && if is_antigravity {
-                        matches!(
-                            delivery.payload.get("kind").and_then(Value::as_str),
-                            Some("shell" | "monitor")
-                        )
-                    } else {
-                        delivery.payload.get("kind").and_then(Value::as_str)
-                            != Some("agent_message")
-                    }
-            }) else {
-                continue;
-            };
-            // Targeted guidance belongs only to its supervised owner. A
-            // terminal transition/recovery retires it without publishing a
-            // notice; idle delivery recovery never transfers that authority.
-            if delivery.target_execution.is_some() {
-                continue;
-            }
-            let metadata = self
-                .kernel()
-                .reader
-                .metadata(summary.id)
-                .await
-                .map_err(kernel_error)?;
-            let options = match self
-                .options_for_session(summary.id, &metadata.selection.clone().unwrap_or_default())
-                .await
-            {
-                Ok(options) => options,
-                Err(_) => continue,
-            };
-            let Some(fallback) = self.latest_origin_message(summary.id).await? else {
-                continue;
-            };
-            let message = self
-                .delivery_message(summary.id, &delivery.payload, fallback)
+            recovered += self
+                .recover_session_delivery(summary.id, Some(summary.queued_executions))
                 .await?;
-            let text = delivery_text(&delivery.payload)?;
-            let live = self
-                .kernel()
-                .reader
-                .active_executions(summary.id, None, 1)
-                .await
-                .map_err(kernel_error)?;
-            if !live.executions.is_empty() {
-                continue;
-            }
-            if delivery.payload.get("wake").and_then(Value::as_bool) == Some(false) {
-                let command = request_key("consume-delivery", &delivery.id.to_string());
-                persist(|| {
-                    self.kernel().executor.consume_delivery(
-                        command,
-                        summary.id,
-                        delivery.id,
-                        message,
-                        text.clone(),
-                    )
-                })
-                .await
-                .map_err(kernel_error)?;
-                recovered += 1;
-                continue;
-            }
-            let permit = match self.reserve_execution() {
-                Ok(permit) => permit,
-                Err(_) => break,
-            };
-            let command = request_key("resume-delivery", &delivery.id.to_string());
-            let execution = persist(|| {
-                self.kernel().executor.resume_delivery(
-                    command,
-                    summary.id,
-                    delivery.id,
-                    message,
-                    text.clone(),
-                )
-            })
-            .await
-            .map_err(kernel_error)?
-            .value;
-            self.supervise(execution, options, false, permit).await?;
-            recovered += 1;
         }
         Ok(recovered)
     }

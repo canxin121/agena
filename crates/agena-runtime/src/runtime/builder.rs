@@ -501,6 +501,15 @@ impl AgenaRuntime {
                     "startup background delivery recovery failed"
                 );
             }
+            if let Some(acp_manager) = manager.acp_scope()
+                && let Err(error) = acp_manager.recover_background_deliveries(64).await
+            {
+                tracing::warn!(
+                    target: "agena_background",
+                    %error,
+                    "startup ACP background delivery recovery failed"
+                );
+            }
         });
     }
 
@@ -2764,6 +2773,16 @@ impl AgenaRuntime {
                                             target: "agena_background",
                                             %error,
                                             "periodic background delivery recovery failed"
+                                        );
+                                    }
+                                    if let Some(acp_manager) = delivery_manager.acp_scope()
+                                        && let Err(error) =
+                                            acp_manager.recover_background_deliveries(64).await
+                                    {
+                                        tracing::warn!(
+                                            target: "agena_background",
+                                            %error,
+                                            "periodic ACP background delivery recovery failed"
                                         );
                                     }
                                 }

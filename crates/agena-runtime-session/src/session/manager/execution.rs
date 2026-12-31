@@ -281,17 +281,13 @@ impl SessionManager {
                     "queued input recovery after paused supervision was deferred");
             }
             drop(_submission);
-            if matches!(
-                self.external_agent(run.session).await,
-                Ok(Some(agena_domain::ExternalAgent::Antigravity))
-            ) {
-                let manager = self.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = manager.recover_background_deliveries(64).await {
-                        tracing::debug!(%error, "deferred Antigravity background delivery wakeup");
-                    }
-                });
-            }
+            let manager = self.clone();
+            let session_id = run.session.get();
+            tokio::spawn(async move {
+                if let Err(error) = manager.wake_session_deliveries(session_id).await {
+                    tracing::debug!(session_id, %error, "deferred background delivery wakeup");
+                }
+            });
         }
         .boxed()
     }
@@ -1272,7 +1268,7 @@ impl SessionManager {
             let permit=tokio::select!{_ = cancel.cancelled()=>return Err(ToolError::Cancelled),permit=state.tools.clone().acquire_owned()=>permit.map_err(|_|ToolError::Cancelled)?};
             *permit_slot.lock().await = Some(permit);
             let mut execution=executor.execute_invocation(&invocation,crate::tool::ToolRuntimeContext{
-                session_id:Some(key.0),call_id:Some(key.1),prepared_shell_command:shell,launch_provenance:None,
+                session_id:Some(key.0),acp_scope:self.is_acp_scope(),call_id:Some(key.1),prepared_shell_command:shell,launch_provenance:None,
                 output,tool:Some(tool.clone()),
             }).await?;
             if let Some(title)=prepared.title_override{execution.view.set_title(title);}execution.view.metadata.extend(prepared.metadata);

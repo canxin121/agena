@@ -236,6 +236,7 @@ fn unique_registered_tool_match(
 /// Runtime context of a tool execution.
 pub struct ToolRuntimeContext {
     pub session_id: Option<i64>,
+    pub acp_scope: bool,
     pub call_id: Option<i64>,
     pub prepared_shell_command: Option<PreparedShellCommand>,
     /// Exact assistant tool receipt for durable child work created by this
@@ -251,6 +252,7 @@ impl std::fmt::Debug for ToolRuntimeContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolRuntimeContext")
             .field("session_id", &self.session_id)
+            .field("acp_scope", &self.acp_scope)
             .field("call_id", &self.call_id)
             .field("prepared_shell_command", &self.prepared_shell_command)
             .field("launch_provenance", &self.launch_provenance)

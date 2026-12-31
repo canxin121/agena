@@ -57,6 +57,7 @@ impl PersistedOwner {
             } => ContextOwner::Session(BrowserOwner {
                 workspace: workspace.clone(),
                 session_id: *session_id,
+                acp_scope: false,
             }),
             Self::Workspace { workspace } => ContextOwner::Workspace(workspace.clone()),
             Self::Bot { bot_id } => ContextOwner::Bot(*bot_id),

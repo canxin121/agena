@@ -591,10 +591,12 @@ impl BrowserSessions {
                     last_actor: Mutex::new(BrowserOwner {
                         workspace: PathBuf::new(),
                         session_id: None,
+                        acp_scope: false,
                     }),
                     owner: BrowserOwner {
                         workspace: PathBuf::new(),
                         session_id: None,
+                        acp_scope: false,
                     },
                     opener_id: None,
                     context: browser_context.clone(),

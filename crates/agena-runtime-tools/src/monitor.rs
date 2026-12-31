@@ -523,6 +523,7 @@ impl MonitorState {
             exit_code: inner.exit_code,
             completion_reason: inner.completion_reason.clone(),
             owner_session_id: self.owner.as_ref().and_then(|owner| owner.session_id),
+            owner_acp_scope: self.owner.as_ref().is_some_and(|owner| owner.acp_scope),
         }
     }
 }
@@ -1803,6 +1804,7 @@ mod waiter_replay_tests {
             owner: Some(TerminalOwner {
                 workspace: dir.path().to_path_buf(),
                 session_id: Some(1),
+                acp_scope: false,
             }),
             process_id: None,
             command: "sleep 0.1; echo hello_after_cancel".to_owned(),

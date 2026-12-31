@@ -864,6 +864,7 @@ mod tests {
         let caller = BrowserOwner {
             workspace: PathBuf::from("/same-workspace"),
             session_id: Some(1),
+            acp_scope: false,
         };
         let sibling = BrowserOwner {
             session_id: Some(2),

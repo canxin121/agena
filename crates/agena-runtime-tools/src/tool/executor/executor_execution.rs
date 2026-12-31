@@ -285,6 +285,7 @@ impl ToolExecutor {
             invocation,
             crate::tool::ToolRuntimeContext {
                 session_id: (session_id > 0).then_some(session_id),
+                acp_scope: false,
                 call_id: (call_id >= 0).then_some(call_id),
                 prepared_shell_command,
                 launch_provenance,

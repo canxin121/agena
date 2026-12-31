@@ -562,6 +562,7 @@ pub(super) fn browser_owner(context: &ToolInvokeContext<'_>) -> SdkResult<Browse
                 .map_err(|error| PluginError::internal_error(&error))?
         },
         session_id: Some(context.session_id),
+            acp_scope: false,
     })
 }
 

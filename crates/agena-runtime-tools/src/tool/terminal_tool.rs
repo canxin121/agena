@@ -56,11 +56,13 @@ pub(super) async fn blocking<T: Send + 'static>(
 pub(super) fn owner(
     executor: &ToolExecutor,
     session_id: Option<i64>,
+    acp_scope: bool,
 ) -> Result<TerminalOwner, ToolError> {
     if executor.is_global() {
         return Ok(TerminalOwner {
             workspace: PathBuf::new(),
             session_id,
+            acp_scope,
         });
     }
     let workspace = std::fs::canonicalize(executor.workspace_root()).map_err(|error| {
@@ -69,6 +71,7 @@ pub(super) fn owner(
     Ok(TerminalOwner {
         workspace,
         session_id,
+        acp_scope,
     })
 }
 
@@ -158,9 +161,10 @@ pub(super) fn execute(
     executor: &ToolExecutor,
     input: &ShellToolInput,
     session_id: Option<i64>,
+    acp_scope: bool,
     cancel: &CancellationToken,
 ) -> Result<ToolPayloadExecution, ToolError> {
-    let owner = owner(executor, session_id)?;
+    let owner = owner(executor, session_id, acp_scope)?;
     let terminals = registry(executor)?;
     let (action, read, include_screen) = match input {
         ShellToolInput::Read { input } => (

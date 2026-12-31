@@ -682,6 +682,7 @@ impl SessionManager {
                 &invocation,
                 crate::tool::ToolRuntimeContext {
                     session_id: Some(session),
+                    acp_scope: self.is_acp_scope(),
                     call_id: Some(call),
                     prepared_shell_command: shell,
                     launch_provenance: None,
@@ -796,6 +797,7 @@ impl crate::SessionToolExecutionService for SessionManager {
                     &invocation,
                     crate::tool::ToolRuntimeContext {
                         session_id: Some(id),
+                        acp_scope: self.is_acp_scope(),
                         call_id: None,
                         prepared_shell_command: shell,
                         launch_provenance: None,

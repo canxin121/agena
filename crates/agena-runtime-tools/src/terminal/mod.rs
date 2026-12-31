@@ -38,6 +38,7 @@ const MAX_WAIT_MS: u64 = 30_000;
 pub struct TerminalOwner {
     pub workspace: PathBuf,
     pub session_id: Option<i64>,
+    pub acp_scope: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -665,6 +666,7 @@ mod execution_policy_tests {
         let owner = TerminalOwner {
             workspace: workspace.path().to_owned(),
             session_id: Some(1),
+            acp_scope: false,
         };
         let params = TerminalStartParams {
             output: None,
@@ -725,6 +727,7 @@ mod execution_policy_tests {
         let owner = TerminalOwner {
             workspace: workspace.path().to_owned(),
             session_id: None,
+            acp_scope: false,
         };
         let params = TerminalStartParams {
             output: None,
@@ -826,6 +829,7 @@ mod execution_policy_tests {
             owner: TerminalOwner {
                 workspace: fixture.path().to_owned(),
                 session_id: Some(session.get()),
+                acp_scope: false,
             },
             command: Vec::new(),
             display_command: String::new(),
@@ -896,6 +900,7 @@ mod execution_policy_tests {
         let owner = TerminalOwner {
             workspace: std::env::temp_dir(),
             session_id: Some(42),
+            acp_scope: false,
         };
         let params = TerminalStartParams {
             output: None,

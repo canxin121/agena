@@ -73,7 +73,7 @@ pub(crate) fn execute(
         )),
         ShellToolInput::List {} => {
             let registry = process_registry(executor)?;
-            let owner = super::terminal_tool::owner(executor, context.session_id)?;
+            let owner = super::terminal_tool::owner(executor, context.session_id, context.acp_scope)?;
             Ok(render_list(
                 registry
                     .list()
@@ -94,7 +94,7 @@ pub(crate) fn execute(
                 ));
             };
             let registry = process_registry(executor)?;
-            let owner = super::terminal_tool::owner(executor, context.session_id)?;
+            let owner = super::terminal_tool::owner(executor, context.session_id, context.acp_scope)?;
             if !registry.is_owned(process_id, &owner) {
                 return Err(into_tool_error(MonitorError::NotFound(process_id.clone())));
             }
@@ -107,6 +107,7 @@ pub(crate) fn execute(
             executor,
             input,
             context.session_id,
+            context.acp_scope,
             &read.process_id,
             crate::ProcessReadOptions {
                 since_seq: read.since_seq,
@@ -120,7 +121,7 @@ pub(crate) fn execute(
         ),
         ShellToolInput::Stop { process_id } => {
             let registry = process_registry(executor)?;
-            let owner = super::terminal_tool::owner(executor, context.session_id)?;
+            let owner = super::terminal_tool::owner(executor, context.session_id, context.acp_scope)?;
             if !registry.is_owned(process_id, &owner) {
                 return Err(into_tool_error(MonitorError::NotFound(process_id.clone())));
             }
@@ -128,7 +129,7 @@ pub(crate) fn execute(
                 .terminals()
                 .is_some_and(|terminals| terminals.contains(process_id))
             {
-                return super::terminal_tool::execute(executor, input, context.session_id, cancel);
+                return super::terminal_tool::execute(executor, input, context.session_id, context.acp_scope, cancel);
             }
             let stopped = registry
                 .stop(process_id.as_str())
@@ -138,7 +139,7 @@ pub(crate) fn execute(
         ShellToolInput::Write { .. }
         | ShellToolInput::Resize { .. }
         | ShellToolInput::Signal { .. } => {
-            super::terminal_tool::execute(executor, input, context.session_id, cancel)
+            super::terminal_tool::execute(executor, input, context.session_id, context.acp_scope, cancel)
         }
     }
 }
@@ -328,13 +329,14 @@ async fn execute_managed_launch_async(
     let activity_context = context.clone();
     let ToolRuntimeContext {
         session_id,
+        acp_scope,
         call_id,
         prepared_shell_command,
         ..
     } = context;
     let reserved_process_id = session_id
         .zip(call_id)
-        .map(|(session_id, call_id)| crate::managed_process_id(session_id, call_id));
+        .map(|(session_id, call_id)| crate::managed_process_id_scoped(session_id, call_id, acp_scope));
     let prepared = match prepared_shell_command {
         Some(prepared) => prepared,
         None => {
@@ -369,7 +371,7 @@ async fn execute_managed_launch_async(
     let launch_output = output.clone();
     let result = super::terminal_tool::blocking(executor, false, move |cancel| {
         let _worker_permit = worker_permit;
-        let process_owner = super::terminal_tool::owner(&worker_executor, session_id)?;
+        let process_owner = super::terminal_tool::owner(&worker_executor, session_id, acp_scope)?;
         if let ManagedLaunch::Open(terminal_input) = mode {
             final_cwd.verify_path()?;
             return super::terminal_tool::start_prepared(
@@ -497,13 +499,14 @@ fn read_output(
     executor: &ToolExecutor,
     input: &ShellToolInput,
     session_id: Option<i64>,
+    acp_scope: bool,
     process_id: &str,
     options: crate::ProcessReadOptions,
     include_screen: bool,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<ToolPayloadExecution, ToolError> {
     let registry = process_registry(executor)?;
-    let owner = super::terminal_tool::owner(executor, session_id)?;
+    let owner = super::terminal_tool::owner(executor, session_id, acp_scope)?;
     if !registry.is_owned(process_id, &owner) {
         return Err(into_tool_error(MonitorError::NotFound(process_id.into())));
     }
@@ -511,7 +514,7 @@ fn read_output(
         .terminals()
         .is_some_and(|terminals| terminals.contains(process_id))
     {
-        return super::terminal_tool::execute(executor, input, session_id, cancel);
+        return super::terminal_tool::execute(executor, input, session_id, acp_scope, cancel);
     }
     if include_screen {
         return Err(ToolError::invalid_input(
@@ -542,7 +545,7 @@ async fn execute_wait_async(
 ) -> Result<ToolPayloadExecution, ToolError> {
     executor.ensure_not_cancelled()?;
     let registry = process_registry(executor)?;
-    let owner = super::terminal_tool::owner(executor, context.session_id)?;
+    let owner = super::terminal_tool::owner(executor, context.session_id, context.acp_scope)?;
     if !registry.is_owned(&input.process_id, &owner) {
         return Err(into_tool_error(MonitorError::NotFound(
             input.process_id.clone(),

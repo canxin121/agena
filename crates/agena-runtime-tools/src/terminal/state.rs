@@ -248,6 +248,7 @@ impl State {
             exit_code: inner.exit_code,
             completion_reason: inner.reason.clone(),
             owner_session_id: self.owner.session_id,
+            owner_acp_scope: self.owner.acp_scope,
         }
     }
 

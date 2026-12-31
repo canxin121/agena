@@ -217,6 +217,7 @@ impl ExternalTurn {
         let owner = TerminalOwner {
             workspace: tokio::fs::canonicalize(self.executor.workspace_root()).await?,
             session_id: Some(self.control.session.get()),
+            acp_scope: self.manager.is_acp_scope(),
         };
         let result = self
             .invoke_client_tool(

@@ -115,6 +115,7 @@ async fn terminal_stream_keeps_raw_output_and_final_screen_under_observation() {
     let owner = TerminalOwner {
         workspace: directory.path().to_path_buf(),
         session_id: Some(session.get()),
+        acp_scope: false,
     };
     let params = TerminalStartParams {
         output: Some(output.clone()),

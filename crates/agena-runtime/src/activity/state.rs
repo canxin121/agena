@@ -506,6 +506,8 @@ impl BackgroundCompletionBridge {
         };
         let bridge = self.clone();
         let process_id = summary.process_id.clone();
+        let owner_session_id = summary.owner_session_id;
+        let owner_acp_scope = summary.owner_acp_scope || process_id.starts_with("proc_acp_");
         let status = match summary.status {
             ProcessStatus::Exited => "completed",
             ProcessStatus::TimedOut => "timed_out",
@@ -541,12 +543,15 @@ impl BackgroundCompletionBridge {
             if let Some(flushed) = event_flush {
                 let _ = tokio::time::timeout(Duration::from_secs(2), flushed).await;
             }
-            let Some(session_id) = bridge.resolve_background_session(&process_id).await else {
+            let Some(session_id) = bridge
+                .resolve_background_session(&process_id, owner_session_id, owner_acp_scope)
+                .await
+            else {
                 return;
             };
             // The kernel retains a business delivery; consuming it and
             // queueing an idle continuation is one durable transaction.
-            let result=bridge.deliver_background(session_id,&process_id,format!("process:{process_id}:completion"),
+            let result=bridge.deliver_background(session_id,owner_acp_scope,&process_id,format!("process:{process_id}:completion"),
                 serde_json::json!({"text":summary_line,"kind":"shell","process_id":process_id,"status":status})).await;
             if let Err(error) = &result {
                 tracing::warn!(
@@ -596,16 +601,16 @@ impl BackgroundCompletionBridge {
             },
         );
         drop(routes);
+        let owner_session_id = summary.owner_session_id;
+        let owner_acp_scope = summary.owner_acp_scope || process_id.starts_with("proc_acp_");
         let bridge = self.clone();
         tokio::spawn(async move {
             // Resolve once through the durable index for either launch kind;
             // never query the database or start a new worker for every line.
-            let owner = bridge.resolve_background_session(&process_id).await;
-            let manager = bridge
-                .manager
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            let owner = bridge
+                .resolve_background_session(&process_id, owner_session_id, owner_acp_scope)
+                .await;
+            let manager = bridge.target_manager(owner_acp_scope);
             let (Some(session_id), Some(_manager)) = (owner, manager) else {
                 bridge.ignore_monitor_events(&process_id, generation);
                 return;
@@ -668,7 +673,7 @@ impl BackgroundCompletionBridge {
                         if cancel.is_cancelled() {
                             break;
                         }
-                        match bridge.deliver_background(session_id,&process_id,format!("process:{process_id}:event:{}",tail.last_seq),
+                        match bridge.deliver_background(session_id,owner_acp_scope,&process_id,format!("process:{process_id}:event:{}",tail.last_seq),
                             serde_json::json!({"text":notification.body,"kind":notification.operation_kind,"process_id":process_id,"status":notification.status,"event_seq":tail.last_seq})).await
                         {
                             Ok(()) => {
@@ -724,52 +729,64 @@ impl BackgroundCompletionBridge {
         }
     }
 
-    async fn resolve_background_session(&self, id: &str) -> Option<i64> {
-        let (session, tool) = managed_process_scope(id)?;
+    fn target_manager(&self, owner_acp_scope: bool) -> Option<Arc<SessionManager>> {
         let manager = self
             .manager
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
-        manager
-            .session_kernel()
-            .reader
-            .tool(session, tool)
-            .await
-            .ok()?;
+        if owner_acp_scope {
+            manager.acp_scope()
+        } else {
+            Some(manager)
+        }
+    }
+
+    async fn resolve_background_session(
+        &self,
+        id: &str,
+        owner_session_id: Option<i64>,
+        owner_acp_scope: bool,
+    ) -> Option<i64> {
+        let manager = self.target_manager(owner_acp_scope)?;
+        let kernel = manager.session_kernel();
+        if let Some((session, tool)) = managed_process_scope(id) {
+            if kernel.reader.tool(session, tool).await.is_ok()
+                || kernel.reader.metadata(session).await.is_ok()
+            {
+                return Some(session.get());
+            }
+        }
+        let sid = owner_session_id?;
+        let session = SessionId::try_from(sid).ok()?;
+        kernel.reader.metadata(session).await.ok()?;
         Some(session.get())
     }
 
     async fn deliver_background(
         &self,
         session: i64,
+        owner_acp_scope: bool,
         process: &str,
         key: String,
         mut payload: serde_json::Value,
     ) -> Result<(), crate::AppError> {
         let manager = self
-            .manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .target_manager(owner_acp_scope)
             .ok_or(crate::AppError::Cancelled)?;
-        let (owner, tool) = managed_process_scope(process)
-            .ok_or_else(|| crate::AppError::Config("invalid managed process identity".into()))?;
-        if owner.get() != session {
-            return Err(crate::AppError::Config("background owner mismatch".into()));
-        }
+        let owner = SessionId::try_from(session)
+            .map_err(|_| crate::AppError::Config("invalid background owner session".into()))?;
         let kernel = manager.session_kernel();
-        let tool = kernel
-            .reader
-            .tool(owner, tool)
-            .await
-            .map_err(|e| crate::AppError::Internal(e.to_string()))?;
-        let entry = kernel
-            .reader
-            .entry(owner, tool.entry_id)
-            .await
-            .map_err(|e| crate::AppError::Internal(e.to_string()))?;
-        payload["message_id"] = entry.message_id.get().into();
+        if let Some((scoped_owner, tool_id)) = managed_process_scope(process) {
+            if scoped_owner != owner {
+                return Err(crate::AppError::Config("background owner mismatch".into()));
+            }
+            if let Ok(tool) = kernel.reader.tool(owner, tool_id).await
+                && let Ok(entry) = kernel.reader.entry(owner, tool.entry_id).await
+            {
+                payload["message_id"] = entry.message_id.get().into();
+            }
+        }
         let request = RequestId::new();
         let mut retry = 0u32;
         loop {
@@ -787,7 +804,7 @@ impl BackgroundCompletionBridge {
                 .await
             {
                 Ok(_) => {
-                    let _ = manager.recover_background_deliveries(64).await;
+                    let _ = manager.wake_session_deliveries(owner.get()).await;
                     return Ok(());
                 }
                 Err(error)
@@ -842,8 +859,36 @@ fn background_failure(status: ProcessStatus, fallback: String) -> Failure {
 
 /// Resolve the deterministic launch identity without enumerating processes.
 fn managed_process_scope(id: &str) -> Option<(SessionId, ToolId)> {
-    let mut pieces = id.strip_prefix("proc_")?.split('_');
+    let rest = id
+        .strip_prefix("proc_acp_")
+        .or_else(|| id.strip_prefix("proc_"))?;
+    let mut pieces = rest.split('_');
     let session = SessionId::try_from(pieces.next()?.parse::<i64>().ok()?).ok()?;
     let tool = ToolId::try_from(pieces.next()?.parse::<i64>().ok()?).ok()?;
     pieces.next().is_none().then_some((session, tool))
+}
+
+#[cfg(test)]
+mod background_scope_tests {
+    use super::*;
+
+    #[test]
+    fn managed_process_scope_parses_chat_and_acp_process_ids() {
+        let chat_id = agena_runtime_tools::managed_process_id_scoped(7, 42, false);
+        assert_eq!(chat_id, "proc_7_42");
+        assert_eq!(
+            managed_process_scope(&chat_id),
+            Some((SessionId::try_from(7).unwrap(), ToolId::try_from(42).unwrap()))
+        );
+
+        let acp_id = agena_runtime_tools::managed_process_id_scoped(7, 42, true);
+        assert_eq!(acp_id, "proc_acp_7_42");
+        assert_ne!(chat_id, acp_id);
+        assert_eq!(
+            managed_process_scope(&acp_id),
+            Some((SessionId::try_from(7).unwrap(), ToolId::try_from(42).unwrap()))
+        );
+
+        assert_eq!(managed_process_scope("proc_random_uuid"), None);
+    }
 }

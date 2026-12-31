@@ -107,6 +107,14 @@ pub use monitor::{ReadParams as MonitorReadParams, StartParams as MonitorStartPa
 pub fn managed_process_id(session_id: i64, call_id: i64) -> String {
     format!("proc_{session_id}_{call_id}")
 }
+
+pub fn managed_process_id_scoped(session_id: i64, call_id: i64, acp_scope: bool) -> String {
+    if acp_scope {
+        format!("proc_acp_{session_id}_{call_id}")
+    } else {
+        managed_process_id(session_id, call_id)
+    }
+}
 pub use project_paths::{
     MAX_GENERATED_IMAGE_BYTES, ManagedGeneratedImageArtifact, ManagedGeneratedImageError,
     agena_home_dir, generated_image_artifact_path, generated_media_extension,

@@ -742,10 +742,13 @@ fn extract_background_wakeup(
     {
         return None;
     }
-    let last_non_notice = tail
+    let trailing_notices = match tail
         .iter()
-        .rposition(|entry| !matches!(entry.entry.payload, EntryPayload::Notice { .. }))?;
-    let trailing_notices = &tail[last_non_notice + 1..];
+        .rposition(|entry| !matches!(entry.entry.payload, EntryPayload::Notice { .. }))
+    {
+        Some(last_non_notice) => &tail[last_non_notice + 1..],
+        None => tail,
+    };
     if trailing_notices.is_empty() {
         return None;
     }
@@ -762,9 +765,6 @@ fn extract_background_wakeup(
         else {
             continue;
         };
-        if !matches!(notification.operation_kind.as_str(), "shell" | "monitor") {
-            continue;
-        }
         let op_id = if notification.operation_id.is_empty() {
             "background"
         } else {
@@ -795,7 +795,7 @@ fn extract_background_wakeup(
     }
     Some(format!(
         "<task_notification>\n{}\n</task_notification>\n\
-         Continue the task if follow-up action is needed based on this background terminal event, \
+         Continue the task if follow-up action is needed based on this background event, \
          or concisely report the outcome. Do not treat this as a new user chat message.",
         sections.join("\n\n")
     ))
@@ -1174,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn background_wakeup_ignores_initial_generation_and_non_shell_notices() {
+    fn background_wakeup_ignores_initial_generation_and_accepts_all_system_notices() {
         let exec1_id = ExecutionId::new();
         let non_shell_notice = agena_runtime_contracts::part_content::system_notification_notice_text(
             &agena_runtime_contracts::part_content::SystemNotificationContent {
@@ -1240,7 +1240,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(turn.background_wakeup.is_none());
+        let wakeup = turn
+            .background_wakeup
+            .as_deref()
+            .expect("generation >= 2 should wake on subagent/scheduler system notices");
+        assert!(wakeup.contains("[subagent sub-1 | status: completed]"));
+        assert!(wakeup.contains("Child finished"));
 
         let exec_gen1 = ExecutionView {
             generation: attempt_gen(1),

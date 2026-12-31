@@ -157,6 +157,7 @@ impl SessionManager {
         };
         let runtime_context = crate::tool::ToolRuntimeContext {
             session_id: Some(session),
+            acp_scope: self.is_acp_scope(),
             // A unique negative id: no transcript tool call exists,
             // but managed child processes still need a stable owner.
             call_id: Some(call),

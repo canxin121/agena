@@ -181,6 +181,13 @@ impl SessionManager {
                     })
                     .await
                     .map_err(kernel_error)?;
+                    let manager = self.clone();
+                    let parent_id = parent.get();
+                    tokio::spawn(async move {
+                        if let Err(error) = manager.wake_session_deliveries(parent_id).await {
+                            tracing::debug!(session_id = parent_id, %error, "deferred interrupted agent recovery wakeup");
+                        }
+                    });
                     reconciled += 1;
                 }
             }
@@ -1293,6 +1300,12 @@ impl SessionManager {
                     status: status.as_ref().to_owned(),
                 })
                 .await;
+            let manager = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = manager.wake_session_deliveries(parent).await {
+                    tracing::debug!(session_id = parent, %error, "deferred subagent completion wakeup");
+                }
+            });
         }
         Ok(())
     }
@@ -1366,6 +1379,13 @@ impl SessionManager {
                     status: "failed".into(),
                 })
                 .await;
+            let manager = self.clone();
+            let parent_id = parent.get();
+            tokio::spawn(async move {
+                if let Err(error) = manager.wake_session_deliveries(parent_id).await {
+                    tracing::debug!(session_id = parent_id, %error, "deferred failed subagent wakeup");
+                }
+            });
         }
         Ok(())
     }

@@ -1200,6 +1200,15 @@ elif action not in ('daemon-reload', 'enable', 'disable', 'reset-failed'):
         Ok(std::fs::read(&entries[0])?)
     };
     let unit1 = read_unit()?;
+    let unit1_text = std::str::from_utf8(&unit1)?;
+    ensure!(
+        unit1_text.contains("OOMPolicy=continue\n"),
+        "systemd unit must isolate child OOM kills from tearing down the server: {unit1_text}"
+    );
+    ensure!(
+        unit1_text.contains("TimeoutStopSec=15s\n"),
+        "systemd unit must bound stop timeout: {unit1_text}"
+    );
     let calls_before = std::fs::read_to_string(root.join("manager-calls.jsonl"))?;
 
     for env_case in [

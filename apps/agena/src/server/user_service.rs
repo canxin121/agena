@@ -495,6 +495,12 @@ fn systemd_unit(
     } else {
         format!("{}\n", environment.join("\n"))
     };
+    // Agena launches builds, shells, and tool subprocesses inside its service
+    // cgroup. `OOMPolicy=continue` keeps an OOM-killed child from tearing down
+    // the whole server (if the main `agena` process itself is OOM-killed,
+    // `Restart=on-failure` still restarts it). `TimeoutStopSec=15s` bounds
+    // stop/final-sigterm waits on lingering children while leaving headroom
+    // above the server's 5s HTTP graceful-shutdown window plus runtime drain.
     Ok(format!(
         "[Unit]\n\
 Description=Agena server\n\
@@ -505,7 +511,9 @@ Type=simple\n\
 {environment_block}\
 ExecStart={}\n\
 Restart=on-failure\n\
-RestartSec=2\n\n\
+RestartSec=2\n\
+OOMPolicy=continue\n\
+TimeoutStopSec=15s\n\n\
 [Install]\n\
 WantedBy=default.target\n",
         command.join(" ")
@@ -941,5 +949,7 @@ mod tests {
         )
         .unwrap();
         assert!(unit.contains("Type=simple\nExecStart=\"/usr/bin/agena\" \"server\"\n"));
+        assert!(unit.contains("OOMPolicy=continue\n"));
+        assert!(unit.contains("TimeoutStopSec=15s\n"));
     }
 }

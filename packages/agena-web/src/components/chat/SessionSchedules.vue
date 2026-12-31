@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { RiCalendarScheduleLine } from '@remixicon/vue'
+import { RiCalendarScheduleLine, RiRefreshLine } from '@remixicon/vue'
 import Button from '@/components/ui/Button.vue'
+import IconButton from '@/components/ui/IconButton.vue'
 import SessionChip from './SessionChip.vue'
 import { sessionApiPath } from '@/lib/acpSession'
 import { apiJson, apiResponse } from '@/lib/api'
@@ -30,12 +31,16 @@ type Schedule = {
   last_run?: { status: string; failure?: { user?: { fallback?: string } } }
 }
 
+const READ_TIMEOUT_MS = 30_000
+const MUTATION_TIMEOUT_MS = 15_000
+
 const props = defineProps<{ sessionId: string }>()
 const { t, locale } = useI18n()
 const pane = useWorkspacePaneContext()
 const open = defineModel<boolean>('open', { default: false })
 const schedules = ref<Schedule[]>()
 const error = ref('')
+const loading = ref(false)
 const pending = ref('')
 const limit = ref(20)
 const visibility = useDocumentVisibility()
@@ -43,10 +48,21 @@ const enabled = computed(() => visibility.value !== 'hidden' && (pane?.isVisible
 const endpoint = computed(() => `${sessionApiPath(props.sessionId)}/schedules`)
 const resource = computed(() => `session:${props.sessionId}:schedules`)
 const lifecycle = new AbortController()
+let activeRead: AbortController | null = null
 let mutation = 0
 
 function date(value: string) {
   return new Date(value).toLocaleString(locale.value)
+}
+
+function formatError(cause: unknown): string {
+  if (cause instanceof DOMException && cause.name === 'TimeoutError') return t('errors.resource.requestTimedOut')
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+function abortActiveRead() {
+  activeRead?.abort()
+  activeRead = null
 }
 
 const title = computed(() => t('chat.operations.schedules'))
@@ -63,42 +79,79 @@ const caption = computed(() => {
   return ''
 })
 
-const reader = createRevalidator(
-  async () => {
-    const activeResource = resource.value
-    const activeEndpoint = endpoint.value
-    const scope = captureResourceObservation(activeResource).scope
-    const revision = mutation
-    try {
-      const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)])
-      if (schedules.value) await checkResourceVersions([activeResource], signal)
-      const rows = await conditionalJson<Schedule[]>(activeResource, activeEndpoint, { signal })
-      if (!signal.aborted && scope === captureResourceObservation(activeResource).scope && revision === mutation) {
-        schedules.value = rows
-        error.value = ''
-      }
-    } catch (cause) {
-      if (!lifecycle.signal.aborted) error.value = cause instanceof Error ? cause.message : String(cause)
-      throw cause
+async function loadSchedules(force = false) {
+  const activeResource = resource.value
+  const activeEndpoint = endpoint.value
+  const scope = captureResourceObservation(activeResource).scope
+  const revision = mutation
+  const controller = new AbortController()
+  abortActiveRead()
+  activeRead = controller
+  loading.value = true
+  try {
+    const signal = AbortSignal.any([lifecycle.signal, controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)])
+    if (schedules.value && !force) await checkResourceVersions([activeResource], signal)
+    const rows = await conditionalJson<Schedule[]>(activeResource, activeEndpoint, { signal }, force)
+    if (
+      !signal.aborted &&
+      activeResource === resource.value &&
+      scope === captureResourceObservation(activeResource).scope &&
+      revision === mutation
+    ) {
+      schedules.value = rows
+      error.value = ''
     }
-  },
-  { intervalMs: 500, retryMs: 5000, enabled: () => enabled.value && !pending.value },
-)
+  } catch (cause) {
+    if (
+      !lifecycle.signal.aborted &&
+      !controller.signal.aborted &&
+      activeResource === resource.value &&
+      scope === captureResourceObservation(activeResource).scope
+    ) {
+      error.value = formatError(cause)
+    }
+    throw cause
+  } finally {
+    if (activeRead === controller) {
+      activeRead = null
+      loading.value = false
+    }
+  }
+}
+
+const reader = createRevalidator(() => loadSchedules(false), {
+  intervalMs: 500,
+  retryMs: 5000,
+  enabled: () => enabled.value && !pending.value,
+})
+
+function refreshNow() {
+  if (!enabled.value || pending.value) return
+  error.value = ''
+  void loadSchedules(true).catch(() => {})
+}
+
 watch(
   [enabled, resource],
   ([value, activeResource], [, previousResource], cleanup) => {
+    abortActiveRead()
     if (previousResource && previousResource !== activeResource) {
       schedules.value = undefined
       error.value = ''
     }
-    if (!value) return
+    if (!value) {
+      reader.pause()
+      return
+    }
     cleanup(subscribeResource(activeResource, () => reader.invalidate(100)))
     reader.invalidate(0)
   },
   { immediate: true },
 )
 watch(open, (value) => {
-  if (value) reader.invalidate(0)
+  if (!value) return
+  if (error.value) refreshNow()
+  else reader.invalidate(0)
 })
 
 async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete') {
@@ -111,7 +164,7 @@ async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete')
   const scope = captureResourceObservation(activeResource).scope
   try {
     const url = `${activeEndpoint}/${encodeURIComponent(schedule.id)}`
-    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)])
+    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(MUTATION_TIMEOUT_MS)])
     if (action === 'delete') {
       await apiResponse(url, { method: 'DELETE', signal })
       if (!signal.aborted && scope === captureResourceObservation(activeResource).scope) {
@@ -131,7 +184,7 @@ async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete')
     }
     if (scope === captureResourceObservation(activeResource).scope) invalidateResources([activeResource], 'mutation')
   } catch (cause) {
-    if (!lifecycle.signal.aborted) error.value = cause instanceof Error ? cause.message : String(cause)
+    if (!lifecycle.signal.aborted) error.value = formatError(cause)
   } finally {
     pending.value = ''
     reader.invalidate(250)
@@ -139,6 +192,7 @@ async function change(schedule: Schedule, action: 'pause' | 'resume' | 'delete')
 }
 
 onBeforeUnmount(() => {
+  abortActiveRead()
   lifecycle.abort()
   reader.dispose()
 })
@@ -146,7 +200,7 @@ onBeforeUnmount(() => {
 
 <template>
   <SessionChip
-    v-if="open || schedules?.length || error"
+    v-if="open || Boolean(schedules?.length)"
     :title="title"
     :label="label"
     :hint="[label, caption].filter(Boolean).join(' · ')"
@@ -156,6 +210,17 @@ onBeforeUnmount(() => {
   >
     <template #icon>
       <RiCalendarScheduleLine class="h-3 w-3 shrink-0" aria-hidden="true" />
+    </template>
+    <template #actions>
+      <IconButton
+        class="h-7 w-7"
+        :tooltip="t('common.refresh')"
+        :aria-label="t('common.refresh')"
+        :disabled="loading || Boolean(pending)"
+        @click="refreshNow()"
+      >
+        <RiRefreshLine class="h-3.5 w-3.5" />
+      </IconButton>
     </template>
     <div class="space-y-2 text-xs">
       <p v-if="error" class="text-destructive" role="alert">{{ error }}</p>

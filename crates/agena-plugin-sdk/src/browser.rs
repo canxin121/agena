@@ -137,9 +137,10 @@ pub enum BrowserControlCommand {
         #[serde(default)]
         thumbnail: bool,
     },
-    /// Acquire exclusive human control of `page_id`.
+    /// Acquire exclusive human control of the browser (all contexts globally, or one session's context).
     TakeControl {
-        page_id: String,
+        #[serde(default)]
+        page_id: Option<String>,
     },
     /// Inject input events into `page_id` using an acquired `control_id`.
     Input {
@@ -150,6 +151,7 @@ pub enum BrowserControlCommand {
     /// Release human control and optionally focus `page_id`.
     ReturnControl {
         control_id: String,
+        #[serde(default)]
         page_id: Option<String>,
     },
     /// Close the active control session identified by `control_id`.

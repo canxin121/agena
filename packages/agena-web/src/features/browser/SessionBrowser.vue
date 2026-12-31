@@ -44,7 +44,6 @@ let sending: Promise<void> | undefined
 let inputTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let controlRevision = 0
-let inputFailures = 0
 const knownTabIds = new Set<string>()
 
 function controlKey(sessionId: string) {
@@ -235,7 +234,6 @@ function sendInputBatch() {
     .then(() => {})
     .catch((cause) => {
       if (current === generation) {
-        ++inputFailures
         error.value = message(cause)
         resetInputs()
       }
@@ -329,14 +327,14 @@ async function endControl(discard: boolean) {
   ++controlRevision
   error.value = ''
   try {
-    const failures = inputFailures
+    resetInputs()
     await flushInputs()
-    if (version !== authVersion.value || current !== generation || (!discard && inputFailures !== failures)) return
+    if (version !== authVersion.value || current !== generation) return
     await browserCommand(
       sid,
       discard
         ? { kind: 'close', control_id: control }
-        : { kind: 'return_control', control_id: control, page_id: pageId.value },
+        : { kind: 'return_control', control_id: control, page_id: pageId.value || undefined },
     )
     if (version !== authVersion.value) return
     ++controlRevision
@@ -352,7 +350,21 @@ async function endControl(discard: boolean) {
       await answerRequest()
     }
   } catch (cause) {
-    if (current === generation) error.value = message(cause)
+    if (current === generation) {
+      error.value = message(cause)
+      try {
+        const latest = await readBrowserState(sid, new AbortController().signal)
+        if (current === generation && version === authVersion.value && !latest.human_control) {
+          controlBySession.delete(key)
+          saveControls()
+          controlId.value = ''
+          state.value = latest
+          error.value = ''
+        }
+      } catch {
+        // Keep the original handback error visible if state refresh also fails.
+      }
+    }
   } finally {
     if (current === generation) busy.value = false
   }

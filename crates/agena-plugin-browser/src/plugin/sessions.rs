@@ -62,6 +62,7 @@ pub(super) struct BrowserSessions {
     context_creation: Arc<Mutex<()>>,
     recent_frame: Mutex<Option<handoff::RecentFrame>>,
     pub(super) content: Mutex<super::browser_tools::ContentCache>,
+    global_control: Arc<handoff::Control>,
     controls: std::sync::Mutex<BTreeMap<i64, std::sync::Weak<handoff::Control>>>,
     tab_events: TabEventBus,
 }
@@ -648,7 +649,7 @@ impl BrowserPlugin {
         target: &str,
         download: bool,
     ) -> SdkResult<BrowserAccess> {
-        let control = handoff::agent_access(self.browser_state.control(context.session_id)).await?;
+        let control = self.browser_state.agent_access(context.session_id).await?;
         let caller = browser_owner(context)?;
         let page = self.visible_page(&caller, target).await?;
         let lease = page.context.lease()?;
@@ -823,7 +824,7 @@ impl BrowserPlugin {
         deadline: &Deadline,
     ) -> SdkResult<ToolInvokeOutput> {
         let control = self.browser_state.control(context.session_id);
-        let agent_access = handoff::agent_access(control.clone()).await?;
+        let agent_access = self.browser_state.agent_access(context.session_id).await?;
         let owner = browser_owner(context)?;
         let target = managed_preview::open_target(input)?;
         let selected = if let Some(id) = input.context_id.as_deref() {
@@ -857,7 +858,7 @@ impl BrowserPlugin {
         };
         self.validate_browser_destination(preview.as_ref(), &url)
             .await?;
-        self.ensure_browser_controller(&agent_access).await?;
+        self.ensure_browser_controller(agent_access.session()).await?;
         let host = self.browser_state.activity_host(&self.state()?.host);
         let browser_context = match selected {
             Some(context) => context,
@@ -1022,9 +1023,7 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         context_id: Option<&str>,
     ) -> SdkResult<ToolInvokeOutput> {
-        let control = self.browser_state.control(context.session_id);
-        let control = control.read().await;
-        if let Some(status) = control.waiting_status() {
+        if let Some(status) = self.browser_state.waiting_status(context.session_id).await {
             return Ok(browser_output(
                 "List browser pages",
                 status.into(),
@@ -1118,8 +1117,7 @@ impl BrowserPlugin {
         context: &ToolInvokeContext<'_>,
         id: &str,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _control =
-            handoff::agent_access(self.browser_state.control(context.session_id)).await?;
+        let _control = self.browser_state.agent_access(context.session_id).await?;
         let page = self.visible_page(&browser_owner(context)?, id).await?;
         let _lease = self.browser_state.lease()?;
         let _context = page.context.access()?;
@@ -1153,8 +1151,7 @@ impl BrowserPlugin {
         &self,
         context: &ToolInvokeContext<'_>,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _control =
-            handoff::agent_access(self.browser_state.control(context.session_id)).await?;
+        let _control = self.browser_state.agent_access(context.session_id).await?;
         let owner = browser_owner(context)?;
         let _lease = self.browser_state.lease()?;
         let host = self.browser_state.activity_host(&self.state()?.host);

@@ -197,7 +197,7 @@ impl BrowserSessions {
                             }
                             BrowserStreamClientMessage::Subscribe {
                                 page_id,
-                                control_id: _,
+                                control_id,
                                 max_width,
                                 max_height,
                                 quality,
@@ -206,10 +206,36 @@ impl BrowserSessions {
                                 if let Some(prev) = active.take() {
                                     stop_screencast(&prev.page).await;
                                 }
+                                if session_id != 0
+                                    && self.global_control.read().await.human_active()
+                                {
+                                    let _ = event_tx
+                                        .send(BrowserStreamServerEvent::Error {
+                                            message: super::control_denied().to_string(),
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 let control = self.control(session_id);
                                 let page = {
                                     let guard = control.read().await;
-                                    self.operator_page(session_id, &page_id, &guard).await
+                                    if guard.human_active()
+                                        && let Err(err) =
+                                            guard.check_id(control_id.as_deref().unwrap_or_default(), true)
+                                    {
+                                        Err(err)
+                                    } else {
+                                        let page = self.operator_page(session_id, &page_id, &guard).await;
+                                        match page {
+                                            Ok(page)
+                                                if !guard.human_active()
+                                                    && page.context.is_exclusive_locked() =>
+                                            {
+                                                Err(super::control_denied())
+                                            }
+                                            other => other,
+                                        }
+                                    }
                                 };
                                 let page = match page {
                                     Ok(p) => p,
@@ -347,6 +373,11 @@ impl BrowserSessions {
                                 control_id,
                                 events,
                             } => {
+                                if session_id != 0
+                                    && self.global_control.read().await.human_active()
+                                {
+                                    continue;
+                                }
                                 let control = self.control(session_id);
                                 let guard = control.read().await;
                                 let Ok(human) = guard.check_id(&control_id, true) else {

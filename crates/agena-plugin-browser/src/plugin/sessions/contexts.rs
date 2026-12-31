@@ -79,7 +79,7 @@ pub(in crate::plugin) struct BrowserContext {
 }
 
 impl BrowserContext {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         !self.is_retiring() && !self.root.is_closed()
     }
 
@@ -155,13 +155,6 @@ impl BrowserContext {
 
     pub(super) fn is_persistent(&self) -> bool {
         self.persistent
-    }
-
-    pub(super) fn matches_target_context(&self, info: &Value) -> bool {
-        match self.cdp_context_id.as_deref() {
-            Some(cdp_id) => info["browserContextId"].as_str() == Some(cdp_id),
-            None => true,
-        }
     }
 
     pub(super) fn lease(&self) -> SdkResult<ChromeLease> {
@@ -511,7 +504,22 @@ impl BrowserSessions {
         host: Arc<dyn HostClient>,
         message: &'static str,
     ) -> SdkResult<Vec<String>> {
-        let closed_pages = if let Ok(context) = self.live_context(id).await {
+        self.delete_context_by_id_with_guard(id, None, host, message)
+            .await
+    }
+
+    pub(super) async fn delete_context_by_id_with_guard(
+        self: &Arc<Self>,
+        id: &str,
+        exclusive_guard: Option<(Arc<BrowserContext>, OwnedRwLockWriteGuard<()>)>,
+        host: Arc<dyn HostClient>,
+        message: &'static str,
+    ) -> SdkResult<Vec<String>> {
+        let closed_pages = if let Some((context, guard)) = exclusive_guard {
+            self.retire_context(context, guard, host, message)
+                .await
+                .map_err(|error| PluginError::internal_error(&error))??
+        } else if let Ok(context) = self.live_context(id).await {
             self.close_context(context, host, message).await?
         } else if self.persisted_record(id).is_some() {
             Vec::new()
@@ -1010,7 +1018,7 @@ impl BrowserPlugin {
         call: &ToolInvokeContext<'_>,
         input: &BrowserContextCreateInput,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _control = handoff::agent_access(self.browser_state.control(call.session_id)).await?;
+        let _control = self.browser_state.agent_access(call.session_id).await?;
         let caller = browser_owner(call)?;
         let owner = match input.scope {
             BrowserContextScope::Session => ContextOwner::Session(caller),
@@ -1090,7 +1098,7 @@ impl BrowserPlugin {
         call: &ToolInvokeContext<'_>,
         id: &str,
     ) -> SdkResult<ToolInvokeOutput> {
-        let _control = handoff::agent_access(self.browser_state.control(call.session_id)).await?;
+        let _control = self.browser_state.agent_access(call.session_id).await?;
         let caller = browser_owner(call)?;
         if let Ok(context) = self.browser_state.live_context(id).await {
             if !self.can_access_context(&caller, &context).await? {

@@ -58,7 +58,6 @@ const busy = ref(false)
 const error = ref('')
 const previewError = ref('')
 const controlId = ref('')
-const controlledContextId = ref('')
 const authVersion = ref(readServerAuthTokenVersion())
 
 let inputQueue: BrowserInput[] = []
@@ -67,11 +66,10 @@ let inputTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let controlRevision = 0
 let overviewRevision = 0
-let inputFailures = 0
 const knownTabIds = new Set<string>()
 
 const GLOBAL_CONTROL_KEY = () => `${apiUrl('/')}#global`
-const GLOBAL_CONTROL_CONTEXT_KEY = () => `${apiUrl('/')}#global-context`
+const LEGACY_GLOBAL_CONTROL_CONTEXT_KEY = () => `${apiUrl('/')}#global-context`
 
 function loadSavedValue(key: string): string {
   try {
@@ -86,7 +84,7 @@ function loadSavedValue(key: string): string {
   return ''
 }
 
-function saveGlobalControl(nextId: string, nextContextId: string) {
+function saveGlobalControl(nextId: string) {
   try {
     const saved: unknown = JSON.parse(sessionStorage.getItem(sessionStorageKeys.browser.control) || '[]')
     const map = new Map<string, string>()
@@ -99,8 +97,7 @@ function saveGlobalControl(nextId: string, nextContextId: string) {
     }
     if (nextId) map.set(GLOBAL_CONTROL_KEY(), nextId)
     else map.delete(GLOBAL_CONTROL_KEY())
-    if (nextId && nextContextId) map.set(GLOBAL_CONTROL_CONTEXT_KEY(), nextContextId)
-    else map.delete(GLOBAL_CONTROL_CONTEXT_KEY())
+    map.delete(LEGACY_GLOBAL_CONTROL_CONTEXT_KEY())
     sessionStorage.setItem(sessionStorageKeys.browser.control, JSON.stringify([...map]))
   } catch {
     // ignore storage failures
@@ -108,7 +105,6 @@ function saveGlobalControl(nextId: string, nextContextId: string) {
 }
 
 controlId.value = loadSavedValue(GLOBAL_CONTROL_KEY())
-controlledContextId.value = controlId.value ? loadSavedValue(GLOBAL_CONTROL_CONTEXT_KEY()) : ''
 
 const allTabs = computed<Array<{ context: BrowserContextSummary; tab: BrowserContextTab }>>(() => {
   const out: Array<{ context: BrowserContextSummary; tab: BrowserContextTab }> = []
@@ -142,15 +138,14 @@ watch(
   },
   { immediate: true },
 )
-const hasControlForSelectedContext = computed(
+const hasGlobalControl = computed(() => Boolean(controlId.value))
+const controlledByOtherView = computed(
   () =>
-    Boolean(controlId.value && selectedContext.value) &&
-    (!controlledContextId.value || controlledContextId.value === selectedContext.value?.context_id),
+    !hasGlobalControl.value &&
+    Boolean(overview.value?.human_control || overview.value?.contexts.some((ctx) => ctx.human_control)),
 )
-const controllingDifferentContext = computed(
-  () =>
-    Boolean(controlId.value && controlledContextId.value && selectedContext.value) &&
-    controlledContextId.value !== selectedContext.value?.context_id,
+const selectedContextControlledByOther = computed(
+  () => !hasGlobalControl.value && Boolean(selectedContext.value?.human_control),
 )
 const isBlankTab = computed(() => {
   if (!selectedPageId.value || !selectedTab.value) return false
@@ -158,7 +153,7 @@ const isBlankTab = computed(() => {
   return url === 'about:blank' && !frame.value?.origin
 })
 const canInput = computed(
-  () => Boolean(hasControlForSelectedContext.value && selectedPageId.value && frame.value) && !busy.value,
+  () => Boolean(hasGlobalControl.value && selectedPageId.value && frame.value) && !busy.value,
 )
 
 function resetInputs() {
@@ -201,22 +196,33 @@ async function fetchOverview(signal?: AbortSignal) {
     knownTabIds.clear()
     for (const tab of nextTabs) knownTabIds.add(tab.page_id)
     overview.value = result
-    if (!nextTabs.some((tab) => tab.page_id === selectedPageId.value)) {
-      selectedPageId.value = nextTabs[0]?.page_id || ''
+    if (selectedContextId.value && !result.contexts.some((ctx) => ctx.context_id === selectedContextId.value)) {
+      selectedContextId.value = ''
+    }
+    if (selectedPageId.value && !nextTabs.some((tab) => tab.page_id === selectedPageId.value)) {
+      const sameContext = selectedContextId.value
+        ? result.contexts.find((ctx) => ctx.context_id === selectedContextId.value)
+        : undefined
+      if (sameContext) {
+        selectedPageId.value = sameContext.tabs[0]?.page_id || ''
+      } else {
+        selectedPageId.value = nextTabs[0]?.page_id || ''
+        if (selectedPageId.value) {
+          const ownerCtx = result.contexts.find((ctx) => ctx.tabs.some((tab) => tab.page_id === selectedPageId.value))
+          if (ownerCtx) selectedContextId.value = ownerCtx.context_id
+        }
+      }
+    } else if (!selectedPageId.value && !selectedContextId.value && nextTabs.length > 0) {
+      selectedPageId.value = nextTabs[0]!.page_id
+      const ownerCtx = result.contexts.find((ctx) => ctx.tabs.some((tab) => tab.page_id === selectedPageId.value))
+      if (ownerCtx) selectedContextId.value = ownerCtx.context_id
     } else if (popupPageId) {
       void selectPage(popupPageId)
     }
     if (!result.human_control && !busy.value && controlId.value) {
-      saveGlobalControl('', '')
+      saveGlobalControl('')
       controlId.value = ''
-      controlledContextId.value = ''
       resetInputs()
-    } else if (result.human_control && controlId.value && !controlledContextId.value) {
-      const controlled = result.contexts.filter((ctx) => ctx.human_control)
-      if (controlled.length === 1) {
-        controlledContextId.value = controlled[0].context_id
-        saveGlobalControl(controlId.value, controlledContextId.value)
-      }
     }
     if (nextTabs.length === 0) previewError.value = ''
   } catch (cause) {
@@ -232,9 +238,8 @@ watchEffect((cleanup) => {
       ++generation
       ++overviewRevision
       knownTabIds.clear()
-      saveGlobalControl('', '')
+      saveGlobalControl('')
       controlId.value = ''
-      controlledContextId.value = ''
       frame.value = null
       overview.value = undefined
       error.value = ''
@@ -345,10 +350,9 @@ function closeStreamClient() {
 
 function subscribeActivePage() {
   const page = selectedPageId.value
-  if (!viewing.value || !page || controllingDifferentContext.value) return
-  if (selectedContext.value?.human_control && !hasControlForSelectedContext.value) return
+  if (!viewing.value || !page || selectedContextControlledByOther.value) return
   const client = ensureStreamClient()
-  const ownControl = hasControlForSelectedContext.value
+  const ownControl = hasGlobalControl.value
   const profile = resolveStreamProfile(ownControl)
   client.subscribe({
     pageId: page,
@@ -364,7 +368,7 @@ function handleViewportResize(size: { width: number; height: number }) {
   const w = Math.max(360, Math.min(1920, Math.round(size.width)))
   const h = Math.max(240, Math.min(1200, Math.round(size.height)))
   viewportSize.value = { width: w, height: h }
-  if (streamClient?.isOpen && selectedPageId.value && !controllingDifferentContext.value) {
+  if (streamClient?.isOpen && selectedPageId.value && !selectedContextControlledByOther.value) {
     streamClient.resize(selectedPageId.value, w, h)
   }
 }
@@ -374,7 +378,7 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  [viewing, authVersion, hasControlForSelectedContext],
+  [viewing, authVersion, hasGlobalControl],
   ([open, , controlling], _, cleanup) => {
     if (!open) {
       closeStreamClient()
@@ -390,19 +394,11 @@ watch(authVersion, () => {
 })
 
 watch(
-  [
-    viewing,
-    selectedPageId,
-    controlId,
-    hasControlForSelectedContext,
-    controllingDifferentContext,
-    () => selectedContext.value?.human_control,
-    authVersion,
-  ],
-  ([open, page, _control, ownControl, otherContextControlled, ctxHuman]) => {
+  [viewing, selectedPageId, controlId, hasGlobalControl, selectedContextControlledByOther, authVersion],
+  ([open, page, _control, _ownControl, blockedByOther]) => {
     frame.value = null
     previewError.value = ''
-    if (!open || !page || otherContextControlled || (ctxHuman && !ownControl)) return
+    if (!open || !page || blockedByOther) return
     subscribeActivePage()
   },
   { immediate: true },
@@ -444,7 +440,6 @@ function sendInputBatch() {
     .then(() => {})
     .catch((cause) => {
       if (current === generation) {
-        ++inputFailures
         error.value = formatError(cause)
         resetInputs()
       }
@@ -484,26 +479,26 @@ async function selectPage(pageId: string) {
   await flushInputs()
   if (current === generation) {
     error.value = ''
+    const match = allTabs.value.find((entry) => entry.tab.page_id === pageId)
+    if (match) selectedContextId.value = match.context.context_id
     selectedPageId.value = pageId
   }
 }
 
 async function takeControl() {
-  if (!selectedPageId.value || busy.value) return
-  const targetContextId = selectedContext.value?.context_id || ''
+  if (busy.value || hasGlobalControl.value || controlledByOtherView.value) return
   const version = authVersion.value
   const current = generation
   busy.value = true
   ++controlRevision
   error.value = ''
   try {
-    const result = await globalBrowserCommand({ kind: 'take_control', page_id: selectedPageId.value })
+    const result = await globalBrowserCommand({ kind: 'take_control' })
     if (result.kind !== 'control' || version !== authVersion.value) return
     ++controlRevision
-    saveGlobalControl(result.control_id, targetContextId)
+    saveGlobalControl(result.control_id)
     if (current === generation) {
       controlId.value = result.control_id
-      controlledContextId.value = targetContextId
       await fetchOverview()
     }
   } catch (cause) {
@@ -513,7 +508,7 @@ async function takeControl() {
   }
 }
 
-async function endControl(discard: boolean) {
+async function returnControl() {
   const control = controlId.value
   if (!control || busy.value) return
   const version = authVersion.value
@@ -522,35 +517,28 @@ async function endControl(discard: boolean) {
   ++controlRevision
   error.value = ''
   try {
-    const failures = inputFailures
+    resetInputs()
     await flushInputs()
-    if (version !== authVersion.value || current !== generation || (!discard && inputFailures !== failures)) return
-    const controlledTab =
-      allTabs.value.find(
-        (entry) =>
-          entry.tab.page_id === selectedPageId.value &&
-          (!controlledContextId.value || entry.context.context_id === controlledContextId.value),
-      ) ??
-      allTabs.value.find((entry) => entry.context.context_id === controlledContextId.value)
-    await globalBrowserCommand(
-      discard
-        ? { kind: 'close', control_id: control }
-        : {
-            kind: 'return_control',
-            control_id: control,
-            page_id: controlledTab?.tab.page_id || selectedPageId.value,
-          },
-    )
+    if (version !== authVersion.value || current !== generation) return
+    await globalBrowserCommand({ kind: 'return_control', control_id: control })
     if (version !== authVersion.value) return
     ++controlRevision
-    saveGlobalControl('', '')
+    saveGlobalControl('')
     if (current !== generation) return
     controlId.value = ''
-    controlledContextId.value = ''
     frame.value = null
     await fetchOverview()
   } catch (cause) {
-    if (current === generation) error.value = formatError(cause)
+    if (current === generation) {
+      error.value = formatError(cause)
+      ++controlRevision
+      await fetchOverview()
+      if (current === generation && version === authVersion.value && !overview.value?.human_control) {
+        saveGlobalControl('')
+        controlId.value = ''
+        error.value = ''
+      }
+    }
   } finally {
     if (current === generation) busy.value = false
   }
@@ -558,10 +546,6 @@ async function endControl(discard: boolean) {
 
 async function closeContext(contextId: string) {
   if (busy.value) return
-  if (controlId.value && controlledContextId.value === contextId) {
-    await endControl(true)
-    return
-  }
   busy.value = true
   error.value = ''
   try {
@@ -676,7 +660,7 @@ async function submitAddress() {
       kind: 'navigate',
       page_id: selectedPageId.value,
       url: raw,
-      control_id: hasControlForSelectedContext.value ? controlId.value : undefined,
+      control_id: hasGlobalControl.value ? controlId.value : undefined,
     })
     addressFocused.value = false
     await fetchOverview()
@@ -697,7 +681,7 @@ async function navigateHistory(kind: 'back' | 'forward' | 'reload') {
     await globalBrowserCommand({
       kind,
       page_id: selectedPageId.value,
-      control_id: hasControlForSelectedContext.value ? controlId.value : undefined,
+      control_id: hasGlobalControl.value ? controlId.value : undefined,
     })
     await fetchOverview()
     subscribeActivePage()
@@ -743,11 +727,6 @@ async function toggleContextKeepAlive(payload: { contextId: string; keepAlive: b
     busy.value = false
   }
 }
-
-function jumpToControlledTab() {
-  const match = allTabs.value.find((entry) => entry.context.context_id === controlledContextId.value)
-  if (match) void selectPage(match.tab.page_id)
-}
 </script>
 
 <template>
@@ -757,7 +736,7 @@ function jumpToControlledTab() {
         :overview="overview"
         :selected-context-id="selectedContext?.context_id ?? selectedContextId"
         :selected-page-id="selectedPageId"
-        :controlled-context-id="controlledContextId"
+        :has-global-control="hasGlobalControl"
         :loading="loadingOverview"
         :busy="busy"
         :error="error"
@@ -780,56 +759,64 @@ function jumpToControlledTab() {
     >
       <header class="flex shrink-0 flex-col border-b border-border bg-background/95">
         <div
-          v-if="selectedContext"
           class="flex items-center gap-1 overflow-x-auto border-b border-border/60 bg-muted/30 px-3 py-1.5"
         >
           <span
+            v-if="selectedContext"
             class="mr-1 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
           >
             {{ selectedContext.name || t('defaultContext') }}
           </span>
+          <span
+            v-else
+            class="mr-1 shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+          >
+            {{ t('allBrowsers') }}
+          </span>
 
           <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            <button
-              v-for="tab in activeContextTabs"
-              :key="tab.page_id"
-              type="button"
-              class="group flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors"
-              :class="
-                selectedPageId === tab.page_id
-                  ? 'border-border bg-background font-medium text-foreground shadow-2xs'
-                  : 'border-transparent bg-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground'
-              "
-              @click="void selectPage(tab.page_id)"
-            >
-              <RiPushpinFill
-                v-if="tab.keep_alive"
-                class="size-3 shrink-0 text-primary"
-                :title="t('tabKeptAlive')"
-                aria-hidden="true"
-              />
-              <RiGlobalLine v-else class="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-              <span class="truncate">{{ tab.title.replace(/^Browser · /, '') || t('newTabTitle') }}</span>
-              <span
-                role="button"
-                tabindex="0"
-                class="ml-0.5 rounded p-0.5 text-muted-foreground/70 hover:bg-muted hover:text-foreground"
-                :title="t('closeTab')"
-                @click.stop="void closeTab(tab.page_id)"
+            <template v-if="selectedContext">
+              <button
+                v-for="tab in activeContextTabs"
+                :key="tab.page_id"
+                type="button"
+                class="group flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors"
+                :class="
+                  selectedPageId === tab.page_id
+                    ? 'border-border bg-background font-medium text-foreground shadow-2xs'
+                    : 'border-transparent bg-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground'
+                "
+                @click="void selectPage(tab.page_id)"
               >
-                <RiCloseLine class="size-3" aria-hidden="true" />
-              </span>
-            </button>
+                <RiPushpinFill
+                  v-if="tab.keep_alive"
+                  class="size-3 shrink-0 text-primary"
+                  :title="t('tabKeptAlive')"
+                  aria-hidden="true"
+                />
+                <RiGlobalLine v-else class="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                <span class="truncate">{{ tab.title.replace(/^Browser · /, '') || t('newTabTitle') }}</span>
+                <span
+                  role="button"
+                  tabindex="0"
+                  class="ml-0.5 rounded p-0.5 text-muted-foreground/70 hover:bg-muted hover:text-foreground"
+                  :title="t('closeTab')"
+                  @click.stop="void closeTab(tab.page_id)"
+                >
+                  <RiCloseLine class="size-3" aria-hidden="true" />
+                </span>
+              </button>
 
-            <button
-              type="button"
-              :disabled="busy || (selectedContext.human_control && !hasControlForSelectedContext)"
-              :title="t('newTab')"
-              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground disabled:opacity-40"
-              @click="void openTab({ contextId: selectedContext.context_id })"
-            >
-              <RiAddLine class="size-4" aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                :disabled="busy || selectedContextControlledByOther"
+                :title="t('newTab')"
+                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground disabled:opacity-40"
+                @click="void openTab({ contextId: selectedContext.context_id })"
+              >
+                <RiAddLine class="size-4" aria-hidden="true" />
+              </button>
+            </template>
           </div>
 
           <div class="ml-2 flex shrink-0 items-center gap-1.5">
@@ -837,23 +824,24 @@ function jumpToControlledTab() {
               v-if="selectedTab"
               size="sm"
               :variant="selectedTab.keep_alive ? 'secondary' : 'outline'"
-              :disabled="busy || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="busy || selectedContextControlledByOther"
               :title="selectedTab.keep_alive ? t('unpinTab') : t('pinTab')"
               @click="void toggleTabKeepAlive({ pageId: selectedTab.page_id, keepAlive: !selectedTab.keep_alive })"
             >
               <component :is="selectedTab.keep_alive ? RiPushpinFill : RiPushpinLine" class="size-3.5" aria-hidden="true" />
               {{ selectedTab.keep_alive ? t('tabKeptAlive') : t('autoCloseEnabled') }}
             </Button>
-            <template v-if="controlId">
-              <Button size="sm" variant="outline" :disabled="busy" @click="void endControl(true)">
-                {{ t('discard') }}
-              </Button>
-              <Button size="sm" :disabled="busy" data-testid="browser-page-return-control" @click="void endControl(false)">
-                {{ t('giveBack') }}
-              </Button>
-            </template>
             <Button
-              v-else-if="selectedPageId && !selectedContext?.human_control"
+              v-if="hasGlobalControl"
+              size="sm"
+              :disabled="busy"
+              data-testid="browser-page-return-control"
+              @click="void returnControl()"
+            >
+              {{ t('giveBack') }}
+            </Button>
+            <Button
+              v-else-if="!controlledByOtherView"
               size="sm"
               :disabled="busy"
               data-testid="browser-page-take-control"
@@ -861,6 +849,13 @@ function jumpToControlledTab() {
             >
               <RiHand aria-hidden="true" />{{ t('take') }}
             </Button>
+            <span
+              v-if="!selectedContext"
+              aria-live="polite"
+              class="hidden shrink-0 text-xs text-muted-foreground md:inline"
+            >
+              {{ hasGlobalControl ? t('youControl') : controlledByOtherView ? t('otherView') : t('previewOnly') }}
+            </span>
           </div>
         </div>
 
@@ -870,7 +865,7 @@ function jumpToControlledTab() {
               type="button"
               :title="t('back')"
               :aria-label="t('back')"
-              :disabled="!selectedPageId || busy || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="!selectedPageId || busy || selectedContextControlledByOther"
               class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-35"
               @click="void navigateHistory('back')"
             >
@@ -880,7 +875,7 @@ function jumpToControlledTab() {
               type="button"
               :title="t('forward')"
               :aria-label="t('forward')"
-              :disabled="!selectedPageId || busy || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="!selectedPageId || busy || selectedContextControlledByOther"
               class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-35"
               @click="void navigateHistory('forward')"
             >
@@ -890,7 +885,7 @@ function jumpToControlledTab() {
               type="button"
               :title="t('reload')"
               :aria-label="t('reload')"
-              :disabled="!selectedPageId || busy || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="!selectedPageId || busy || selectedContextControlledByOther"
               class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-35"
               @click="void navigateHistory('reload')"
             >
@@ -907,14 +902,14 @@ function jumpToControlledTab() {
               v-model="addressInput"
               type="text"
               :placeholder="t('addressPlaceholder')"
-              :disabled="busy || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="busy || selectedContextControlledByOther"
               class="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
               @focus="addressFocused = true"
               @blur="addressFocused = false"
             />
             <button
               type="submit"
-              :disabled="busy || !addressInput.trim() || (selectedContext.human_control && !hasControlForSelectedContext)"
+              :disabled="busy || !addressInput.trim() || selectedContextControlledByOther"
               class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20 disabled:opacity-35"
             >
               {{ t('go') }}
@@ -936,14 +931,13 @@ function jumpToControlledTab() {
           </select>
 
           <span
-            v-if="selectedPageId"
             aria-live="polite"
             class="hidden shrink-0 text-xs text-muted-foreground md:inline"
           >
             {{
-              hasControlForSelectedContext
+              hasGlobalControl
                 ? t('youControl')
-                : selectedContext?.human_control
+                : controlledByOtherView
                   ? t('otherView')
                   : t('previewOnly')
             }}
@@ -970,20 +964,7 @@ function jumpToControlledTab() {
         </p>
 
         <div
-          v-if="controllingDifferentContext"
-          class="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-muted-foreground"
-        >
-          <RiHand class="h-10 w-10 text-primary/60" aria-hidden="true" />
-          <p class="max-w-md text-sm text-foreground">
-            {{ t('returnOtherControlHint') }}
-          </p>
-          <Button size="sm" variant="outline" @click="jumpToControlledTab">
-            {{ t('jumpToControlled') }}
-          </Button>
-        </div>
-
-        <div
-          v-else-if="selectedPageId && isBlankTab && !hasControlForSelectedContext"
+          v-if="selectedPageId && isBlankTab && !hasGlobalControl"
           class="flex flex-1 flex-col items-center justify-center gap-4 px-4 text-center"
         >
           <div class="flex flex-col items-center gap-1.5">
@@ -1004,7 +985,7 @@ function jumpToControlledTab() {
               v-model="addressInput"
               type="text"
               :placeholder="t('addressPlaceholder')"
-              :disabled="busy || (selectedContext?.human_control && !hasControlForSelectedContext)"
+              :disabled="busy || selectedContextControlledByOther"
               class="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
               @focus="addressFocused = true"
               @blur="addressFocused = false"
@@ -1012,7 +993,7 @@ function jumpToControlledTab() {
             <Button
               size="sm"
               type="submit"
-              :disabled="busy || !addressInput.trim() || (selectedContext?.human_control && !hasControlForSelectedContext)"
+              :disabled="busy || !addressInput.trim() || selectedContextControlledByOther"
             >
               {{ t('go') }}
             </Button>
@@ -1020,7 +1001,7 @@ function jumpToControlledTab() {
         </div>
 
         <div
-          v-else-if="selectedPageId && (!selectedContext?.human_control || hasControlForSelectedContext)"
+          v-else-if="selectedPageId && !selectedContextControlledByOther"
           class="flex min-h-0 flex-1 w-full"
         >
           <BrowserViewport
@@ -1055,10 +1036,10 @@ function jumpToControlledTab() {
               v-model="launchUrlInput"
               type="text"
               :placeholder="t('addressPlaceholder')"
-              :disabled="busy"
+              :disabled="busy || selectedContextControlledByOther"
               class="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
             />
-            <Button size="sm" type="submit" :disabled="busy || !launchUrlInput.trim()">
+            <Button size="sm" type="submit" :disabled="busy || !launchUrlInput.trim() || selectedContextControlledByOther">
               {{ t('openUrl') }}
             </Button>
           </form>
@@ -1066,7 +1047,7 @@ function jumpToControlledTab() {
           <Button
             size="sm"
             variant="outline"
-            :disabled="busy"
+            :disabled="busy || selectedContextControlledByOther"
             @click="void openTab({ contextId: selectedContext.context_id })"
           >
             <RiAddLine class="size-4" aria-hidden="true" />{{ t('openBlankTab') }}
@@ -1080,7 +1061,7 @@ function jumpToControlledTab() {
           <RiWindowLine class="h-10 w-10 opacity-40" aria-hidden="true" />
           <p class="text-sm font-medium text-foreground">
             {{
-              selectedPageId && selectedContext?.human_control
+              selectedPageId && selectedContextControlledByOther
                 ? t('otherView')
                 : overview?.contexts.length
                   ? t('selectTabHint')

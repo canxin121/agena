@@ -23,7 +23,17 @@ pub(crate) const TAKEOVER_INPUT_KIND: &str = "browser_takeover";
 const RESUME_ANSWER: &str = "Resume browser task";
 
 pub(super) type Control = RwLock<ControlState>;
-pub(super) type AgentAccess = OwnedRwLockReadGuard<ControlState>;
+
+pub(super) struct AgentAccess {
+    global: OwnedRwLockReadGuard<ControlState>,
+    session: Option<OwnedRwLockReadGuard<ControlState>>,
+}
+
+impl AgentAccess {
+    pub(super) fn session(&self) -> &ControlState {
+        self.session.as_deref().unwrap_or(&self.global)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ControlState {
@@ -33,30 +43,94 @@ pub(super) struct ControlState {
     operator_network: Option<Arc<dyn BrowserNetworkAuthority>>,
 }
 
+struct ControlledContext {
+    context: Arc<BrowserContext>,
+    exclusive: OwnedRwLockWriteGuard<()>,
+    authorizations: Vec<BrowserAuthorization>,
+    _chrome: ChromeLease,
+}
+
+enum ControlScope {
+    /// Global browser takeover (`session_id == 0`): controls ALL contexts and ALL tabs,
+    /// including contexts started or tabs opened while takeover is active.
+    Global {
+        contexts: BTreeMap<String, ControlledContext>,
+    },
+    /// Session-scoped takeover (`session_id > 0`): controls one session's active context.
+    Context(ControlledContext),
+}
+
 struct HumanControl {
     id: Uuid,
     expires: Instant,
-    context: Arc<BrowserContext>,
-    authorizations: Vec<BrowserAuthorization>,
-    exclusive: OwnedRwLockWriteGuard<()>,
-    _chrome: ChromeLease,
+    scope: ControlScope,
     _deadline: DropGuard,
+}
+
+impl HumanControl {
+    fn is_global(&self) -> bool {
+        matches!(self.scope, ControlScope::Global { .. })
+    }
+
+    fn is_active_scope(&self) -> bool {
+        match &self.scope {
+            ControlScope::Global { .. } => true,
+            ControlScope::Context(ctrl) => !ctrl.context.is_retiring(),
+        }
+    }
+
+    fn covers_context(&self, context: &Arc<BrowserContext>) -> bool {
+        match &self.scope {
+            ControlScope::Global { .. } => true,
+            ControlScope::Context(ctrl) => Arc::ptr_eq(&ctrl.context, context),
+        }
+    }
+
+    fn push_authorization(
+        &mut self,
+        context: &Arc<BrowserContext>,
+        auth: BrowserAuthorization,
+    ) -> bool {
+        match &mut self.scope {
+            ControlScope::Global { contexts } => {
+                if let Some(ctrl) = contexts.get_mut(&context.id)
+                    && Arc::ptr_eq(&ctrl.context, context)
+                {
+                    ctrl.authorizations.push(auth);
+                    return true;
+                }
+                false
+            }
+            ControlScope::Context(ctrl) => {
+                if Arc::ptr_eq(&ctrl.context, context) {
+                    ctrl.authorizations.push(auth);
+                    return true;
+                }
+                false
+            }
+        }
+    }
 }
 
 struct HelpRequest {
     id: Uuid,
     page_id: String,
     reason: String,
+    returned: bool,
     returned_page: Option<String>,
 }
 
 impl ControlState {
+    pub(super) fn human_active(&self) -> bool {
+        self.human.is_some()
+    }
+
     fn shows_page(&self, session_id: i64, page: &BrowserPage) -> bool {
         if page.context.is_retiring() {
             return false;
         }
         if let Some(human) = &self.human {
-            return Arc::ptr_eq(&human.context, &page.context);
+            return human.covers_context(&page.context);
         }
         if session_id == 0 {
             return true;
@@ -73,7 +147,7 @@ impl ControlState {
                 "The user is controlling this browser in Agena Web. Wait for them to return control.",
             )
         } else if let Some(help) = &self.help {
-            Some(if help.returned_page.is_some() {
+            Some(if help.returned {
                 "The user returned the browser. The task is waiting for their resume command."
             } else {
                 "The browser is waiting for the user to take control in Agena Web."
@@ -89,22 +163,19 @@ impl ControlState {
             .as_ref()
             .filter(|control| {
                 Some(control.id) == id
-                    && !control.context.is_retiring()
+                    && control.is_active_scope()
                     && (!check_expiry || Instant::now() < control.expires)
             })
             .ok_or_else(control_denied)
     }
-}
 
-pub(super) async fn agent_access(control: Arc<Control>) -> SdkResult<AgentAccess> {
-    let guard = control.read_owned().await;
-    if let Some(message) = guard.waiting_status() {
-        return Err(PluginError::from_kind(
-            PluginErrorKind::PolicyDenied,
-            message,
-        ));
+    fn check_id_for_release(&self, id: &str) -> SdkResult<&HumanControl> {
+        let id = Uuid::parse_str(id).ok();
+        self.human
+            .as_ref()
+            .filter(|control| Some(control.id) == id)
+            .ok_or_else(control_denied)
     }
-    Ok(guard)
 }
 
 pub(super) fn closed() -> PluginError {
@@ -114,7 +185,7 @@ pub(super) fn closed() -> PluginError {
     )
 }
 
-fn control_denied() -> PluginError {
+pub(super) fn control_denied() -> PluginError {
     PluginError::from_kind(
         PluginErrorKind::PolicyDenied,
         "Browser control belongs to a different view or has expired",
@@ -123,6 +194,9 @@ fn control_denied() -> PluginError {
 
 impl BrowserSessions {
     pub(super) fn control(&self, session_id: i64) -> Arc<Control> {
+        if session_id == 0 {
+            return self.global_control.clone();
+        }
         let mut controls = self
             .controls
             .lock()
@@ -134,6 +208,48 @@ impl BrowserSessions {
         let control = Arc::new(Control::default());
         controls.insert(session_id, Arc::downgrade(&control));
         control
+    }
+
+    fn active_session_controls(&self) -> Vec<(i64, Arc<Control>)> {
+        self.controls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter_map(|(&sid, control)| (sid != 0).then(|| control.upgrade().map(|c| (sid, c)))?)
+            .collect()
+    }
+
+    pub(super) async fn agent_access(&self, session_id: i64) -> SdkResult<AgentAccess> {
+        let global = self.global_control.clone().read_owned().await;
+        if let Some(message) = global.waiting_status() {
+            return Err(PluginError::from_kind(
+                PluginErrorKind::PolicyDenied,
+                message,
+            ));
+        }
+        let session = if session_id != 0 {
+            let guard = self.control(session_id).read_owned().await;
+            if let Some(message) = guard.waiting_status() {
+                return Err(PluginError::from_kind(
+                    PluginErrorKind::PolicyDenied,
+                    message,
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        Ok(AgentAccess { global, session })
+    }
+
+    pub(super) async fn waiting_status(&self, session_id: i64) -> Option<&'static str> {
+        if let Some(status) = self.global_control.read().await.waiting_status() {
+            return Some(status);
+        }
+        if session_id != 0 {
+            return self.control(session_id).read().await.waiting_status();
+        }
+        None
     }
 
     async fn operator_pages(
@@ -176,10 +292,16 @@ impl BrowserSessions {
         let control = self.control(session_id);
         match command {
             BrowserControlCommand::List => {
+                let global_human = if session_id != 0 {
+                    self.global_control.read().await.human.is_some()
+                } else {
+                    false
+                };
                 let control = control.read().await;
+                let human_control = global_human || control.human.is_some();
                 let mut tabs = Vec::new();
                 for page in self.operator_pages(session_id, &control).await {
-                    let title = if control.human.is_some() {
+                    let title = if human_control {
                         format!("Tab {}", tabs.len() + 1)
                     } else {
                         let Ok(_context) = page.context.access() else {
@@ -195,11 +317,11 @@ impl BrowserSessions {
                 }
                 Ok(BrowserControlResult::State {
                     tabs,
-                    human_control: control.human.is_some(),
+                    human_control,
                     help: control.help.as_ref().map(|help| BrowserHelpRequest {
                         page_id: help.page_id.clone(),
                         reason: help.reason.clone(),
-                        ready_to_resume: control.human.is_none() && help.returned_page.is_some(),
+                        ready_to_resume: !human_control && help.returned,
                     }),
                 })
             }
@@ -207,7 +329,8 @@ impl BrowserSessions {
                 if session_id != 0 {
                     return Err(control_denied());
                 }
-                let control = control.read().await;
+                let control = self.global_control.read().await;
+                let global_human = control.human.is_some();
                 let browser_running = self.any_browser_running().await;
                 let live_contexts = self.live_contexts().await;
                 let live_pages: Vec<Arc<BrowserPage>> = self
@@ -218,15 +341,8 @@ impl BrowserSessions {
                     .filter(|page| !page.driver.is_closed() && !page.context.is_retiring())
                     .cloned()
                     .collect();
-                let active_controls: Vec<Arc<Control>> = self
-                    .controls
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .values()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .collect();
                 let mut help_by_page = BTreeMap::<String, BrowserHelpRequest>::new();
-                for ctrl in active_controls {
+                for (_, ctrl) in self.active_session_controls() {
                     if let Ok(guard) = ctrl.try_read()
                         && let Some(help) = &guard.help
                     {
@@ -235,8 +351,9 @@ impl BrowserSessions {
                             BrowserHelpRequest {
                                 page_id: help.page_id.clone(),
                                 reason: help.reason.clone(),
-                                ready_to_resume: guard.human.is_none()
-                                    && help.returned_page.is_some(),
+                                ready_to_resume: !global_human
+                                    && guard.human.is_none()
+                                    && help.returned,
                             },
                         );
                     }
@@ -245,11 +362,7 @@ impl BrowserSessions {
                 let mut contexts = Vec::with_capacity(live_contexts.len());
                 for ctx in live_contexts {
                     seen_ids.insert(ctx.id.clone());
-                    let ctx_human_control = ctx.is_exclusive_locked()
-                        || control
-                            .human
-                            .as_ref()
-                            .is_some_and(|human| Arc::ptr_eq(&human.context, &ctx));
+                    let ctx_human_control = global_human || ctx.is_exclusive_locked();
                     let mut tabs = Vec::new();
                     for page in live_pages
                         .iter()
@@ -298,7 +411,7 @@ impl BrowserSessions {
                         persistent: true,
                         running: false,
                         keep_alive: record.keep_alive,
-                        human_control: false,
+                        human_control: global_human,
                         owner_session_id: owner.owner_session_id(),
                         tabs: Vec::new(),
                     });
@@ -306,7 +419,7 @@ impl BrowserSessions {
                 Ok(BrowserControlResult::Overview {
                     browser_running,
                     contexts,
-                    human_control: control.human.is_some(),
+                    human_control: global_human,
                 })
             }
             BrowserControlCommand::Frame {
@@ -314,6 +427,15 @@ impl BrowserSessions {
                 control_id,
                 thumbnail,
             } => {
+                let _global = if session_id != 0 {
+                    let global = self.global_control.read().await;
+                    if global.human.is_some() {
+                        return Err(control_denied());
+                    }
+                    Some(global)
+                } else {
+                    None
+                };
                 let control = control.read().await;
                 let expires = if control.human.is_some() || control_id.is_some() {
                     Some(
@@ -347,45 +469,77 @@ impl BrowserSessions {
             }
             BrowserControlCommand::TakeControl { page_id } => {
                 let network = network.ok_or_else(control_denied)?;
-                let (id, expires, ended, retired) = self
-                    .take_control(
-                        session_id,
-                        &page_id,
-                        &control,
-                        network,
-                        fake_ip_ranges,
-                        host.as_ref(),
-                    )
-                    .await?;
-                let state = Arc::downgrade(self);
-                tokio::spawn(async move {
-                    tokio::select! {
-                        _ = ended.cancelled() => return,
-                        _ = retired.cancelled() => {},
-                        _ = tokio::time::sleep_until(expires) => {},
-                    }
-                    if let Some(state) = state.upgrade() {
-                        let mut guard = control.write().await;
-                        if guard.human.as_ref().is_some_and(|human| human.id == id) {
-                            if retired.is_cancelled() {
-                                guard.human.take();
-                                guard.operator_network.take();
-                                *state.recent_frame.lock().await = None;
-                            } else {
-                                drop(state.discard(&mut guard, host));
+                if session_id == 0 {
+                    let (id, expires, ended) = self
+                        .take_global_control(network, fake_ip_ranges, host.as_ref())
+                        .await?;
+                    let state = Arc::downgrade(self);
+                    let global_control = self.global_control.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = ended.cancelled() => return,
+                            _ = tokio::time::sleep_until(expires) => {},
+                        }
+                        if let Some(state) = state.upgrade() {
+                            let mut guard = global_control.write().await;
+                            if guard.human.as_ref().is_some_and(|human| human.id == id) {
+                                state.release_expired_global_control(&mut guard).await;
                             }
                         }
-                    }
-                });
-                Ok(BrowserControlResult::Control {
-                    control_id: id.to_string(),
-                })
+                    });
+                    Ok(BrowserControlResult::Control {
+                        control_id: id.to_string(),
+                    })
+                } else {
+                    let (id, expires, ended, retired) = self
+                        .take_session_control(
+                            session_id,
+                            page_id.as_deref(),
+                            &control,
+                            network,
+                            fake_ip_ranges,
+                            host.as_ref(),
+                        )
+                        .await?;
+                    let state = Arc::downgrade(self);
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = ended.cancelled() => return,
+                            _ = retired.cancelled() => {},
+                            _ = tokio::time::sleep_until(expires) => {},
+                        }
+                        if let Some(state) = state.upgrade() {
+                            let mut guard = control.write().await;
+                            if guard.human.as_ref().is_some_and(|human| human.id == id) {
+                                if retired.is_cancelled() {
+                                    guard.human.take();
+                                    guard.operator_network.take();
+                                    *state.recent_frame.lock().await = None;
+                                } else {
+                                    drop(state.discard(&mut guard, host));
+                                }
+                            }
+                        }
+                    });
+                    Ok(BrowserControlResult::Control {
+                        control_id: id.to_string(),
+                    })
+                }
             }
             BrowserControlCommand::Input {
                 page_id,
                 control_id,
                 events,
             } => {
+                let _global = if session_id != 0 {
+                    let global = self.global_control.read().await;
+                    if global.human.is_some() {
+                        return Err(control_denied());
+                    }
+                    Some(global)
+                } else {
+                    None
+                };
                 let control = control.read().await;
                 let expires = control.check_id(&control_id, true)?.expires;
                 before_expiry(Some(expires), async {
@@ -405,65 +559,59 @@ impl BrowserSessions {
                 page_id,
             } => {
                 let mut control = control.write().await;
-                let human = control.check_id(&control_id, true)?;
-                let expires = human.expires;
-                let context = human.context.clone();
-                let inspection = async {
-                    // An adoption holds this gate until it has registered its tab
-                    // or arranged to close it. While held exclusively, no new
-                    // popup can join the set being checked for handback.
-                    let popups = context.popup_gate.clone().write_owned().await;
-                    let pages = self.operator_pages(session_id, &control).await;
-                    let returned = select_returned_page(
-                        page_id.as_deref(),
-                        control.help.as_ref().map(|help| help.page_id.as_str()),
-                        pages.iter().map(|page| page.id.as_str()),
-                    )?
-                    .to_owned();
-                    let mut restored = Vec::with_capacity(pages.len());
-                    for page in &pages {
-                        verify_live_tab(page).await?;
-                        if let Ok(main_doc) = page.driver.document(None).await {
-                            restored.push((page.clone(), main_doc.url));
-                        }
-                    }
-                    Ok((returned, popups, restored))
-                };
-                let (returned_page, _popups, restored_pages) = before_expiry(Some(expires), async {
-                    tokio::time::timeout(Duration::from_secs(8), inspection).await.map_err(|_| {
-                        PluginError::timeout_with_public_detail(
-                            "browser handback timed out during live frame verification",
-                            "Chrome did not finish checking the pages. Try again or discard the pages.",
-                        )
-                    })?
-                }).await?;
-                control.check_id(&control_id, true)?;
+                control.check_id_for_release(&control_id)?;
+                let pages = self.operator_pages(session_id, &control).await;
+                let returned_page = select_returned_page(
+                    page_id.as_deref(),
+                    control.help.as_ref().map(|help| help.page_id.as_str()),
+                    pages.iter().map(|page| page.id.as_str()),
+                )
+                .map(str::to_owned);
+                // Best-effort metadata restoration across live tabs; never fail or trap handback
+                // when tabs have closed, crashed, or timed out.
+                let restored_pages = restore_page_urls(&pages).await;
                 for (page, main_url) in restored_pages {
-                    let mut meta = page.activity.lock().await;
-                    meta.url = main_url.clone();
-                    meta.title = url::Url::parse(&main_url)
-                        .ok()
-                        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
-                        .map(|parsed| format!("Browser · {}", browser_title_target(&parsed)))
-                        .unwrap_or_else(|| {
-                            if main_url == "about:blank" || main_url.is_empty() {
-                                "Browser · New Tab".to_owned()
-                            } else {
-                                "Browser tab".to_owned()
-                            }
-                        });
+                    update_restored_activity(&page, &main_url).await;
                 }
+                let was_global = control.human.as_ref().is_some_and(HumanControl::is_global);
                 control.human.take();
                 *self.recent_frame.lock().await = None;
                 if let Some(help) = &mut control.help {
-                    help.returned_page = Some(returned_page);
+                    help.returned = true;
+                    help.returned_page = returned_page;
+                }
+                drop(control);
+                if was_global {
+                    for (sid, session_control) in self.active_session_controls() {
+                        let mut guard = session_control.write().await;
+                        if guard.human.is_none()
+                            && let Some(help) = &mut guard.help
+                            && !help.returned
+                        {
+                            let selected = select_returned_page(
+                                None,
+                                Some(help.page_id.as_str()),
+                                pages
+                                    .iter()
+                                    .filter(|page| {
+                                        page.owner.session_id == Some(sid)
+                                            || page.id == help.page_id
+                                    })
+                                    .map(|page| page.id.as_str()),
+                            )
+                            .map(str::to_owned);
+                            help.returned = true;
+                            help.returned_page = selected;
+                        }
+                    }
                 }
                 Ok(BrowserControlResult::Done)
             }
             BrowserControlCommand::Close { control_id } => {
                 let mut control = control.write_owned().await;
-                control.check_id(&control_id, false)?;
+                control.check_id_for_release(&control_id)?;
                 let cleanup = self.discard(&mut control, host);
+                *self.recent_frame.lock().await = None;
                 drop(control);
                 if let Some(cleanup) = cleanup {
                     cleanup
@@ -509,8 +657,32 @@ impl BrowserSessions {
                 if session_id != 0 {
                     return Err(control_denied());
                 }
-                self.delete_context_by_id(&context_id, host, "Browser context closed.")
-                    .await?;
+                let extracted = {
+                    let mut guard = self.global_control.write().await;
+                    if let Some(human) = &mut guard.human
+                        && let ControlScope::Global { contexts } = &mut human.scope
+                        && let Some(mut ctrl) = contexts.remove(&context_id)
+                    {
+                        for authorization in &ctrl.authorizations {
+                            authorization.cancel_requests();
+                        }
+                        ctrl.authorizations.clear();
+                        if ctrl.context.active() {
+                            Some((ctrl.context, ctrl.exclusive))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                self.delete_context_by_id_with_guard(
+                    &context_id,
+                    extracted,
+                    host,
+                    "Browser context closed.",
+                )
+                .await?;
                 Ok(BrowserControlResult::Done)
             }
             BrowserControlCommand::OpenTab { context_id, url } => {
@@ -545,11 +717,31 @@ impl BrowserSessions {
                     };
                 let _lease = browser_context.lease()?;
                 let controlled_here = {
-                    let control_guard = control.read().await;
-                    control_guard
-                        .human
-                        .as_ref()
-                        .is_some_and(|human| Arc::ptr_eq(&human.context, &browser_context))
+                    let mut control_guard = self.global_control.write().await;
+                    if let Some(human) = &mut control_guard.human
+                        && let ControlScope::Global { contexts } = &mut human.scope
+                    {
+                        let needs_enroll = !contexts
+                            .get(&browser_context.id)
+                            .is_some_and(|ctrl| Arc::ptr_eq(&ctrl.context, &browser_context));
+                        if needs_enroll {
+                            let chrome = browser_context.lease()?;
+                            let exclusive =
+                                browser_context.take_control(Duration::from_secs(8)).await?;
+                            contexts.insert(
+                                browser_context.id.clone(),
+                                ControlledContext {
+                                    context: browser_context.clone(),
+                                    exclusive,
+                                    authorizations: Vec::new(),
+                                    _chrome: chrome,
+                                },
+                            );
+                        }
+                        true
+                    } else {
+                        false
+                    }
                 };
                 let _context_guard = (!controlled_here)
                     .then(|| browser_context.access())
@@ -617,11 +809,11 @@ impl BrowserSessions {
                 });
                 if controlled_here {
                     page.make_private().await?;
-                    let mut control_guard = control.write().await;
+                    let mut control_guard = self.global_control.write().await;
                     let human = control_guard
                         .human
                         .as_mut()
-                        .filter(|human| Arc::ptr_eq(&human.context, &browser_context))
+                        .filter(|human| human.covers_context(&browser_context))
                         .ok_or_else(control_denied)?;
                     let policy = operator_policy(None, fake_ip_ranges, network);
                     let auth = page.driver.authorize_operator(
@@ -629,7 +821,9 @@ impl BrowserSessions {
                         human.expires,
                         &browser_context.retiring,
                     )?;
-                    human.authorizations.push(auth);
+                    if !human.push_authorization(&browser_context, auth) {
+                        return Err(control_denied());
+                    }
                     drop(control_guard);
                     if let Some(target_url) = normalized_url {
                         page.driver
@@ -685,7 +879,7 @@ impl BrowserSessions {
                 let controlled_here = control_guard
                     .human
                     .as_ref()
-                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                    .is_some_and(|human| human.covers_context(&page.context));
                 let _context_guard = (!controlled_here)
                     .then(|| page.context.access())
                     .transpose()?;
@@ -717,7 +911,7 @@ impl BrowserSessions {
                 let controlled_here = control_guard
                     .human
                     .as_ref()
-                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                    .is_some_and(|human| human.covers_context(&page.context));
                 if controlled_here {
                     control_guard.check_id(control_id.as_deref().unwrap_or_default(), true)?;
                 }
@@ -780,7 +974,7 @@ impl BrowserSessions {
                 let controlled_here = control_guard
                     .human
                     .as_ref()
-                    .is_some_and(|human| Arc::ptr_eq(&human.context, &page.context));
+                    .is_some_and(|human| human.covers_context(&page.context));
                 if controlled_here {
                     control_guard.check_id(control_id.as_deref().unwrap_or_default(), true)?;
                 }
@@ -887,15 +1081,164 @@ impl BrowserSessions {
         }
     }
 
-    async fn take_control(
+    async fn take_global_control(
+        &self,
+        network: Arc<dyn BrowserNetworkAuthority>,
+        fake_ip_ranges: &[String],
+        host: &dyn HostClient,
+    ) -> SdkResult<(Uuid, Instant, CancellationToken)> {
+        let mut control = tokio::time::timeout(
+            Duration::from_secs(8),
+            self.global_control.write(),
+        )
+        .await
+        .map_err(|_| {
+            PluginError::from_kind(
+                PluginErrorKind::Timeout,
+                "A browser action is still running. Try taking control again when it finishes.",
+            )
+        })?;
+        if control.human.is_some() {
+            return Err(control_denied());
+        }
+        // Reject if a session-scoped view currently holds takeover.
+        for (_, session_ctrl) in self.active_session_controls() {
+            let guard = tokio::time::timeout(Duration::from_secs(8), session_ctrl.read())
+                .await
+                .map_err(|_| {
+                    PluginError::from_kind(
+                        PluginErrorKind::Timeout,
+                        "A browser action is still running. Try taking control again when it finishes.",
+                    )
+                })?;
+            if guard.human.is_some() {
+                return Err(control_denied());
+            }
+        }
+        let live_contexts = self.live_contexts().await;
+        let expires = Instant::now() + CONTROL_TIME;
+        let mut controlled_contexts = BTreeMap::new();
+        for ctx in live_contexts {
+            if !ctx.active() {
+                continue;
+            }
+            let Ok(chrome) = ctx.lease() else {
+                continue;
+            };
+            let exclusive = match ctx.take_control(Duration::from_secs(8)).await {
+                Ok(guard) => guard,
+                Err(error) if error.kind == PluginErrorKind::InvalidParams => continue,
+                Err(error) => return Err(error),
+            };
+            let _popups = tokio::time::timeout(
+                Duration::from_secs(8),
+                ctx.popup_gate.clone().write_owned(),
+            )
+            .await
+            .map_err(|_| {
+                PluginError::timeout_with_public_detail(
+                    "browser popup adoption did not drain",
+                    "A browser tab is still opening. Try taking control again.",
+                )
+            })?;
+            if !ctx.active() {
+                continue;
+            }
+            controlled_contexts.insert(
+                ctx.id.clone(),
+                ControlledContext {
+                    context: ctx,
+                    exclusive,
+                    authorizations: Vec::new(),
+                    _chrome: chrome,
+                },
+            );
+        }
+        let pages = self
+            .pages
+            .lock()
+            .await
+            .values()
+            .filter(|page| {
+                !page.driver.is_closed()
+                    && controlled_contexts
+                        .get(&page.context.id)
+                        .is_some_and(|ctrl| Arc::ptr_eq(&ctrl.context, &page.context))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for page in pages {
+            if page.driver.is_closed() || page.context.is_retiring() {
+                continue;
+            }
+            if let Err(error) = page.make_private().await {
+                if error.kind == PluginErrorKind::Disconnected {
+                    continue;
+                }
+                return Err(error);
+            }
+            self.content.lock().await.remove_page(&page.id);
+            let policy = operator_policy(page.preview.clone(), fake_ip_ranges, network.clone());
+            let auth = match page.driver.authorize_operator(
+                policy,
+                expires,
+                &page.context.retiring,
+            ) {
+                Ok(auth) => auth,
+                Err(error) if error.kind == PluginErrorKind::Disconnected => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(ctrl) = controlled_contexts.get_mut(&page.context.id) {
+                ctrl.authorizations.push(auth);
+            }
+            page.publish(BackgroundActivityStatus::Running, None, host)
+                .await;
+        }
+        let id = Uuid::new_v4();
+        let ended = CancellationToken::new();
+        *self.recent_frame.lock().await = None;
+        control.operator_network = Some(network);
+        control.human = Some(HumanControl {
+            id,
+            expires,
+            scope: ControlScope::Global {
+                contexts: controlled_contexts,
+            },
+            _deadline: ended.clone().drop_guard(),
+        });
+        Ok((id, expires, ended))
+    }
+
+    async fn release_expired_global_control(&self, guard: &mut ControlState) {
+        let pages = self.operator_pages(0, guard).await;
+        let restored = restore_page_urls(&pages).await;
+        for (page, main_url) in restored {
+            update_restored_activity(&page, &main_url).await;
+        }
+        guard.human.take();
+        *self.recent_frame.lock().await = None;
+    }
+
+    async fn take_session_control(
         &self,
         session_id: i64,
-        page_id: &str,
+        page_id: Option<&str>,
         control: &Control,
         network: Arc<dyn BrowserNetworkAuthority>,
         fake_ip_ranges: &[String],
         host: &dyn HostClient,
     ) -> SdkResult<(Uuid, Instant, CancellationToken, CancellationToken)> {
+        let global = tokio::time::timeout(Duration::from_secs(8), self.global_control.read())
+            .await
+            .map_err(|_| {
+                PluginError::from_kind(
+                    PluginErrorKind::Timeout,
+                    "A browser action is still running. Try taking control again when it finishes.",
+                )
+            })?;
+        if global.human.is_some() {
+            return Err(control_denied());
+        }
         let mut control = tokio::time::timeout(Duration::from_secs(8), control.write())
             .await
             .map_err(|_| {
@@ -904,10 +1247,19 @@ impl BrowserSessions {
                     "A browser action is still running. Try taking control again when it finishes.",
                 )
             })?;
+        drop(global);
         if control.human.is_some() {
             return Err(control_denied());
         }
-        let target = self.operator_page(session_id, page_id, &control).await?;
+        let target = if let Some(page_id) = page_id {
+            self.operator_page(session_id, page_id, &control).await?
+        } else {
+            self.operator_pages(session_id, &control)
+                .await
+                .into_iter()
+                .next()
+                .ok_or_else(closed)?
+        };
         let context = target.context.clone();
         let chrome = context.lease()?;
         let exclusive = context.take_control(Duration::from_secs(8)).await?;
@@ -957,13 +1309,16 @@ impl BrowserSessions {
         control.human = Some(HumanControl {
             id,
             expires,
-            context,
-            authorizations,
-            exclusive,
-            _chrome: chrome,
+            scope: ControlScope::Context(ControlledContext {
+                context,
+                exclusive,
+                authorizations,
+                _chrome: chrome,
+            }),
             _deadline: ended.clone().drop_guard(),
         });
         if let Some(help) = &mut control.help {
+            help.returned = false;
             help.returned_page = None;
         }
         Ok((id, expires, ended, retired))
@@ -975,15 +1330,27 @@ impl BrowserSessions {
         host: Arc<dyn HostClient>,
     ) -> Option<tokio::task::JoinHandle<SdkResult<Vec<String>>>> {
         let human = control.human.take()?;
-        for authorization in &human.authorizations {
-            authorization.cancel_requests();
+        match human.scope {
+            ControlScope::Global { contexts } => {
+                for ctrl in contexts.into_values() {
+                    for authorization in &ctrl.authorizations {
+                        authorization.cancel_requests();
+                    }
+                }
+                None
+            }
+            ControlScope::Context(ctrl) => {
+                for authorization in &ctrl.authorizations {
+                    authorization.cancel_requests();
+                }
+                Some(self.retire_context(
+                    ctrl.context,
+                    ctrl.exclusive,
+                    host,
+                    "Browser control ended.",
+                ))
+            }
         }
-        Some(self.retire_context(
-            human.context,
-            human.exclusive,
-            host,
-            "Browser control ended.",
-        ))
     }
 }
 
@@ -1081,24 +1448,48 @@ async fn operator_document(
     Ok(Some(documents))
 }
 
-async fn verify_live_tab(page: &BrowserPage) -> SdkResult<()> {
-    let target = page
-        .context
-        .root
-        .command_with_timeout(
-            "Target.getTargetInfo",
-            serde_json::json!({"targetId": page.id}),
-            Duration::from_secs(2),
-        )
-        .await?;
-    let info = &target["targetInfo"];
-    if info["targetId"] != page.id
-        || !page.context.matches_target_context(info)
-        || page.driver.is_closed()
+async fn restore_page_urls(pages: &[Arc<BrowserPage>]) -> Vec<(Arc<BrowserPage>, String)> {
+    let queries = pages.iter().map(|page| {
+        let page = page.clone();
+        async move {
+            if page.driver.is_closed() || page.context.is_retiring() {
+                return None;
+            }
+            let doc = tokio::time::timeout(
+                Duration::from_millis(1500),
+                page.driver.document(None),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            Some((page, doc.url))
+        }
+    });
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        futures_util::future::join_all(queries),
+    )
+    .await
     {
-        return Err(closed());
+        Ok(results) => results.into_iter().flatten().collect(),
+        Err(_) => Vec::new(),
     }
-    page.verify_preview_lease().await
+}
+
+async fn update_restored_activity(page: &BrowserPage, main_url: &str) {
+    let mut meta = page.activity.lock().await;
+    meta.url = main_url.to_owned();
+    meta.title = url::Url::parse(main_url)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .map(|parsed| format!("Browser · {}", browser_title_target(&parsed)))
+        .unwrap_or_else(|| {
+            if main_url == "about:blank" || main_url.is_empty() {
+                "Browser · New Tab".to_owned()
+            } else {
+                "Browser tab".to_owned()
+            }
+        });
 }
 
 fn normalize_operator_url(raw: &str) -> SdkResult<url::Url> {
@@ -1124,14 +1515,11 @@ fn select_returned_page<'a>(
     selected: Option<&str>,
     preferred: Option<&str>,
     mut pages: impl Iterator<Item = &'a str> + Clone,
-) -> SdkResult<&'a str> {
-    if let Some(selected) = selected {
-        return pages.find(|page| *page == selected).ok_or_else(closed);
-    }
-    preferred
-        .and_then(|preferred| pages.clone().find(|page| *page == preferred))
+) -> Option<&'a str> {
+    selected
+        .and_then(|selected| pages.clone().find(|page| *page == selected))
+        .or_else(|| preferred.and_then(|preferred| pages.clone().find(|page| *page == preferred)))
         .or_else(|| pages.next())
-        .ok_or_else(closed)
 }
 
 fn operator_policy(
@@ -1201,6 +1589,12 @@ impl BrowserPlugin {
         let id = Uuid::new_v4();
         let _lease = self.browser_state.lease()?;
         {
+            let global = self.browser_state.global_control.read().await;
+            if global.human.is_some() {
+                return Err(PluginError::invalid_params(
+                    "Browser takeover is already active or pending",
+                ));
+            }
             let mut guard = control.write().await;
             if guard.human.is_some() || guard.help.is_some() {
                 return Err(PluginError::invalid_params(
@@ -1217,6 +1611,7 @@ impl BrowserPlugin {
                 id,
                 page_id: page.id.clone(),
                 reason: reason.to_owned(),
+                returned: false,
                 returned_page: None,
             });
         }
@@ -1236,35 +1631,45 @@ impl BrowserPlugin {
             ..Default::default()
         }))
         .await?;
-        let mut guard = control.write().await;
-        let returned = guard
-            .help
-            .take()
-            .filter(|help| {
+        let completed_help = {
+            let global = self.browser_state.global_control.read().await;
+            let mut guard = control.write().await;
+            guard.help.take().filter(|help| {
                 help.id == id
+                    && global.human.is_none()
                     && guard.human.is_none()
+                    && help.returned
                     && !response.cancelled
                     && !response.timed_out
                     && response.reply == RESUME_ANSWER
             })
-            .and_then(|help| help.returned_page);
-        drop(guard);
+        };
         drop(pending);
-        let (status, message) = if returned.is_some() {
-            (
-                "returned",
-                "The user returned control. Take a fresh snapshot to check the page.",
-            )
+        let (status, message, returned_session_id) = if let Some(help) = completed_help {
+            if let Some(returned) = help.returned_page {
+                (
+                    "returned",
+                    "The user returned control. Take a fresh snapshot to check the page.",
+                    returned,
+                )
+            } else {
+                (
+                    "returned",
+                    "The user returned control. Check browser.list before taking any browser action.",
+                    page_id.to_owned(),
+                )
+            }
         } else {
             (
                 "cancelled",
                 "The browser takeover request ended without a completed handback. Check browser.list before taking any browser action.",
+                page_id.to_owned(),
             )
         };
         Ok(browser_output(
             "Browser takeover",
             message.into(),
-            serde_json::json!({"status": status, "session_id": returned.as_deref().unwrap_or(page_id)}),
+            serde_json::json!({"status": status, "session_id": returned_session_id}),
         ))
     }
 }
@@ -1303,21 +1708,295 @@ mod tests {
     }
 
     #[test]
-    fn explicit_handback_requires_the_selected_tab() {
+    fn select_returned_page_falls_back_cleanly_without_requiring_any_open_tab() {
         let pages = ["first", "second"];
         assert_eq!(
-            select_returned_page(Some("second"), Some("first"), pages.into_iter()).unwrap(),
-            "second"
+            select_returned_page(Some("second"), Some("first"), pages.into_iter()),
+            Some("second")
         );
         assert_eq!(
-            select_returned_page(Some("missing"), Some("first"), pages.into_iter())
-                .unwrap_err()
+            select_returned_page(Some("missing"), Some("first"), pages.into_iter()),
+            Some("first")
+        );
+        assert_eq!(
+            select_returned_page(Some("missing"), Some("also-missing"), pages.into_iter()),
+            Some("first")
+        );
+        assert_eq!(
+            select_returned_page(None, Some("missing"), pages.into_iter()),
+            Some("first")
+        );
+        assert_eq!(
+            select_returned_page(Some("missing"), Some("first"), std::iter::empty()),
+            None
+        );
+        assert_eq!(
+            select_returned_page(None, None, std::iter::empty()),
+            None
+        );
+    }
+
+    struct AllowAllTestNetwork;
+
+    #[async_trait]
+    impl BrowserNetworkAuthority for AllowAllTestNetwork {
+        async fn require(&self, _target: &str, _addresses: &[std::net::SocketAddr]) -> SdkResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn global_takeover_works_without_tabs_blocks_agents_and_always_returns() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let host: Arc<dyn HostClient> = Arc::new(agena_plugin_sdk::host_api::NoopHostClient);
+        let network: Arc<dyn BrowserNetworkAuthority> = Arc::new(AllowAllTestNetwork);
+        let sessions = Arc::new(BrowserSessions::with_activity_host_and_storage(
+            host.clone(),
+            Some(temp_dir.path().to_path_buf()),
+        ));
+
+        // 1. Taking global control succeeds with 0 contexts and 0 tabs.
+        let taken = sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::TakeControl { page_id: None },
+                Some(network.clone()),
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("global take_control must succeed with zero tabs");
+        let control_id = match taken {
+            BrowserControlResult::Control { control_id } => control_id,
+            other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap()),
+        };
+
+        // 2. Global overview, session list, and AI agent admission all reflect global human control.
+        match sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::ListAll,
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("list all during global control")
+        {
+            BrowserControlResult::Overview { human_control, .. } => assert!(human_control),
+            other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap()),
+        }
+        match sessions
+            .operator_command(
+                42,
+                BrowserControlCommand::List,
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("session list during global control")
+        {
+            BrowserControlResult::State { human_control, .. } => assert!(human_control),
+            other => panic!("expected State, got {}", serde_json::to_string(&other).unwrap()),
+        }
+        assert_eq!(
+            sessions
+                .agent_access(42)
+                .await
+                .err()
+                .expect("agent access must be blocked during global takeover")
                 .kind,
-            PluginErrorKind::Disconnected
+            PluginErrorKind::PolicyDenied
+        );
+        assert!(sessions.waiting_status(42).await.is_some());
+
+        // 3. A second global or session takeover attempt is rejected while active.
+        assert_eq!(
+            sessions
+                .operator_command(
+                    0,
+                    BrowserControlCommand::TakeControl { page_id: None },
+                    Some(network.clone()),
+                    host.clone(),
+                    &[],
+                )
+                .await
+                .err()
+                .expect("duplicate global take_control must fail")
+                .kind,
+            PluginErrorKind::PolicyDenied
         );
         assert_eq!(
-            select_returned_page(None, Some("missing"), pages.into_iter()).unwrap(),
-            "first"
+            sessions
+                .operator_command(
+                    42,
+                    BrowserControlCommand::TakeControl { page_id: None },
+                    Some(network.clone()),
+                    host.clone(),
+                    &[],
+                )
+                .await
+                .err()
+                .expect("session take_control must fail while global takeover is active")
+                .kind,
+            PluginErrorKind::PolicyDenied
         );
+
+        // 4. Creating and deleting a persistent context during global takeover leaves takeover active.
+        sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::CreateContext {
+                    name: "library".into(),
+                    persistent: true,
+                    keep_alive: false,
+                },
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("create context during global takeover");
+        let context_id = match sessions
+            .operator_command(0, BrowserControlCommand::ListAll, None, host.clone(), &[])
+            .await
+            .expect("list all with created context")
+        {
+            BrowserControlResult::Overview {
+                contexts,
+                human_control,
+                ..
+            } => {
+                assert!(human_control);
+                let ctx = contexts
+                    .into_iter()
+                    .find(|c| c.name.as_deref() == Some("library"))
+                    .expect("library context present");
+                assert!(ctx.human_control, "idle persisted context must reflect global control");
+                ctx.context_id
+            }
+            other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap()),
+        };
+        sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::CloseContext { context_id },
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("close context during global takeover");
+
+        // 5. Wrong control_id is rejected and does not release takeover.
+        assert_eq!(
+            sessions
+                .operator_command(
+                    0,
+                    BrowserControlCommand::ReturnControl {
+                        control_id: Uuid::new_v4().to_string(),
+                        page_id: None,
+                    },
+                    None,
+                    host.clone(),
+                    &[],
+                )
+                .await
+                .err()
+                .expect("wrong control_id must be rejected")
+                .kind,
+            PluginErrorKind::PolicyDenied
+        );
+
+        // 6. Returning control succeeds even with a closed/nonexistent page_id and 0 open tabs.
+        sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::ReturnControl {
+                    control_id,
+                    page_id: Some("closed-tab-id".into()),
+                },
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("return_control must never fail with closed page error");
+
+        // 7. Global state, session list, and AI agent access are all restored cleanly.
+        match sessions
+            .operator_command(0, BrowserControlCommand::ListAll, None, host.clone(), &[])
+            .await
+            .expect("list all after return")
+        {
+            BrowserControlResult::Overview { human_control, .. } => assert!(!human_control),
+            other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap()),
+        }
+        assert!(sessions.agent_access(42).await.is_ok());
+        assert!(sessions.waiting_status(42).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn global_return_control_marks_pending_session_help_ready_even_with_zero_tabs() {
+        let host: Arc<dyn HostClient> = Arc::new(agena_plugin_sdk::host_api::NoopHostClient);
+        let network: Arc<dyn BrowserNetworkAuthority> = Arc::new(AllowAllTestNetwork);
+        let sessions = Arc::new(BrowserSessions::with_activity_host(host.clone()));
+        let session_ctrl = sessions.control(7);
+        {
+            let mut guard = session_ctrl.write().await;
+            guard.help = Some(HelpRequest {
+                id: Uuid::new_v4(),
+                page_id: "gone-page".into(),
+                reason: "Sign in".into(),
+                returned: false,
+                returned_page: None,
+            });
+        }
+
+        let control_id = match sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::TakeControl { page_id: None },
+                Some(network),
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("global take_control")
+        {
+            BrowserControlResult::Control { control_id } => control_id,
+            other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap()),
+        };
+        sessions
+            .operator_command(
+                0,
+                BrowserControlCommand::ReturnControl {
+                    control_id,
+                    page_id: None,
+                },
+                None,
+                host.clone(),
+                &[],
+            )
+            .await
+            .expect("global return_control");
+
+        match sessions
+            .operator_command(7, BrowserControlCommand::List, None, host.clone(), &[])
+            .await
+            .expect("session list after global return")
+        {
+            BrowserControlResult::State {
+                human_control,
+                help,
+                ..
+            } => {
+                assert!(!human_control);
+                let help = help.expect("help still pending resume");
+                assert!(help.ready_to_resume);
+            }
+            other => panic!("expected State, got {}", serde_json::to_string(&other).unwrap()),
+        }
     }
 }

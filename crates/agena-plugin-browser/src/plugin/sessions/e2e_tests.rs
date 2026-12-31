@@ -304,12 +304,12 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
     // Wait briefly for initial page scripts, workers, and broken iframe to settle.
     tokio::time::sleep(Duration::from_millis(800)).await;
 
-    // 2. Take control of the tab — MUST succeed even with the broken chrome-error:// iframe and data: iframe!
+    // 2. Take control of the browser — MUST succeed even with the broken chrome-error:// iframe and data: iframe!
     let taken = sessions
         .operator_command(
             0,
             BrowserControlCommand::TakeControl {
-                page_id: page_id.clone(),
+                page_id: Some(page_id.clone()),
             },
             Some(network.clone()),
             host.clone(),
@@ -580,7 +580,7 @@ async fn real_chrome_e2e_worker_clicks_typing_streaming_chrome_error_and_handbac
         .operator_command(
             0,
             BrowserControlCommand::TakeControl {
-                page_id: page_id.clone(),
+                page_id: Some(page_id.clone()),
             },
             Some(network.clone()),
             host.clone(),
@@ -808,7 +808,7 @@ async fn real_chrome_e2e_multi_tab_stream_switch_blocked_subresource_and_input_b
         .operator_command(
             0,
             BrowserControlCommand::TakeControl {
-                page_id: tab1.clone(),
+                page_id: Some(tab1.clone()),
             },
             Some(network.clone()),
             host.clone(),
@@ -1104,7 +1104,7 @@ async fn real_chrome_e2e_js_dialog_and_history_navigation_with_chrome_error() {
         .operator_command(
             0,
             BrowserControlCommand::TakeControl {
-                page_id: page_id.clone(),
+                page_id: Some(page_id.clone()),
             },
             Some(network.clone()),
             host.clone(),
@@ -1543,6 +1543,283 @@ async fn real_chrome_e2e_preview_mode_reload_back_forward_without_takeover() {
         )
         .await
         .expect("close preview reload context");
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn real_chrome_e2e_global_takeover_spans_all_contexts_and_returns_when_tabs_close() {
+    if !chrome_available() {
+        eprintln!("skipping real_chrome_e2e test: no Chrome binary found on host");
+        return;
+    }
+
+    let (addr, server_handle) = spawn_test_http_server().await;
+    let base_url = format!("http://{addr}");
+    let temp_dir = unique_temp_dir("global-multi-context");
+    let host: Arc<dyn HostClient> = Arc::new(AllowAllHost);
+    let network: Arc<dyn BrowserNetworkAuthority> = Arc::new(AllowAllHost);
+    let sessions = Arc::new(BrowserSessions::with_activity_host_and_storage(
+        host.clone(),
+        Some(temp_dir.clone()),
+    ));
+    sessions.set_chrome_options(
+        ChromeOptions::new(None, 15, 120, ChromeSandbox::Required).with_mxc_sandbox(false),
+    );
+    let _lease = sessions.attach_plugin().await;
+    let fake_ip_ranges = vec!["__test_allow_loopback__".to_owned()];
+
+    // Mirror the real scenario: Context A has open tabs; Context B is saved with 0 tabs.
+    let ctx_a = create_e2e_context(&sessions, "Context A", &network, &host, &fake_ip_ranges).await;
+    let ctx_b = create_e2e_context(&sessions, "Context B", &network, &host, &fake_ip_ranges).await;
+
+    let tab_a1 = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::OpenTab {
+                context_id: ctx_a.clone(),
+                url: Some(format!("{base_url}/page2")),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("open tab_a1")
+    {
+        BrowserControlResult::TabOpened { page_id, .. } => page_id,
+        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap()),
+    };
+    let tab_a2 = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::OpenTab {
+                context_id: ctx_a.clone(),
+                url: Some(format!("{base_url}/dialog")),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("open tab_a2")
+    {
+        BrowserControlResult::TabOpened { page_id, .. } => page_id,
+        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap()),
+    };
+
+    // Take global control without specifying any tab.
+    let control_id = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::TakeControl { page_id: None },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("global take_control without page_id must succeed")
+    {
+        BrowserControlResult::Control { control_id } => control_id,
+        other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap()),
+    };
+
+    // Both contexts must report human_control = true and AI access must be blocked.
+    match sessions
+        .operator_command(0, BrowserControlCommand::ListAll, None, host.clone(), &fake_ip_ranges)
+        .await
+        .expect("list all under global takeover")
+    {
+        BrowserControlResult::Overview {
+            contexts,
+            human_control,
+            ..
+        } => {
+            assert!(human_control);
+            for cid in [&ctx_a, &ctx_b] {
+                let ctx = contexts.iter().find(|c| &c.context_id == cid).expect("context present");
+                assert!(ctx.human_control, "context {cid} must be under global human control");
+            }
+        }
+        other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap()),
+    }
+    assert!(sessions.agent_access(99).await.is_err());
+
+    // Open a tab in the previously idle Context B DURING global takeover and navigate it under the same control_id.
+    let tab_b1 = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::OpenTab {
+                context_id: ctx_b.clone(),
+                url: Some(format!("{base_url}/page2")),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("open tab in Context B during global takeover")
+    {
+        BrowserControlResult::TabOpened { page_id, .. } => page_id,
+        other => panic!("expected TabOpened, got {}", serde_json::to_string(&other).unwrap()),
+    };
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Navigate {
+                page_id: tab_b1.clone(),
+                url: format!("{base_url}/dialog"),
+                control_id: Some(control_id.clone()),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("navigate tab in Context B under global control_id");
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::Navigate {
+                page_id: tab_a1.clone(),
+                url: format!("{base_url}/"),
+                control_id: Some(control_id.clone()),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("navigate tab in Context A under the same global control_id");
+
+    // Close the tab in Context B (0 tabs left in Context B), close Context B, and close tab_a2.
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseTab { page_id: tab_b1 },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close tab_b1 during takeover");
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseContext {
+                context_id: ctx_b.clone(),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close Context B during global takeover");
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseTab {
+                page_id: tab_a2.clone(),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close tab_a2 during takeover");
+
+    // Return control passing the already-closed tab_a2: MUST SUCCEED and restore surviving tab_a1!
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::ReturnControl {
+                control_id,
+                page_id: Some(tab_a2),
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("return_control must succeed even if passed a closed page_id");
+
+    match sessions
+        .operator_command(0, BrowserControlCommand::ListAll, None, host.clone(), &fake_ip_ranges)
+        .await
+        .expect("list all after return")
+    {
+        BrowserControlResult::Overview {
+            contexts,
+            human_control,
+            ..
+        } => {
+            assert!(!human_control);
+            assert!(contexts.iter().all(|c| !c.human_control));
+            let a = contexts
+                .iter()
+                .find(|c| c.context_id == ctx_a)
+                .expect("Context A present");
+            let tab = a
+                .tabs
+                .iter()
+                .find(|t| t.page_id == tab_a1)
+                .expect("surviving tab_a1 present");
+            assert!(tab.url.starts_with(&base_url));
+        }
+        other => panic!("expected Overview, got {}", serde_json::to_string(&other).unwrap()),
+    }
+    assert!(sessions.agent_access(99).await.is_ok());
+
+    // Take control again, close ALL remaining tabs (0 open tabs total), and verify return_control still succeeds!
+    let control_id2 = match sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::TakeControl { page_id: None },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("second global take_control")
+    {
+        BrowserControlResult::Control { control_id } => control_id,
+        other => panic!("expected Control, got {}", serde_json::to_string(&other).unwrap()),
+    };
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseTab { page_id: tab_a1 },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close last tab under global control");
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::ReturnControl {
+                control_id: control_id2,
+                page_id: None,
+            },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("return_control must succeed with zero open tabs");
+
+    sessions
+        .operator_command(
+            0,
+            BrowserControlCommand::CloseContext { context_id: ctx_a },
+            Some(network.clone()),
+            host.clone(),
+            &fake_ip_ranges,
+        )
+        .await
+        .expect("close Context A");
 
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&temp_dir);

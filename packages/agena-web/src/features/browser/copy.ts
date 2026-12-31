@@ -18,11 +18,6 @@ const copy = {
   previewOnly: ['仅预览', 'Preview only'],
   youControl: ['你正在操作，AI 的浏览器访问已暂停', 'You have control. AI browser access is paused.'],
   otherView: ['浏览器正在另一个视图中被接管', 'Another view has control of the browser.'],
-  returnOtherControlHint: [
-    '你正在接管另一个浏览器上下文，请先交还或关闭当前接管后再查看此标签页。',
-    'You have control of another browser context. Return or close control first to view this tab.',
-  ],
-  jumpToControlled: ['回到正在接管的标签页', 'Back to controlled tab'],
   empty: ['这个会话还没有打开浏览器页面。', 'This session has no open browser pages.'],
   noContexts: ['当前没有运行中的浏览器上下文', 'No active browser contexts'],
   noContextsHint: [

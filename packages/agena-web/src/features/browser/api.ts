@@ -67,9 +67,9 @@ export type BrowserOverview = {
 
 type BrowserCommand =
   | { kind: 'frame'; page_id: string; control_id?: string; thumbnail?: boolean }
-  | { kind: 'take_control'; page_id: string }
+  | { kind: 'take_control'; page_id?: string }
   | { kind: 'input'; page_id: string; control_id: string; events: BrowserInput[] }
-  | { kind: 'return_control'; control_id: string; page_id: string }
+  | { kind: 'return_control'; control_id: string; page_id?: string }
   | { kind: 'close'; control_id: string }
   | { kind: 'create_context'; name: string; persistent?: boolean; keep_alive?: boolean }
   | { kind: 'rename_context'; context_id: string; name: string }

@@ -28,7 +28,7 @@ const props = defineProps<{
   overview?: BrowserOverview
   selectedContextId: string
   selectedPageId: string
-  controlledContextId?: string
+  hasGlobalControl?: boolean
   loading: boolean
   busy: boolean
   error: string
@@ -119,7 +119,7 @@ function tabDisplayTitle(tab: BrowserContextTab): string {
 function tabSubtitle(ctx: BrowserContextSummary, tab: BrowserContextTab): string {
   if (tab.help) return tab.help.reason
   if (ctx.human_control) {
-    return props.controlledContextId === ctx.context_id ? t('controlledHere') : t('manualControl')
+    return props.hasGlobalControl ? t('controlledHere') : t('manualControl')
   }
   if (!tab.url || tab.url === 'about:blank') return ''
   try {
@@ -139,13 +139,13 @@ function toggleContext(contextId: string) {
 
 function canCloseContext(ctx: BrowserContextSummary): boolean {
   if (props.busy) return false
-  if (ctx.human_control && props.controlledContextId !== ctx.context_id) return false
+  if (ctx.human_control && !props.hasGlobalControl) return false
   return true
 }
 
 function canOperateContext(ctx: BrowserContextSummary): boolean {
   if (props.busy) return false
-  if (ctx.human_control && props.controlledContextId !== ctx.context_id) return false
+  if (ctx.human_control && !props.hasGlobalControl) return false
   return true
 }
 
@@ -455,7 +455,7 @@ function handleSelectContext(contextId: string) {
                   :is="tab.help || context.human_control ? RiHand : RiGlobalLine"
                   class="h-3.5 w-3.5 flex-shrink-0"
                   :class="
-                    tab.help || controlledContextId === context.context_id
+                    tab.help || (context.human_control && hasGlobalControl)
                       ? 'text-primary'
                       : 'text-muted-foreground/80'
                   "

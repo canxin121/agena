@@ -1003,6 +1003,21 @@ async fn before_expiry<T>(
     Ok(result)
 }
 
+pub(super) fn is_non_network_document_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty()
+        || trimmed == ":"
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+        || trimmed.starts_with("javascript:")
+        || trimmed.starts_with("chrome://")
+        || trimmed.starts_with("chrome-error://")
+        || (!trimmed.starts_with("http://")
+            && !trimmed.starts_with("https://")
+            && !trimmed.contains("://"))
+}
+
 async fn operator_document(
     page: &BrowserPage,
     network: Option<&Arc<dyn BrowserNetworkAuthority>>,
@@ -1026,10 +1041,7 @@ async fn operator_document(
             // remote network content; never block operator takeover/reload/handback on them.
             continue;
         }
-        let raw = if matches!(document.url.as_str(), "about:blank" | "about:srcdoc")
-            || document.url.starts_with("data:")
-            || document.url.starts_with("blob:")
-        {
+        let raw = if is_non_network_document_url(&document.url) {
             let origin = document
                 .origin
                 .as_deref()
@@ -1258,6 +1270,35 @@ impl BrowserPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_network_document_url_classifies_chrome_placeholders_and_fragments() {
+        for url in [
+            ":",
+            "",
+            "about:blank",
+            "about:blank#hash",
+            "about:srcdoc",
+            "about:srcdoc#top",
+            "data:text/html,hi",
+            "blob:https://example.test/123",
+            "javascript:void(0)",
+            "chrome://newtab/",
+            "chrome-error://chromewebdata/",
+            "/relative/path",
+        ] {
+            assert!(
+                is_non_network_document_url(url),
+                "expected non-network URL: {url}"
+            );
+        }
+        for url in ["https://example.test/", "http://localhost:8080/a", "ftp://example.test/"] {
+            assert!(
+                !is_non_network_document_url(url),
+                "expected network/scheme URL: {url}"
+            );
+        }
+    }
 
     #[test]
     fn explicit_handback_requires_the_selected_tab() {

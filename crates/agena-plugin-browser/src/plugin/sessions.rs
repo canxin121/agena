@@ -711,10 +711,7 @@ impl BrowserPlugin {
             // remote network content; never block inspection, screenshots, or recovery on them.
             return Ok(());
         }
-        if matches!(document.url.as_str(), "about:blank" | "about:srcdoc")
-            || document.url.starts_with("data:")
-            || document.url.starts_with("blob:")
-        {
+        if handoff::is_non_network_document_url(&document.url) {
             if let Some(origin) = document
                 .origin
                 .as_deref()
@@ -725,9 +722,7 @@ impl BrowserPlugin {
                     .validate_browser_destination(page.preview.as_ref(), &url)
                     .await;
             }
-            if page.preview.is_none()
-                && (document.url.starts_with("data:") || document.url.starts_with("blob:"))
-            {
+            if page.preview.is_none() && !document.url.trim().starts_with("about:") {
                 return Ok(());
             }
             return Err(PluginError::from_kind(

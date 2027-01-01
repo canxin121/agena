@@ -466,7 +466,9 @@ function projectPart(
         ['external_agent_error', 'external_agent_message', 'external_agent_steer'].includes(
           text(durablePartContent(part).kind),
         )) ||
-      (kind === 'operation' && hasToolAttachmentOutput(part.agenaContent, part.agenaPresentation)),
+      (kind === 'operation' &&
+        !isReadMediaOperation(part) &&
+        hasToolAttachmentOutput(part.agenaContent, part.agenaPresentation)),
   }
   if (kind === 'operation') {
     const copy = computed(() => operationCopyText(part))
@@ -586,7 +588,7 @@ function finalAnswerPartId(role: string, parts: MessagePartLike[]): string | nul
 
 function expandComposerActivities(part: MessagePartLike): MessagePartLike[] {
   const document = durablePartContent(part).document
-  if (!Array.isArray(document)) return [part]
+  if (!Array.isArray(document)) return expandTaskNotificationUserPart(part)
   const activities: MessagePartLike[] = []
   for (const node of document) {
     const activity = record(record(node).activity)
@@ -637,7 +639,114 @@ function expandComposerActivities(part: MessagePartLike): MessagePartLike[] {
       })
     }
   }
-  return [...activities, part]
+  return [...activities, ...expandTaskNotificationUserPart(part)]
+}
+
+function isReadMediaOperation(part: MessagePartLike): boolean {
+  const content = durablePartContent(part)
+  const rawName = (
+    firstText(content, ['name', 'tool', 'tool_name']) ||
+    text(part.tool)
+  ).toLowerCase()
+  return (
+    rawName === 'read_media' ||
+    rawName === 'fs.read_media' ||
+    rawName === 'agena.fs.read_media' ||
+    rawName.endsWith('.read_media')
+  )
+}
+
+const TASK_NOTIFICATION_WAKEUP_TRAILER =
+  'Continue the task if follow-up action is needed based on this background event'
+
+function parseTaskNotificationHeader(
+  line: string,
+): { operation_kind: string; operation_id: string; status: string; detail?: string } | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('[')) return null
+  const closeBracket = trimmed.indexOf(']')
+  if (closeBracket <= 1) return null
+  const bracketInner = trimmed.slice(1, closeBracket)
+  const afterBracket = trimmed.slice(closeBracket + 1).trim()
+  let detail: string | undefined
+  if (afterBracket) {
+    if (!afterBracket.startsWith('(') || !afterBracket.endsWith(')')) return null
+    const inner = afterBracket.slice(1, -1).trim()
+    if (inner) detail = inner
+  }
+  const sep = bracketInner.indexOf('| status:')
+  if (sep < 0) return null
+  const leftParts = bracketInner.slice(0, sep).trim().split(/\s+/).filter(Boolean)
+  const status = bracketInner.slice(sep + '| status:'.length).trim()
+  if (leftParts.length !== 2 || !status) return null
+  return {
+    operation_kind: leftParts[0]!,
+    operation_id: leftParts[1]!,
+    status,
+    ...(detail ? { detail } : {}),
+  }
+}
+
+function parseTaskNotificationWakeup(raw: string): JsonRecord[] | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('<task_notification>')) return null
+  const closeIdx = trimmed.indexOf('</task_notification>')
+  if (closeIdx < 0) return null
+  const inner = trimmed.slice('<task_notification>'.length, closeIdx)
+  const after = trimmed.slice(closeIdx + '</task_notification>'.length).trim()
+  if (after && !after.startsWith(TASK_NOTIFICATION_WAKEUP_TRAILER)) return null
+
+  const items: JsonRecord[] = []
+  let current: {
+    header: { operation_kind: string; operation_id: string; status: string; detail?: string }
+    lines: string[]
+  } | null = null
+  const flush = () => {
+    if (!current) return
+    const body = current.lines.join('\n').trim()
+    const firstLine =
+      body
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean) || ''
+    const summary =
+      firstLine || `${current.header.operation_kind}:${current.header.operation_id} (${current.header.status})`
+    items.push({
+      ...current.header,
+      summary,
+      body,
+    })
+    current = null
+  }
+  for (const line of inner.split('\n')) {
+    const header = parseTaskNotificationHeader(line)
+    if (header) {
+      flush()
+      current = { header, lines: [] }
+    } else if (current) {
+      current.lines.push(line)
+    } else if (line.trim()) {
+      return null
+    }
+  }
+  flush()
+  return items.length > 0 ? items : null
+}
+
+function expandTaskNotificationUserPart(part: MessagePartLike): MessagePartLike[] {
+  if (durablePartKind(part) !== 'text') return [part]
+  const raw = transcriptPartText(part)
+  const notifications = parseTaskNotificationWakeup(raw)
+  if (!notifications) return [part]
+  return notifications.map((content, idx) => ({
+    ...part,
+    id: notifications.length > 1 ? `${String(part.id || 'task-notif')}:${idx}` : part.id,
+    type: 'tool',
+    agenaKind: 'system_notification',
+    agenaRole: 'assistant',
+    agenaSummary: text(content.summary),
+    agenaContent: content,
+  }))
 }
 
 // Earlier versions persisted routine hook observations as transcript parts.

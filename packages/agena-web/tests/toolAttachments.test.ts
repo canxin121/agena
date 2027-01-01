@@ -131,6 +131,31 @@ describe('attachment output presentation', () => {
     }
   })
 
+  test('fs.read_media tool calls stay collapsed by default even with media attachments', () => {
+    for (const name of ['fs.read_media', 'agena.fs.read_media', 'read_media']) {
+      const display = projectLocalPart(
+        {
+          id: `read-media-${name}`,
+          agenaKind: 'tool_call',
+          agenaContent: {
+            name,
+            output: { payload: null, attachments: [attachment] },
+          },
+          agenaPresentation: {
+            blocks: [
+              {
+                type: 'media',
+                artifact: { uri: `file://${attachment.source.path}`, mime: 'image/png', name: 'page.png' },
+              },
+            ],
+          },
+        },
+        'assistant',
+      )
+      expect(display.defaultExpanded).toBe(false)
+    }
+  })
+
   test('uploaded resource parts open by default; ordinary tools retain their prior default', () => {
     expect(
       projectLocalPart({ id: '1', agenaKind: 'file_ref', agenaContent: { attachments: [attachment] } }, 'user')

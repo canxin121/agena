@@ -36,3 +36,37 @@ test('a message delivered by a child remains a collapsible notice beside the par
     copyText: `子会话消息 · worker\n${detail}`,
   })
 })
+
+test('projects <task_notification> wakeup user message as collapsed system_notification notice part', () => {
+  const blocks = projectTranscriptBlocks([
+    {
+      info: { id: 'u-wakeup', role: 'user' },
+      parts: [
+        {
+          id: 'p-wakeup',
+          type: 'text',
+          agenaKind: 'text',
+          agenaRole: 'user',
+          text:
+            '<task_notification>\n' +
+            '[shell proc_acp_6930276051582977_1166 | status: completed]\n' +
+            'Command "echo hi" completed (exit code 0)\n\n' +
+            'Output tail:\nhi\n' +
+            '</task_notification>\n' +
+            'Continue the task if follow-up action is needed based on this background event, or concisely report the outcome. Do not treat this as a new user chat message.',
+        },
+      ],
+    },
+  ])
+  expect(blocks).toHaveLength(1)
+  const block = blocks[0]!
+  expect(block.kind).toBe('message')
+  if (block.kind !== 'message') return
+  expect(block.displayParts).toHaveLength(1)
+  expect(block.displayParts[0]).toMatchObject({
+    kind: 'notice',
+    title: 'shell:proc_acp_6930276051582977_1166',
+    summary: 'Command "echo hi" completed (exit code 0)',
+    defaultExpanded: false,
+  })
+})

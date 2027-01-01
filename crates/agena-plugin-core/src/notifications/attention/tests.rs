@@ -434,3 +434,114 @@ async fn pending_waking_delivery_suppresses_intermediate_completion_notification
         "turn with pending waking delivery must not emit completion notification"
     );
 }
+
+#[tokio::test]
+async fn imported_acp_history_turns_do_not_spam_notifications_on_watch_recovery() {
+    use agena_domain::ExternalAgent;
+    use agena_storage::kernel::{
+        ExternalAgentHistoryPart, ExternalAgentHistoryTurn, ExternalAgentImport,
+        ExternalAgentLink, ExternalAgentState,
+    };
+
+    let durable = agena_storage_sqlite::open_kernel_runtime("sqlite::memory:")
+        .await
+        .unwrap();
+    let acp = agena_storage_sqlite::open_acp_kernel().await.unwrap();
+    let host = Arc::new(RecordingHost::default());
+    let mut observer = Observer::load(
+        NotificationSource {
+            reader: durable.ports.reader.clone(),
+            acp_reader: Some(acp.ports.reader.clone()),
+            state: durable.instance_state.clone(),
+            background_processes: None,
+        },
+        host.clone(),
+    )
+    .await
+    .unwrap();
+
+    // Start observing before the ACP session is imported so acp_reconcile_since_ms
+    // is earlier than the imported turns' `created_at_ms = now`.
+    let (_durable_watch, _acp_watch) = observer.watch(true).await.unwrap();
+
+    let workspace = acp
+        .workspaces
+        .ensure_id("/tmp/agena-acp-import-test")
+        .await
+        .unwrap();
+    let turns: Vec<_> = (0..25)
+        .map(|i| ExternalAgentHistoryTurn {
+            user: ComposerDocument(vec![ComposerNode::Text {
+                text: format!("historical prompt {i}"),
+            }]),
+            cursor: None,
+            blobs: Vec::new(),
+            prelude: Vec::new(),
+            response: vec![ExternalAgentHistoryPart::Text {
+                text: format!("historical reply {i}"),
+                reasoning: false,
+            }],
+        })
+        .collect();
+    let imported_sid = acp
+        .ports
+        .sessions
+        .import_external_agent(
+            RequestId::new(),
+            ExternalAgentImport {
+                workspace_id: workspace,
+                agent: ExternalAgent::Antigravity,
+                title: "Conversation 15171c11".into(),
+                link: ExternalAgentLink {
+                    native_id: "15171c11-0000-0000-0000-000000000000".into(),
+                    cwd: "/tmp/agena-acp-import-test".into(),
+                    incarnation: None,
+                    resume_at: None,
+                },
+                turns: Arc::from(turns),
+                state: ExternalAgentState::default(),
+                replace_view: None,
+            },
+        )
+        .await
+        .unwrap()
+        .value
+        .id;
+    assert!(agena_domain::is_acp_session_id(imported_sid.get()));
+
+    // Force an ACP snapshot recovery (as happens after WatchError::Reset / ring lag).
+    observer
+        .recover(None, Some((None, now_ms())), false)
+        .await
+        .unwrap();
+    observer.flush().await.unwrap();
+
+    assert!(
+        host.notifications.lock().unwrap().is_empty(),
+        "imported historical ACP turns must never emit completion notifications"
+    );
+    assert!(
+        observer.state.seen.is_empty(),
+        "imported historical turns should not bloat the seen ring"
+    );
+
+    // A genuine live turn on the same imported ACP session MUST still notify
+    // even when observed via snapshot recovery (lost watch event).
+    let live = attempt(&acp, imported_sid).await;
+    let live_id = format!("execution:{}:{}", live.execution_id(), live.generation().get());
+    live.finish(RequestId::new(), ExecutionPhase::Succeeded)
+        .await
+        .unwrap();
+
+    observer
+        .recover(None, Some((None, now_ms())), false)
+        .await
+        .unwrap();
+    observer.flush().await.unwrap();
+
+    let emitted = host.notifications.lock().unwrap().clone();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].session_id, Some(imported_sid.get()));
+    assert_eq!(attention(&emitted[0]).id, live_id);
+    assert_eq!(attention(&emitted[0]).kind, AttentionKind::Completed);
+}

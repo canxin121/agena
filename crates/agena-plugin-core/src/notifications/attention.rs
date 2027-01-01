@@ -15,9 +15,9 @@ use agena_plugin_host::sdk::{
 use agena_storage::{
     instance_state::InstanceStateRepository,
     kernel::{
-        BackgroundActivityKind, ChangeKind, ExecutionPhase, ExecutionView, InteractionRequest,
-        KernelChange, KernelError, KernelReader, KernelWatch, ReadView, SessionId, SummaryQuery,
-        WatchCursor, WatchError,
+        AttemptGeneration, BackgroundActivityKind, ChangeKind, ExecutionPhase, ExecutionView,
+        InteractionRequest, KernelChange, KernelError, KernelReader, KernelWatch, ReadView,
+        SessionId, SummaryQuery, WatchCursor, WatchError,
     },
 };
 use anyhow::Result;
@@ -730,6 +730,23 @@ async fn awaiting_background_work(
     Ok(!active.executions.is_empty())
 }
 
+/// Native external-agent history imported via `ImportExternalAgent` writes
+/// pre-succeeded attempts directly with `owner_epoch = None` and
+/// `created_at_ms = now`. Live executions claimed by Agena always retain a
+/// non-null `owner_epoch` through completion.
+async fn is_imported_history_attempt(
+    reader: &KernelReader,
+    sid: SessionId,
+    id: ExecutionId,
+    generation: AttemptGeneration,
+) -> Result<bool> {
+    match reader.execution_attempt(sid, id, generation).await {
+        Ok(attempt) => Ok(attempt.owner_epoch.is_none()),
+        Err(KernelError::NotFound(_)) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn reconcile_execution(
     reader: &KernelReader,
     background_processes: Option<&BackgroundProcessProbe>,
@@ -740,11 +757,17 @@ async fn reconcile_execution(
 ) -> Result<()> {
     match reader.execution(sid, id).await {
         Ok(execution) => {
-            if execution.phase == ExecutionPhase::Succeeded
-                && awaiting_background_work(reader, background_processes, sid).await?
-            {
-                state.suppress_completed(&execution);
-                return Ok(());
+            if execution.phase == ExecutionPhase::Succeeded {
+                if is_imported_history_attempt(reader, sid, execution.id, execution.generation)
+                    .await?
+                {
+                    state.active.remove(&execution.id);
+                    return Ok(());
+                }
+                if awaiting_background_work(reader, background_processes, sid).await? {
+                    state.suppress_completed(&execution);
+                    return Ok(());
+                }
             }
             state.track_execution(&execution, title);
         }
@@ -780,18 +803,40 @@ async fn reconcile_terminals(
             let awaiting_background =
                 awaiting_background_work(reader, background_processes, summary.id).await?;
             let mut cursor = None;
+            let mut checked = BTreeSet::new();
             loop {
                 let history = reader.history(summary.id, cursor, PAGE_SIZE).await?;
                 for entry in &history.entries {
                     if entry.origin_session_id == summary.id && entry.created_at_ms >= since_ms {
-                        if entry.execution_phase == ExecutionPhase::Succeeded && awaiting_background
-                        {
-                            state.mark_seen(format!(
-                                "execution:{}:{}",
-                                entry.execution_id,
-                                entry.execution_generation.get()
-                            ));
+                        if !entry.execution_phase.is_terminal() {
                             continue;
+                        }
+                        if !checked.insert((entry.execution_id, entry.execution_generation)) {
+                            continue;
+                        }
+                        let notification_id = format!(
+                            "execution:{}:{}",
+                            entry.execution_id,
+                            entry.execution_generation.get()
+                        );
+                        if state.seen.contains(&notification_id) {
+                            continue;
+                        }
+                        if entry.execution_phase == ExecutionPhase::Succeeded {
+                            if is_imported_history_attempt(
+                                reader,
+                                summary.id,
+                                entry.execution_id,
+                                entry.execution_generation,
+                            )
+                            .await?
+                            {
+                                continue;
+                            }
+                            if awaiting_background {
+                                state.mark_seen(notification_id);
+                                continue;
+                            }
                         }
                         if let Some(notification) = terminal_notification(
                             entry.execution_id,

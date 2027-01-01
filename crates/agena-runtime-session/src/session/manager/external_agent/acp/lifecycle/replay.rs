@@ -13,7 +13,9 @@ use agena_domain::{
     ResourceReference, StructuredObject, ToolInvocation,
     text::{json_escaped_suffix_start, truncate_utf8_prefix},
 };
-use agena_runtime_contracts::part_content::compaction_notice_text;
+use agena_runtime_contracts::part_content::{
+    SystemNotificationContent, compaction_notice_text, system_notification_notice_text,
+};
 use agena_runtime_tools::media_input;
 use agena_storage::kernel::{
     BlobDescriptor, ExternalAgentHistoryBlob, ExternalAgentHistoryPart, ExternalAgentHistoryTurn,
@@ -723,6 +725,11 @@ impl Replay {
                         if rendered.is_empty() && !block_omitted {
                             continue;
                         }
+                        if parse_task_notification_wakeup_text(&rendered).is_some()
+                            && turns.last_mut().is_some()
+                        {
+                            continue;
+                        }
                         turns.push(ExternalAgentHistoryPreviewTurn {
                             user: rendered,
                             reply: String::new(),
@@ -782,7 +789,16 @@ impl Replay {
             match frame.value {
                 Record::Blocks { key, blocks } if key.role == Role::User => {
                     let (document, blobs) = projection.user(blocks, media_allowed).await?;
-                    if !document.is_empty() {
+                    if blobs.is_empty()
+                        && let Some(notifications) = parse_task_notification_document(&document)
+                        && let Some(turn) = turns.last_mut()
+                    {
+                        for notification in notifications {
+                            turn.response.push(ExternalAgentHistoryPart::Notice {
+                                text: system_notification_notice_text(&notification)?,
+                            });
+                        }
+                    } else if !document.is_empty() {
                         let cursor = self.cursors.for_user_with_antigravity_fallback(
                             key.id.as_deref(),
                             preceding.as_ref(),
@@ -1903,5 +1919,156 @@ mod tests {
                 .as_deref(),
             Some("cancelled")
         );
+    }
+}
+
+const TASK_NOTIFICATION_OPEN: &str = "<task_notification>";
+const TASK_NOTIFICATION_CLOSE: &str = "</task_notification>";
+const TASK_NOTIFICATION_WAKEUP_TRAILER: &str =
+    "Continue the task if follow-up action is needed based on this background event";
+const MAX_REPLAY_NOTIFICATION_BODY_BYTES: usize = 48 * 1024;
+const MAX_REPLAY_NOTIFICATION_SUMMARY_BYTES: usize = 512;
+
+fn parse_task_notification_document(
+    document: &ComposerDocument,
+) -> Option<Vec<SystemNotificationContent>> {
+    if document.0.is_empty() {
+        return None;
+    }
+    let mut combined = String::new();
+    for node in &document.0 {
+        match node {
+            ComposerNode::Text { text } => combined.push_str(text),
+            _ => return None,
+        }
+    }
+    parse_task_notification_wakeup_text(&combined)
+}
+
+fn parse_task_notification_header(line: &str) -> Option<(String, String, String, Option<String>)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix('[')?;
+    let close_bracket = rest.find(']')?;
+    let bracket_inner = &rest[..close_bracket];
+    let after_bracket = rest[close_bracket + 1..].trim();
+    let detail = if after_bracket.is_empty() {
+        None
+    } else {
+        let inner = after_bracket.strip_prefix('(')?.strip_suffix(')')?.trim();
+        (!inner.is_empty()).then(|| inner.to_owned())
+    };
+    let (left, status_part) = bracket_inner.split_once("| status:")?;
+    let status = status_part.trim();
+    if status.is_empty() {
+        return None;
+    }
+    let mut left_parts = left.split_whitespace();
+    let operation_kind = left_parts.next()?;
+    let operation_id = left_parts.next()?;
+    if left_parts.next().is_some() {
+        return None;
+    }
+    Some((
+        operation_kind.to_owned(),
+        operation_id.to_owned(),
+        status.to_owned(),
+        detail,
+    ))
+}
+
+fn parse_task_notification_wakeup_text(raw: &str) -> Option<Vec<SystemNotificationContent>> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix(TASK_NOTIFICATION_OPEN)?;
+    let (inner, after) = rest.split_once(TASK_NOTIFICATION_CLOSE)?;
+    let after_trimmed = after.trim();
+    if !after_trimmed.is_empty() && !after_trimmed.starts_with(TASK_NOTIFICATION_WAKEUP_TRAILER) {
+        return None;
+    }
+    let mut notifications = Vec::new();
+    let mut current: Option<(String, String, String, Option<String>, Vec<&str>)> = None;
+    for line in inner.lines() {
+        if let Some((op_kind, op_id, status, detail)) = parse_task_notification_header(line) {
+            if let Some((k, id, st, det, body_lines)) = current.take() {
+                notifications.push(build_replayed_system_notification(k, id, st, det, &body_lines));
+            }
+            current = Some((op_kind, op_id, status, detail, Vec::new()));
+        } else if let Some((_, _, _, _, body_lines)) = current.as_mut() {
+            body_lines.push(line);
+        } else if !line.trim().is_empty() {
+            return None;
+        }
+    }
+    if let Some((k, id, st, det, body_lines)) = current.take() {
+        notifications.push(build_replayed_system_notification(k, id, st, det, &body_lines));
+    }
+    (!notifications.is_empty()).then_some(notifications)
+}
+
+fn build_replayed_system_notification(
+    operation_kind: String,
+    operation_id: String,
+    status: String,
+    detail: Option<String>,
+    body_lines: &[&str],
+) -> SystemNotificationContent {
+    let raw_body = body_lines.join("\n");
+    let trimmed_body = raw_body.trim();
+    let first_line = trimmed_body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let summary = if first_line.is_empty() {
+        format!("{operation_kind}:{operation_id} ({status})")
+    } else {
+        truncate_utf8_prefix(first_line, MAX_REPLAY_NOTIFICATION_SUMMARY_BYTES).text.to_owned()
+    };
+    let body = truncate_utf8_prefix(trimmed_body, MAX_REPLAY_NOTIFICATION_BODY_BYTES).text.to_owned();
+    SystemNotificationContent {
+        operation_id,
+        operation_kind,
+        status,
+        summary,
+        detail,
+        body,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod task_notification_replay_tests {
+    use super::*;
+    use agena_runtime_contracts::part_content::decode_system_notification_notice;
+
+    #[test]
+    fn parses_task_notification_wakeup_with_blank_lines_inside_body() {
+        let wakeup = concat!(
+            "<task_notification>\n",
+            "[shell proc_acp_6930276051582977_1166 | status: completed]\n",
+            "Command \"set -euo pipefail\n\necho ok\" completed (exit code 0)\n",
+            "\n",
+            "Output tail:\n",
+            "ok\n",
+            "</task_notification>\n",
+            "Continue the task if follow-up action is needed based on this background event, ",
+            "or concisely report the outcome. Do not treat this as a new user chat message."
+        );
+        let parsed = parse_task_notification_wakeup_text(wakeup).expect("should parse wakeup");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].operation_kind, "shell");
+        assert_eq!(parsed[0].operation_id, "proc_acp_6930276051582977_1166");
+        assert_eq!(parsed[0].status, "completed");
+        assert!(parsed[0].summary.contains("Command"));
+        assert!(parsed[0].body.contains("Output tail:\nok"));
+
+        let encoded = system_notification_notice_text(&parsed[0]).unwrap();
+        let decoded = decode_system_notification_notice(&encoded).unwrap().unwrap();
+        assert_eq!(decoded.operation_id, "proc_acp_6930276051582977_1166");
+    }
+
+    #[test]
+    fn does_not_misclassify_regular_user_message_mentioning_tag() {
+        let regular = "Why did <task_notification> appear in my chat?\n</task_notification>\nPlease fix it.";
+        assert!(parse_task_notification_wakeup_text(regular).is_none());
     }
 }

@@ -101,6 +101,30 @@ impl SessionManager {
         execution: ExecutionId,
         message: EntryId,
     ) -> Result<usize, AppError> {
+        self.consume_deliveries_inner(session, execution, message, false)
+            .await
+    }
+
+    /// Consumes only deliveries explicitly targeted at `execution` (leaving
+    /// untargeted session-level background completions queued for idle wakeup
+    /// rather than appending them below a finished external-agent reply).
+    pub(super) async fn consume_targeted_deliveries(
+        &self,
+        session: SessionId,
+        execution: ExecutionId,
+        message: EntryId,
+    ) -> Result<usize, AppError> {
+        self.consume_deliveries_inner(session, execution, message, true)
+            .await
+    }
+
+    async fn consume_deliveries_inner(
+        &self,
+        session: SessionId,
+        execution: ExecutionId,
+        message: EntryId,
+        targeted_only: bool,
+    ) -> Result<usize, AppError> {
         let mut consumed = 0;
         let mut after = None;
         loop {
@@ -112,7 +136,11 @@ impl SessionManager {
             }
             after = page.last().map(|delivery| delivery.id);
             for delivery in page.iter() {
-                if delivery
+                if targeted_only {
+                    if delivery.target_execution != Some(execution) {
+                        continue;
+                    }
+                } else if delivery
                     .target_execution
                     .is_some_and(|target| target != execution)
                 {

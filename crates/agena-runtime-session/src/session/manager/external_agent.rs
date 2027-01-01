@@ -918,11 +918,12 @@ impl SessionManager {
             .await
             .map_err(kernel_error)?;
 
-        // Finish the exact attempt after draining its deliveries. A racing
-        // targeted delivery is written to history for the next user turn.
+        // Finish the exact attempt after draining its targeted deliveries.
+        // Untargeted background completions stay pending so they are never
+        // appended below a finished reply and can wake the session cleanly.
         let resume = input.resume_state(control.session, round.id(), link)?;
         loop {
-            self.consume_boundary_deliveries(
+            self.consume_targeted_deliveries(
                 control.session,
                 control.execution,
                 execution.message_id,
